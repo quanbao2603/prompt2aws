@@ -5,18 +5,17 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use clap::{Args, ValueEnum};
-use p2a_application::app_services::{
-    canonicalize_discovery_target, validate_loopback_http_endpoint,
-};
+use p2a_application::app_services::canonicalize_discovery_target;
 use p2a_application::DiscoveryPreview;
 use p2a_ports::{ApprovalActor, CloudDiscoveryTargetRequest, DiscoveryRequest};
 
 use crate::commands::format_utils::serialize_canonical_for_path;
 use crate::commands::input::{load_document_from_path, InputTarget};
-use crate::commands::output::{confirm_or_require_yes, load_document_with_global};
+use crate::commands::output::load_document_with_global;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::progress::{ensure_not_cancelled_before_commit, run_cancellable_async};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum DiscoverTargetArg {
@@ -154,8 +153,8 @@ pub fn run_discover(
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
     if args.list_profiles {
-        let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-        let profiles = ro.services.list_aws_profiles();
+        let ro = composition::build_compute_runtime(global)?;
+        let profiles = ro.read_services().list_aws_profiles();
         if args.json_report {
             let pretty = serde_json::to_string_pretty(&profiles)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -177,14 +176,13 @@ pub fn run_discover(
 
     let target = canonicalize_discovery_target(Some(args.target.as_str()))
         .map_err(|err| CliFailure::from_application_error(&err))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let ministack_endpoint = args
         .ministack_endpoint
         .as_deref()
-        .map(validate_loopback_http_endpoint)
+        .map(|raw| runtime.read_services().validate_loopback_http_endpoint(raw))
         .transpose()
         .map_err(|err| CliFailure::from_application_error(&err))?;
-
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
     let file_dest = if !args.dry_run {
         if let Some(p) = args.out.as_deref() {
             Some((p, "write discovered architecture document"))
@@ -247,12 +245,13 @@ pub fn run_discover(
     let existing_ref = existing_doc.as_ref();
     let (preview, cancel, hit_deadline) =
         run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-            let services = &runtime.services;
+            let rt_ref = &runtime;
             let treq = &target_req;
             let dreq = discovery_req;
             let did = &doc_id;
             async move {
-                services
+                rt_ref
+                    .read_services()
                     .discover_cloud_preview(treq, dreq, existing_ref, did, cancel.as_ref())
                     .await
             }
@@ -270,10 +269,11 @@ pub fn run_discover(
 
     // Post-preview confirmation (`C-P1-2`): prompt AFTER preview summary is visible.
     if let Some((dest_path, desc)) = file_dest {
-        let approved = runtime.prepare_output_file(dest_path, args.yes, true, desc)?;
+        let writer = composition::build_output_writer(global)?;
+        let approved = writer.prepare_output_file(dest_path, args.yes, true, desc)?;
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
         let serialized = serialize_canonical_for_path(&preview.proposed_document, &approved)?;
-        runtime.write_file_atomic(&approved, serialized.as_bytes())?;
+        writer.write_file_atomic(&approved, serialized.as_bytes())?;
     }
 
     let mut saved_revision: Option<u64> = None;
@@ -298,11 +298,12 @@ pub fn run_discover(
         confirm_or_require_yes(args.yes, &format!("{verb} '{target_id}'?"))?;
         ensure_not_cancelled_before_commit(&cancel, hit_deadline.load(Ordering::SeqCst))?;
         let now = unix_now_secs();
-        let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+        let write_rt = composition::build_writable_runtime(global)?;
         let mut to_save = preview.proposed_document.clone();
         to_save.meta.id = target_id.to_string();
         let outcome = write_rt
-            .services
+            .services()
+            .document_commands()
             .import_or_replace_document(
                 to_save,
                 expected_rev,

@@ -1,15 +1,12 @@
-//! Accumulator context and exhaustive action dispatch for AWS discovery responses.
+//! Accumulator context and bounded collection helpers for AWS discovery responses.
 
 use std::collections::BTreeSet;
 
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
 use serde_json::Value;
 
-use super::actions::DiscoveryAction;
-use super::{extract_extended, extract_network, extract_services};
-
 /// Stateful bounded accumulator collecting discovered AWS resources, relations, and
-/// public-subnet routing hints across paginated `DiscoveryAction` pages.
+/// public-subnet routing hints across paginated discoverer pages.
 pub(super) struct ExtractionAccumulator<'a> {
     pub region: &'a str,
     pub public_subnets: BTreeSet<String>,
@@ -41,98 +38,6 @@ impl<'a> ExtractionAccumulator<'a> {
 
     pub(super) fn has_load_balancers(&self) -> bool {
         self.resources.iter().any(|r| r.resource_kind == "alb")
-    }
-
-    pub(super) fn extract(&mut self, action: DiscoveryAction, val: &Value) {
-        match action {
-            DiscoveryAction::Ec2DescribeRouteTables => {
-                extract_network::collect_public_subnets_from_route_tables(
-                    val,
-                    &mut self.public_subnets,
-                );
-            }
-            DiscoveryAction::Ec2DescribeVpcs => extract_network::extract_vpcs(self, val),
-            DiscoveryAction::Ec2DescribeSubnets => extract_network::extract_subnets(self, val),
-            DiscoveryAction::Ec2DescribeNatGateways => {
-                extract_network::extract_nat_gateways(self, val);
-            }
-            DiscoveryAction::Ec2DescribeInternetGateways => {
-                extract_network::extract_internet_gateways(self, val);
-            }
-            DiscoveryAction::ElbDescribeLoadBalancers => {
-                extract_network::extract_load_balancers(self, val);
-            }
-            DiscoveryAction::ElbDescribeTargetHealth => {
-                extract_network::extract_target_health(self, val);
-            }
-            DiscoveryAction::CloudFrontListDistributions => {
-                extract_network::extract_cloudfront_distributions(self, val);
-            }
-            DiscoveryAction::Ec2DescribeInstances => {
-                extract_services::extract_ec2_instances(self, val);
-            }
-            DiscoveryAction::RdsDescribeDbInstances => {
-                extract_services::extract_rds_instances(self, val);
-            }
-            DiscoveryAction::S3ListBuckets => extract_services::extract_s3_buckets(self, val),
-            DiscoveryAction::LambdaListFunctions => {
-                extract_services::extract_lambda_functions(self, val);
-            }
-            DiscoveryAction::LambdaListEventSourceMappings => {
-                extract_services::extract_lambda_event_sources(self, val);
-            }
-            DiscoveryAction::EcsListServices => extract_services::extract_ecs_services(self, val),
-            DiscoveryAction::DynamoDbListTables => {
-                extract_services::extract_dynamodb_tables(self, val);
-            }
-            DiscoveryAction::SqsListQueues => extract_services::extract_sqs_queues(self, val),
-            DiscoveryAction::SnsListTopics => extract_services::extract_sns_topics(self, val),
-            DiscoveryAction::ApiGatewayGetApis => {
-                extract_extended::extract_apigateway_apis(self, val);
-            }
-            DiscoveryAction::ApiGatewayGetRestApis => {
-                extract_extended::extract_rest_apigateway_apis(self, val);
-            }
-            DiscoveryAction::CognitoListUserPools => {
-                extract_extended::extract_cognito_user_pools(self, val);
-            }
-            DiscoveryAction::EventBridgeListEventBuses => {
-                extract_extended::extract_eventbridge_buses(self, val);
-            }
-            DiscoveryAction::StepFunctionsListStateMachines => {
-                extract_extended::extract_stepfunctions_state_machines(self, val);
-            }
-            DiscoveryAction::AppSyncListGraphqlApis => {
-                extract_extended::extract_appsync_apis(self, val);
-            }
-            DiscoveryAction::EksListClusters => {
-                extract_extended::extract_eks_clusters(self, val);
-            }
-            DiscoveryAction::ElastiCacheDescribeCacheClusters => {
-                extract_extended::extract_elasticache_clusters(self, val);
-            }
-            DiscoveryAction::Route53ListHostedZones => {
-                extract_extended::extract_route53_hosted_zones(self, val);
-            }
-            DiscoveryAction::Wafv2ListWebAcls => {
-                extract_extended::extract_wafv2_web_acls(self, val);
-            }
-            DiscoveryAction::KmsListKeys => {
-                extract_extended::extract_kms_keys(self, val);
-            }
-            DiscoveryAction::SecretsManagerListSecrets => {
-                extract_extended::extract_secrets_manager_secrets(self, val);
-            }
-            DiscoveryAction::EfsDescribeFileSystems => {
-                extract_extended::extract_efs_file_systems(self, val);
-            }
-            DiscoveryAction::EcrDescribeRepositories => {
-                extract_extended::extract_ecr_repositories(self, val);
-            }
-            DiscoveryAction::OpenSearchListDomainNames => {
-                extract_extended::extract_opensearch_domains(self, val);
-            }
-        }
     }
 }
 

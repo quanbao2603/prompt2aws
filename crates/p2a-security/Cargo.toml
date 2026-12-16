@@ -21,6 +21,7 @@ hex.workspace = true
 keyring = { workspace = true, optional = true }
 p2a-ports.workspace = true
 p2a-security-core.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

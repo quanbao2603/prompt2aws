@@ -6,14 +6,13 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
 use prompt2aws_mcp::{
-    load_workspace_policy, make_workspace_waiver_loader, parse_tool_profile, parse_toolset_spec,
-    run_bounded_stdio_transport, ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig,
-    DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
+    load_workspace_policy, parse_tool_profile, parse_toolset_spec, run_bounded_stdio_transport,
+    ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig, DEFAULT_DEADLINE_SECS,
+    DEFAULT_MAX_ACTIVE,
 };
 
 #[derive(Debug, Parser)]
@@ -95,15 +94,11 @@ fn main() -> ExitCode {
         }
     };
 
-    let workspace_fs = container.workspace_fs.clone();
-    let workspace_root = workspace_fs.root().to_path_buf();
-    let export_writer: ExportWriteFn = Arc::new(move |rel, bytes| {
-        workspace_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
+    let services = container.services();
+    let workspace_root = container.workspace_root().to_path_buf();
+    let export_writer: ExportWriteFn = container.workspace_bytes_writer();
 
-    let workspace_policy = match load_workspace_policy(&workspace_root) {
+    let workspace_policy = match load_workspace_policy(&services) {
         Ok(pol) => pol,
         Err(err) => {
             log_redacted_stderr(
@@ -132,7 +127,7 @@ fn main() -> ExitCode {
     };
 
     let session = match McpSession::with_config(
-        container.services(),
+        services,
         export_writer,
         Some(runtime.handle().clone()),
         McpSessionConfig {
@@ -143,7 +138,6 @@ fn main() -> ExitCode {
     )
     .with_workspace_root(workspace_root.clone())
     .with_mcp_apps_enabled(args.enable_mcp_apps)
-    .with_trusted_waiver_loader(make_workspace_waiver_loader(workspace_root))
     .with_workspace_policy(workspace_policy.as_ref())
     {
         Ok(s) => s,

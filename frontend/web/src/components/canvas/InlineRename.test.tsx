@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AwsContainerNode } from "./AwsContainerNode";
 import { AwsServiceNode } from "./AwsServiceNode";
-import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvasContext";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "./canvasContext";
 import { OrthogonalRustEdge } from "./OrthogonalRustEdge";
 
 vi.mock("@xyflow/react", async (importOriginal) => {
@@ -34,10 +34,14 @@ describe("Wave WLP-6C: Double-Click Inline Rename", () => {
     const { rerender } = render(
       <div onKeyDown={parentKeyDown}>
         <ReactFlowProvider>
-          <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-            <CanvasInlineRenameContext.Provider
-              value={{ busy: false, disabled: false, onRenameNode, onRenameContainer, onRenameEdge }}
-            >
+          <CanvasInteractionContext.Provider
+            value={{
+              ...DEFAULT_CANVAS_INTERACTION,
+              theme: "light",
+              resolvedTheme: "light",
+              inlineRename: { busy: false, disabled: false, onRenameNode, onRenameContainer, onRenameEdge }
+            }}
+          >
               <AwsServiceNode
                 id="alb"
                 type="awsService"
@@ -82,8 +86,7 @@ describe("Wave WLP-6C: Double-Click Inline Rename", () => {
                   />
                 </g>
               </svg>
-            </CanvasInlineRenameContext.Provider>
-          </CanvasThemeContext.Provider>
+          </CanvasInteractionContext.Provider>
         </ReactFlowProvider>
       </div>
     );
@@ -131,10 +134,14 @@ describe("Wave WLP-6C: Double-Click Inline Rename", () => {
     rerender(
       <div onKeyDown={parentKeyDown}>
         <ReactFlowProvider>
-          <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-            <CanvasInlineRenameContext.Provider
-              value={{ busy: false, disabled: true, onRenameNode, onRenameContainer, onRenameEdge }}
-            >
+          <CanvasInteractionContext.Provider
+            value={{
+              ...DEFAULT_CANVAS_INTERACTION,
+              theme: "light",
+              resolvedTheme: "light",
+              inlineRename: { busy: false, disabled: true, onRenameNode, onRenameContainer, onRenameEdge }
+            }}
+          >
               <AwsServiceNode
                 id="alb"
                 type="awsService"
@@ -149,8 +156,7 @@ describe("Wave WLP-6C: Double-Click Inline Rename", () => {
                 selected={false}
                 data={{ label: "ALB", slug: "alb" }}
               />
-            </CanvasInlineRenameContext.Provider>
-          </CanvasThemeContext.Provider>
+          </CanvasInteractionContext.Provider>
         </ReactFlowProvider>
       </div>
     );

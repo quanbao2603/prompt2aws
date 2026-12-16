@@ -10,9 +10,9 @@ use p2a_persistence::{
     persistence_error_codes, PersistenceError, SqliteRepository, CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
-    AuditEventRecord, DocumentRepository, PortErrorCategory, ProposalRecord,
-    ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
-    VersionRepository,
+    AuditEventRecord, DocumentReadPort, PortErrorCategory, ProposalLifecyclePort, ProposalRecord,
+    ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunStore,
+    VersionSnapshotPort,
 };
 use p2a_schema::parse_yaml;
 
@@ -310,10 +310,10 @@ fn challenger_pragma_foreign_keys_stays_on_after_failed_rolled_back_writes() {
     });
     assert!(fk_fail.is_err());
 
-    // 2. Failed commit_document_change_with_cas_v6 (stale expected_rev -> rollback)
+    // 2. Failed commit_atomic (stale expected_rev -> rollback)
     let mut doc_v1 = doc.clone();
     doc_v1.document_revision = 2;
-    let cas_fail = repo.commit_document_change_with_cas_v6(&doc_v1, Some(99), None, None, None);
+    let cas_fail = repo.commit_atomic(&doc_v1, Some(99), None, None, None);
     assert_eq!(
         cas_fail.err().map(|e| e.category),
         Some(PortErrorCategory::Conflict)

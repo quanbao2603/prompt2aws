@@ -97,7 +97,8 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
     await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
 
     // 3. Catalog drag-drop directly onto VPC container
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     const lambdaRow = page.locator('[data-testid^="catalog-row-"]').filter({ hasText: /Lambda/i }).first();
     await expect(lambdaRow).toBeVisible();
@@ -108,7 +109,8 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
       await lambdaRow.dragTo(vpcNode, { force: true, targetPosition: { x: 40, y: 40 } });
       await expect(page.getByTestId("status-banner")).toContainText(/Added/i);
     }
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     // 4. Annotation add + resize via NodeResizer
     await page.getByTestId("dock-add-annotation").click();
@@ -136,18 +138,22 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
     await descInput.blur();
     await expect(page.getByTestId("status-banner")).toContainText(/Saved changes to/i);
 
+    await page.getByTestId("dock-tools").click();
     await page.getByTestId("dock-inspector").click();
     await expect(descInput).toBeHidden();
+    await page.getByTestId("dock-tools").click();
     await page.getByTestId("dock-inspector").click();
     await expect(descInput).toHaveValue("E2E W-P1 node note");
 
     // 6. Outline search + focus pan
-    await page.getByTestId("dock-outline").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-outline").click();
     await page.getByTestId("outline-search-input").fill("ALB");
     const outlineBtn = page.locator('[data-testid^="outline-node-"]').first();
     await expect(outlineBtn).toBeVisible();
     await outlineBtn.click();
-    await page.getByTestId("dock-outline").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-outline").click();
 
     // 7. Findings filters + BudgetEstimateBanner + Highlight -> Clear Highlighted Nodes pill
     await page.getByTestId("workbench-tools-trigger").click();

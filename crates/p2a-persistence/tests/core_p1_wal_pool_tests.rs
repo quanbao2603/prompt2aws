@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use p2a_persistence::SqliteRepository;
 use p2a_ports::{
-    DocumentRepository, ProposalQueryFilter, ProposalRecord, RuntimeRunRepository,
-    WorkspaceWatermarkPort,
+    DocumentReadPort, ProposalLifecyclePort, ProposalQueryFilter, ProposalQueryPort,
+    ProposalRecord, WorkspaceWatermarkPort,
 };
 use p2a_schema::parse_yaml;
 

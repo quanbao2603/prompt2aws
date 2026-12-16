@@ -10,16 +10,16 @@ use p2a_application::{
 };
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProbeRequest, AiProbeResponse,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProbeRequest, AiProbeResponse,
     AiProviderBuildRequest, AiProviderCapabilities, AiProviderFactoryPort, AiProviderPort,
-    AiProviderProbePort, ApprovalActor, BoxFuture, CancellationCheck, ModelProfileStore,
-    ModelStorageMode, NetworkState, PortError, PortErrorCategory, SecretKey, SecretStore,
-    SecretString, SessionModelProfile, TokenUsage,
+    AiProviderProbePort, ApprovalActor, BoxFuture, CancellationCheck, EndpointUrlValidatorPort,
+    ModelProfileRepository, ModelStorageMode, NetworkState, PortError, PortErrorCategory,
+    SecretKey, SecretReader, SecretString, SessionByokStore, SessionModelProfile, TokenUsage,
 };
 use p2a_schema::{parse_yaml, Annotation, AnnotationKind, ArchitectureDocument};
 use prompt2aws_mcp::{
-    make_workspace_waiver_loader, parse_toolset_spec, registered_tools, registered_tools_for,
-    ExportWriteFn, McpSession, McpSessionConfig, MCP_INITIALIZE_2025_06_18,
+    parse_toolset_spec, registered_tools, registered_tools_for, ExportWriteFn, McpSession,
+    McpSessionConfig, MCP_INITIALIZE_2025_06_18,
 };
 use serde_json::{json, Value};
 
@@ -35,7 +35,7 @@ impl InMemModelStore {
     }
 }
 
-impl ModelProfileStore for InMemModelStore {
+impl ModelProfileRepository for InMemModelStore {
     fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, PortError> {
         Ok(self.0.lock().unwrap_or_else(|p| p.into_inner()).clone())
     }
@@ -82,6 +82,35 @@ impl ModelProfileStore for InMemModelStore {
     }
 }
 
+impl SessionByokStore for InMemModelStore {
+    fn get_session_provider_secret(
+        &self,
+        _provider: &str,
+    ) -> Result<Option<SecretString>, PortError> {
+        Ok(None)
+    }
+
+    fn set_session_provider_secret(
+        &self,
+        _provider: &str,
+        _api_key: Option<&SecretString>,
+    ) -> Result<(), PortError> {
+        Err(PortError::not_supported("in-mem test store"))
+    }
+
+    fn delete_session_provider_secret(&self, _provider: &str) -> Result<(), PortError> {
+        Err(PortError::not_supported("in-mem test store"))
+    }
+
+    fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
+    fn set_openai_compatible_base_url(&self, _base_url: Option<&str>) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
 struct NoopProbe;
 
 impl AiProviderProbePort for NoopProbe {
@@ -103,17 +132,9 @@ impl AiProviderProbePort for NoopProbe {
 
 struct EmptySecrets;
 
-impl SecretStore for EmptySecrets {
+impl SecretReader for EmptySecrets {
     fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         Ok(None)
-    }
-
-    fn set_secret(&self, _key: &SecretKey, _value: &SecretString) -> Result<(), PortError> {
-        Ok(())
-    }
-
-    fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
-        Ok(())
     }
 }
 
@@ -133,6 +154,7 @@ impl AiProviderPort for RecordingAiProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 32_768,
             network_state: NetworkState::LocalOnly,
@@ -140,12 +162,16 @@ impl AiProviderPort for RecordingAiProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
+            if hooks.require_streaming {
+                return Err(PortError::not_supported("streaming unsupported"));
+            }
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
@@ -253,7 +279,9 @@ impl AiProviderFactoryPort for RecordingAiFactory {
             requests: Arc::clone(&self.completion_requests),
         }))
     }
+}
 
+impl EndpointUrlValidatorPort for RecordingAiFactory {
     fn normalize_and_validate_endpoint(
         &self,
         _protocol: &str,
@@ -282,11 +310,8 @@ fn setup_cm1(
     } else {
         base
     };
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
-    let mut session = McpSession::with_config(Arc::clone(&services), writer, None, config)
-        .with_trusted_waiver_loader(make_workspace_waiver_loader(dir.clone()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
+    let mut session = McpSession::with_config(Arc::clone(&services), writer, None, config);
 
     let (_, init) = call_raw(
         &mut session,
@@ -432,9 +457,12 @@ fn cm1_exact_41_tools_and_8_resource_templates() -> TestResult {
 fn cm1_m1_1_ai_profile_propagation_ask_bounds_and_distill_spec() -> TestResult {
     let now = now_secs();
     let factory = Arc::new(RecordingAiFactory::new());
+    let model_store = Arc::new(InMemModelStore::new());
     let custom_models = Arc::new(ModelProfileService::new(
-        Arc::new(InMemModelStore::new()),
+        Arc::clone(&model_store) as Arc<dyn ModelProfileRepository>,
+        model_store as Arc<dyn SessionByokStore>,
         Arc::clone(&factory) as Arc<dyn AiProviderFactoryPort>,
+        Arc::clone(&factory) as Arc<dyn EndpointUrlValidatorPort>,
         Arc::new(NoopProbe),
         Arc::new(EmptySecrets),
     ));
@@ -497,7 +525,14 @@ fn cm1_m1_1_ai_profile_propagation_ask_bounds_and_distill_spec() -> TestResult {
 
     let mut doc: ArchitectureDocument = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = "cm1_ai_doc".to_string();
-    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
+    services.document_commands().save_document(
+        None,
+        &doc,
+        &ApprovalActor::CliUser,
+        "seed",
+        None,
+        now,
+    )?;
 
     // 2. p2a_propose_ai_edit propagates resolved.effective_model + max_output_tokens
     let _ = factory.take_completions();
@@ -713,9 +748,9 @@ fn cm1_m1_1_ai_profile_propagation_ask_bounds_and_distill_spec() -> TestResult {
     assert!(sc["detected_services"].is_array());
     assert!(sc["prompt_redactions"].as_u64().unwrap_or(0) >= 1);
     assert!(sc["mode"].is_string());
-    assert!(ro_services.workspace().list_documents()?.is_empty());
+    assert!(ro_services.document_queries().list_documents()?.is_empty());
     assert!(ro_services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(None, 200)?
         .is_empty());
 
@@ -781,7 +816,14 @@ fn cm1_m1_2_annotations_section_and_export_edge_routing() -> TestResult {
             parent: None,
         },
     ];
-    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
+    services.document_commands().save_document(
+        None,
+        &doc,
+        &ApprovalActor::CliUser,
+        "seed",
+        None,
+        now,
+    )?;
 
     // 1. p2a_list_pages includes annotation_count
     let (_, pages_res) = call_raw(
@@ -996,8 +1038,14 @@ fn cm1_m1_3_trusted_waivers_redaction_and_security_boundaries() -> TestResult {
 
     let mut doc: ArchitectureDocument = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = "cm1_waiver_doc".to_string();
-    let (saved_sum, _) =
-        services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
+    let (saved_sum, _) = services.document_commands().save_document(
+        None,
+        &doc,
+        &ApprovalActor::CliUser,
+        "seed",
+        None,
+        now,
+    )?;
     let rev = saved_sum.document_revision;
 
     // 1. Omitted waiver_ids with unconfigured policy succeeds cleanly
@@ -1168,7 +1216,7 @@ fn cm1_m1_3_trusted_waivers_redaction_and_security_boundaries() -> TestResult {
 
     doc.document_revision = rev + 1;
     doc.meta.title = "Updated Title".to_string();
-    services.save_document(
+    services.document_commands().save_document(
         Some(rev),
         &doc,
         &ApprovalActor::CliUser,
@@ -1260,10 +1308,17 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
 
     let mut doc: ArchitectureDocument = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = "cm1_pages_doc".to_string();
-    let (s0, _) = services.save_document(None, &doc, &ApprovalActor::WebUser, "v1", None, now)?;
+    let (s0, _) = services.document_commands().save_document(
+        None,
+        &doc,
+        &ApprovalActor::WebUser,
+        "v1",
+        None,
+        now,
+    )?;
     doc.document_revision = s0.document_revision + 1;
     doc.meta.title = "Pages Doc v2".to_string();
-    let (s1, _) = services.save_document(
+    let (s1, _) = services.document_commands().save_document(
         Some(s0.document_revision),
         &doc,
         &ApprovalActor::WebUser,
@@ -1272,7 +1327,7 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
         now + 1,
     )?;
 
-    let undo_res = services.undo_document(
+    let undo_res = services.version_history().undo_document(
         "cm1_pages_doc",
         s1.document_revision,
         &ApprovalActor::WebUser,
@@ -1281,7 +1336,10 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
     )?;
 
     // 1. p2a_get_history_status & p2a://documents/{id}/history resource reflect undo/redo state with zero writes
-    let audit_before = services.workspace().list_audit_events(None, 200)?.len();
+    let audit_before = services
+        .workspace_policy()
+        .list_audit_events(None, 200)?
+        .len();
     let (_, hist_res) = call_raw(
         &mut session,
         json!({
@@ -1316,7 +1374,10 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
     assert_eq!(res_val["can_redo"], true);
     assert_eq!(
         audit_before,
-        services.workspace().list_audit_events(None, 200)?.len(),
+        services
+            .workspace_policy()
+            .list_audit_events(None, 200)?
+            .len(),
         "history status & resource read must perform zero audit writes"
     );
 
@@ -1462,17 +1523,19 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
     assert_eq!(unapproved_commit["result"]["isError"], true);
 
     assert!(matches!(
-        services.decide_proposal_cas(DecideProposalCasRequest {
-            proposal_id: add_pid.clone(),
-            document_id: Some("cm1_pages_doc".to_string()),
-            decision: McpProposalDecision::MarkApproved {
-                nonce: "cm1-page-add-nonce".to_string(),
-            },
-            reviewer_actor: ApprovalActor::WebUser,
-            expected_document_revision: Some(cur_rev),
-            expected_state_revision: Some(0),
-            now_epoch_secs: now + 3,
-        })?,
+        services
+            .proposal_workflow()
+            .decide_proposal_cas(DecideProposalCasRequest {
+                proposal_id: add_pid.clone(),
+                document_id: Some("cm1_pages_doc".to_string()),
+                decision: McpProposalDecision::MarkApproved {
+                    nonce: "cm1-page-add-nonce".to_string(),
+                },
+                reviewer_actor: ApprovalActor::WebUser,
+                expected_document_revision: Some(cur_rev),
+                expected_state_revision: Some(0),
+                now_epoch_secs: now + 3,
+            })?,
         McpProposalDecisionOutcome::MarkedApproved { .. }
     ));
     let (_, commit_add) = call_raw(
@@ -1518,17 +1581,19 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
         .as_str()
         .ok_or("missing rename proposal_id")?
         .to_string();
-    services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: ren_pid.clone(),
-        document_id: Some("cm1_pages_doc".to_string()),
-        decision: McpProposalDecision::MarkApproved {
-            nonce: "cm1-page-ren-nonce".to_string(),
-        },
-        reviewer_actor: ApprovalActor::WebUser,
-        expected_document_revision: Some(rev_after_add),
-        expected_state_revision: Some(0),
-        now_epoch_secs: now + 4,
-    })?;
+    services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: ren_pid.clone(),
+            document_id: Some("cm1_pages_doc".to_string()),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "cm1-page-ren-nonce".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(rev_after_add),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 4,
+        })?;
     let (_, commit_ren) = call_raw(
         &mut session,
         json!({
@@ -1549,8 +1614,8 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
 
     // 6. Populate node on page_dr -> propose delete -> verify has_destructive_deletes == true -> approve & commit
     let mut live = services
-        .workspace()
-        .open_document("cm1_pages_doc")?
+        .document_queries()
+        .get_document("cm1_pages_doc")?
         .ok_or("missing doc after rename")?;
     let mut cloned_node = live.pages[0].topology.nodes[0].clone();
     cloned_node.id = "n_dr_replica".to_string();
@@ -1558,7 +1623,7 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
     live.pages[1].topology.nodes.push(cloned_node);
     let rev_before_pop = live.document_revision;
     live.document_revision = rev_before_pop + 1;
-    let (pop_sum, _) = services.save_document(
+    let (pop_sum, _) = services.document_commands().save_document(
         Some(rev_before_pop),
         &live,
         &ApprovalActor::WebUser,
@@ -1592,17 +1657,19 @@ fn cm1_m1_3_history_status_and_page_change_lifecycle() -> TestResult {
         .as_str()
         .ok_or("missing delete proposal_id")?
         .to_string();
-    services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: del_pid.clone(),
-        document_id: Some("cm1_pages_doc".to_string()),
-        decision: McpProposalDecision::MarkApproved {
-            nonce: "cm1-page-del-nonce".to_string(),
-        },
-        reviewer_actor: ApprovalActor::WebUser,
-        expected_document_revision: Some(pop_sum.document_revision),
-        expected_state_revision: Some(0),
-        now_epoch_secs: now + 6,
-    })?;
+    services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: del_pid.clone(),
+            document_id: Some("cm1_pages_doc".to_string()),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "cm1-page-del-nonce".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(pop_sum.document_revision),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 6,
+        })?;
     let (_, commit_del) = call_raw(
         &mut session,
         json!({

@@ -3,6 +3,8 @@
  * Matches Rust `p2a-schema`, `p2a-application`, and `/api/v1` contracts.
  */
 
+import type { WorkbenchTab } from "../../components/workbench/tabRegistry";
+import type { CopyableExportFormat, ExportBundleFormat, ExportFormat } from "../exportFormatRegistry";
 import type { VersionSummary } from "./documentHistory";
 import type {
   EdgeSemanticStylePayload,
@@ -56,23 +58,7 @@ export type SampleId =
   | "logical_architecture"
   | "shorthand_single_page"
   | "serverless_incident_remediation";
-export type ExportFormat =
-  | "svg"
-  | "png"
-  | "drawio"
-  | "mermaid"
-  | "yaml"
-  | "json"
-  | "drawio_multipage";
-export type ExportBundleFormat = "svg_zip" | "png_zip";
-export type WorkbenchTab =
-  | "canvas"
-  | "terraform"
-  | "pricing"
-  | "simulation"
-  | "discovery"
-  | "findings"
-  | "drift";
+export type { CopyableExportFormat, ExportBundleFormat, ExportFormat, WorkbenchTab };
 
 export interface CatalogRef {
   catalog_id?: string;
@@ -268,6 +254,8 @@ export interface SaveCopyRequestDto {
 export interface HealthCapabilities {
   edge_description?: boolean;
   max_edge_description_bytes?: number;
+  max_import_bytes?: number;
+  max_iac_file_bytes?: number;
 }
 
 export interface HealthResponse {

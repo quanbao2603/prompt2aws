@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useState } from "react";
 
-import type { ExportBundleFormat, ExportFormat, ExportThemePreset } from "../../api/types";
+import type { CopyableExportFormat, ExportBundleFormat, ExportFormat, ExportThemePreset } from "../../api/types";
 import { IcoChevron, IcoDownload } from "../SvgIcon";
 import type { ExportThemeSelection } from "./ExportDropdown";
 
@@ -25,7 +25,7 @@ interface ExportMenuProps {
     scale?: number,
     themeOverride?: ExportThemePreset
   ) => void;
-  onCopyExport?: (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) => void;
+  onCopyExport?: (format: CopyableExportFormat, themeOverride?: ExportThemePreset) => void;
 }
 
 export const ExportMenu: React.FC<ExportMenuProps> = ({

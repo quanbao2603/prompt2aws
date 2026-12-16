@@ -7,18 +7,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
-    ArchitectureDocument, ArchitecturePage, AwsRefSource, AwsResourceRef, CatalogEntryKind,
-    CatalogRef, Container, ContainerIacSlot, ContainerKind, DocumentMeta, FlowDirection, Node,
-    NodeIacSlot, Topology,
+    ArchitectureDocument, ArchitecturePage, AwsRefSource, AwsResourceRef, Container, DocumentMeta,
+    FlowDirection, Node, Topology,
 };
 use p2a_schema::profiles::DocumentProfiles;
 use p2a_schema::projection::PageProjections;
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
+use crate::descriptors::by_tf_type;
 use crate::hcl_validate::MAX_HCL_BYTES;
+use crate::model_helpers::{
+    build_imported_container, build_imported_node, build_root_cloud_container, sanitize_stable_id,
+    ImportedElementInput,
+};
 use crate::tf_import::{
-    map_terraform_resource_type, sanitize_stable_id, IacImportPreview, OpaqueIacResource, TfMapping,
+    map_terraform_resource_type, IacImportPreview, OpaqueIacResource, TfMapping,
 };
 use crate::{IacError, IacWarning};
 
@@ -37,18 +41,10 @@ struct TfJsonImportBuilder {
 impl TfJsonImportBuilder {
     fn new(source_id: &str) -> Self {
         Self {
-            containers: vec![Container {
-                id: "aws_cloud".to_string(),
-                kind: ContainerKind::AwsCloud,
-                label: "AWS Cloud (Terraform JSON)".to_string(),
-                subtitle: Some(source_id.to_string()),
-                parent: None,
-                icon_ref: None,
-                border_style: None,
-                metadata: BTreeMap::new(),
-                iac: None,
-                aws_ref: None,
-            }],
+            containers: vec![build_root_cloud_container(
+                "AWS Cloud (Terraform JSON)",
+                source_id,
+            )],
             nodes: Vec::new(),
             unknown_resources: Vec::new(),
             warnings: Vec::new(),
@@ -81,72 +77,39 @@ impl TfJsonImportBuilder {
 
         match map_terraform_resource_type(rtype, &body_hint) {
             Some(TfMapping::Container(ckind)) => {
-                self.containers.push(Container {
-                    id: stable_id,
-                    kind: ckind,
-                    label: rname.to_string(),
-                    subtitle: Some(rtype.to_string()),
-                    parent: Some("aws_cloud".to_string()),
-                    icon_ref: None,
-                    border_style: None,
-                    metadata,
-                    iac: Some(ContainerIacSlot {
-                        resource_type: Some(rtype.to_string()),
-                        resource_name: Some(rname.to_string()),
-                        custom_args: BTreeMap::new(),
-                    }),
-                    aws_ref,
-                });
+                self.containers.push(build_imported_container(
+                    ckind,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: rname,
+                        resource_type: rtype,
+                        metadata,
+                        aws_ref,
+                    },
+                ));
             }
-            Some(TfMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind,
-            }) => {
-                let is_bedrock_sub = matches!(
-                    rtype,
-                    "aws_bedrock_guardrail" | "aws_bedrock_model_invocation_logging_configuration"
-                );
+            Some(TfMapping::Node(spec)) => {
+                let is_bedrock_sub = by_tf_type(rtype).is_some_and(|d| d.is_bedrock_companion);
                 let mut clean_meta = metadata;
                 if is_bedrock_sub {
                     if let Some(v) = clean_meta.remove("terraform_type") {
                         clean_meta.insert("terraform_guardrail_type".to_string(), v);
                     }
                 }
-                self.nodes.push(Node {
-                    id: stable_id,
-                    kind,
-                    label: rname.to_string(),
-                    subtitle: Some(rtype.to_string()),
-                    parent: Some("aws_cloud".to_string()),
-                    catalog_ref: Some(CatalogRef {
-                        catalog_id: "aws-icons".to_string(),
-                        entry_id: entry_id.to_string(),
-                        kind: CatalogEntryKind::Service,
-                        category: Some(category.to_string()),
-                        slug: slug.to_string(),
-                        asset: None,
-                        service_entry_id: None,
-                        aliases: Vec::new(),
-                        catalog_content_hash: None,
-                    }),
-                    icon_ref: None,
-                    metadata: clean_meta,
-                    iac: if is_bedrock_sub {
-                        None
-                    } else {
-                        Some(NodeIacSlot {
-                            resource_type: Some(rtype.to_string()),
-                            resource_name: Some(rname.to_string()),
-                            custom_args: BTreeMap::new(),
-                        })
+                let mut node = build_imported_node(
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: rname,
+                        resource_type: rtype,
+                        metadata: clean_meta,
+                        aws_ref,
                     },
-                    pricing: None,
-                    simulation: None,
-                    aws_ref,
-                    custom_data: BTreeMap::new(),
-                });
+                );
+                if is_bedrock_sub {
+                    node.iac = None;
+                }
+                self.nodes.push(node);
             }
             None => {
                 self.unknown_resources.push(OpaqueIacResource {

@@ -8,12 +8,13 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use reqwest::Method;
 use serde_json::{json, Value};
 
-use crate::cloud::sigv4::AwsCredentials;
+use crate::shared::aws_sigv4::AwsCredentials;
 
-use super::actions::{DiscoveryAction, WireProtocol};
+use super::actions::{AwsResourceDiscoverer, PaginatedDiscoverer, WireProtocol};
 use super::client::{build_sorted_query, scrub_port_error_credentials, AwsLiveConfig};
 use super::discovery::handle_action_error;
 use super::discovery_extract::ExtractionAccumulator;
+use super::extract_services;
 use super::transport::{execute_signed_aws_http, SignedAwsHttpCall};
 use super::xml::parse_aws_xml;
 
@@ -21,7 +22,6 @@ const MAX_PAGES: usize = 50;
 
 pub(super) struct WireContext<'a> {
     pub config: &'a AwsLiveConfig,
-    pub client: &'a reqwest::Client,
     pub creds: &'a AwsCredentials,
     pub region: &'a str,
 }
@@ -40,7 +40,6 @@ async fn execute_signed_bytes(
     call: &SignedAwsHttpCall<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Vec<u8>, PortError> {
-    let _ = ctx.client;
     execute_signed_aws_http(ctx.config, ctx.creds, call, cancel).await
 }
 
@@ -100,7 +99,7 @@ pub(super) async fn call_query_xml_raw(
 
 async fn call_rest_raw(
     ctx: &WireContext<'_>,
-    action_kind: DiscoveryAction,
+    discoverer: &PaginatedDiscoverer,
     path: &str,
     cursor_key: &str,
     next_token: Option<&str>,
@@ -113,9 +112,9 @@ async fn call_rest_raw(
     }
     let canonical_query = build_sorted_query(&params);
     let query_opt = (!canonical_query.is_empty()).then_some(canonical_query.as_str());
-    let service = action_kind.service();
-    let action = action_kind.action_name();
-    let default_host = action_kind.default_host(ctx.region);
+    let service = discoverer.service();
+    let action = discoverer.action_name();
+    let default_host = discoverer.default_host(ctx.region);
     let override_prefix = format!("/aws/{service}");
     let (url, host, canonical_uri) =
         ctx.config
@@ -129,8 +128,8 @@ async fn call_rest_raw(
         ctx,
         &SignedAwsHttpCall {
             service,
-            sigv4_service: action_kind.sigv4_service(),
-            sigv4_region: action_kind.sigv4_region(ctx.region),
+            sigv4_service: discoverer.sigv4_service(),
+            sigv4_region: discoverer.sigv4_region(ctx.region),
             action,
             method: Method::GET,
             url,
@@ -188,14 +187,15 @@ async fn call_json_rpc_raw(
 
 pub(super) async fn call_action_page(
     ctx: &WireContext<'_>,
-    action_kind: DiscoveryAction,
+    discoverer: &PaginatedDiscoverer,
     next_token: Option<&str>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Value, PortError> {
-    let service = action_kind.service();
-    let action = action_kind.action_name();
-    let cursor_key = action_kind.cursor_param_key();
-    match action_kind.protocol() {
+    let spec = discoverer.spec();
+    let service = spec.service;
+    let action = spec.action_name;
+    let cursor_key = spec.cursor_param_key;
+    match spec.protocol {
         WireProtocol::QueryXml { version } => {
             let mut params = BTreeMap::from([
                 ("Action", action.to_string()),
@@ -207,31 +207,22 @@ pub(super) async fn call_action_page(
             call_query_xml_raw(ctx, service, action, &params, cancel).await
         }
         WireProtocol::RestXml { path } => {
-            call_rest_raw(ctx, action_kind, path, cursor_key, next_token, true, cancel).await
+            call_rest_raw(ctx, discoverer, path, cursor_key, next_token, true, cancel).await
         }
         WireProtocol::RestJson { path } => {
-            call_rest_raw(
-                ctx,
-                action_kind,
-                path,
-                cursor_key,
-                next_token,
-                false,
-                cancel,
-            )
-            .await
+            call_rest_raw(ctx, discoverer, path, cursor_key, next_token, false, cancel).await
         }
         WireProtocol::JsonRpc {
             amz_target,
             content_type,
             default_body,
         } => {
-            let payload = action_kind.json_rpc_payload(default_body, next_token);
+            let payload = spec.json_cursor.build_payload(default_body, next_token);
             call_json_rpc_raw(
                 ctx,
                 JsonRpcCall {
                     service,
-                    sigv4_service: action_kind.sigv4_service(),
+                    sigv4_service: spec.sigv4_service,
                     action,
                     amz_target,
                     content_type,
@@ -326,7 +317,7 @@ pub(super) async fn run_ecs_discovery(
             .await;
             match res {
                 Ok(val) => {
-                    acc.extract(DiscoveryAction::EcsListServices, &val);
+                    extract_services::extract_ecs_services(acc, &val);
                     if acc.truncated {
                         return Ok(());
                     }

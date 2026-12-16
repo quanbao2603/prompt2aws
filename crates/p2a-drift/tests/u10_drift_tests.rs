@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use p2a_drift::{
     compare_diagram_with_source, normalize_document_to_source_graph,
-    propose_source_to_diagram_patch, ArchitectureSourceKind, DriftKind, SourceOfTruthPolicy,
-    TRACKED_SEMANTIC_FIELDS,
+    propose_source_to_diagram_patch, ArchitectureSourceKind, DriftKind, PatchActor,
+    SourceOfTruthPolicy, TRACKED_SEMANTIC_FIELDS,
 };
 use p2a_schema::layout::{LayoutOverrides, NodeLayoutOverride};
 use p2a_schema::model::{
@@ -413,8 +413,9 @@ fn u10_drift_detects_genai_edge_container_diffs_and_sync_preserves_layout_pins(
         .iter()
         .any(|d| d.field == "desired_count"));
 
-    let proposal =
-        propose_source_to_diagram_patch(&diagram, &source, &drift).map_err(|e| e.to_string())?;
+    let proposal = propose_source_to_diagram_patch(&diagram, &source, &drift, PatchActor::User)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(proposal.topology_patch.source.actor, PatchActor::User);
     assert!(proposal.requires_approval);
     assert!(proposal.layout_pins_preserved);
     assert_eq!(

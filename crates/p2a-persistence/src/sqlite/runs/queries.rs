@@ -5,12 +5,28 @@ use p2a_ports::{
     RuntimeRunSyncSummary,
 };
 use p2a_security::Redactor;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 use crate::sqlite::audit::{insert_audit_row, PreparedAuditRow};
 
 use super::mapping::{map_proposal_row, map_run_row, map_run_sync_summary_row};
+
+pub(super) fn push_in_placeholders(
+    sql: &mut String,
+    bind_vals: &mut Vec<SqlValue>,
+    values: &[String],
+) {
+    sql.push('(');
+    for (i, item) in values.iter().enumerate() {
+        if i > 0 {
+            sql.push(',');
+        }
+        sql.push('?');
+        bind_vals.push(SqlValue::Text(item.clone()));
+    }
+    sql.push(')');
+}
 
 pub(in crate::sqlite) fn apply_run_status_cas_v6(
     conn: &Connection,
@@ -103,9 +119,6 @@ pub(in crate::sqlite) fn insert_terminal_receipt_row(
             err.to_string(),
         )
     })?;
-    let min_retain = receipt
-        .retain_until_epoch_secs
-        .max(receipt.decided_at_epoch_secs.saturating_add(7 * 86_400));
     conn.execute(
         "INSERT INTO proposal_terminal_receipts (
             run_id, target_document_id, kind, terminal_status, state_revision,
@@ -125,7 +138,7 @@ pub(in crate::sqlite) fn insert_terminal_receipt_row(
             &meta_json,
             receipt.created_at_epoch_secs as i64,
             receipt.decided_at_epoch_secs as i64,
-            min_retain as i64,
+            receipt.retain_until_epoch_secs as i64,
         ],
     )?;
     Ok(())
@@ -234,17 +247,27 @@ pub(super) fn list_runs_impl(
 pub(super) fn purge_expired_runs_impl(
     conn: &Connection,
     now_epoch_secs: u64,
+    protected_proposal_kinds: &[String],
+    purgeable_active_statuses: &[String],
 ) -> Result<usize, PersistenceError> {
-    let deleted = conn.execute(
+    let mut sql = String::from(
         "DELETE FROM runtime_runs
          WHERE expires_at IS NOT NULL
-           AND expires_at <= ?1
-           AND (
-               kind NOT IN ('mcp_proposal', 'long_spec_preview', 'mcp_restore_request', 'mcp_delete_request', 'drift_sync_proposal')
-               OR status IN ('pending_approval', 'approved_by_human', 'expired')
-           )",
-        params![now_epoch_secs as i64],
-    )?;
+           AND expires_at <= ?",
+    );
+    let mut bind_vals: Vec<SqlValue> = vec![SqlValue::Integer(now_epoch_secs as i64)];
+
+    if !protected_proposal_kinds.is_empty() {
+        sql.push_str(" AND (kind NOT IN ");
+        push_in_placeholders(&mut sql, &mut bind_vals, protected_proposal_kinds);
+        if !purgeable_active_statuses.is_empty() {
+            sql.push_str(" OR status IN ");
+            push_in_placeholders(&mut sql, &mut bind_vals, purgeable_active_statuses);
+        }
+        sql.push(')');
+    }
+
+    let deleted = conn.execute(&sql, params_from_iter(bind_vals))?;
     Ok(deleted)
 }
 
@@ -373,21 +396,36 @@ pub(super) fn purge_expired_with_retention_tx(
     conn: &Connection,
     now_epoch_secs: u64,
     retention_secs: u64,
+    active_statuses: &[String],
+    terminal_statuses: &[String],
 ) -> Result<usize, PersistenceError> {
     let cutoff = now_epoch_secs.saturating_sub(retention_secs);
-    let expired_runs = conn.execute(
-        "DELETE FROM runtime_runs
-         WHERE expires_at IS NOT NULL
-           AND expires_at <= ?1
-           AND status IN ('pending_approval', 'approved_by_human', 'expired')",
-        params![now_epoch_secs as i64],
-    )?;
-    let old_terminal_runs = conn.execute(
-        "DELETE FROM runtime_runs
-         WHERE status IN ('committed', 'applied', 'rejected')
-           AND COALESCE(updated_at_epoch_secs, created_at) <= ?1",
-        params![cutoff as i64],
-    )?;
+
+    let expired_runs = if active_statuses.is_empty() {
+        0
+    } else {
+        let mut sql = String::from(
+            "DELETE FROM runtime_runs
+             WHERE expires_at IS NOT NULL
+               AND expires_at <= ?
+               AND status IN ",
+        );
+        let mut bind_vals: Vec<SqlValue> = vec![SqlValue::Integer(now_epoch_secs as i64)];
+        push_in_placeholders(&mut sql, &mut bind_vals, active_statuses);
+        conn.execute(&sql, params_from_iter(bind_vals))?
+    };
+
+    let old_terminal_runs = if terminal_statuses.is_empty() {
+        0
+    } else {
+        let mut sql = String::from("DELETE FROM runtime_runs WHERE status IN ");
+        let mut bind_vals: Vec<SqlValue> = Vec::new();
+        push_in_placeholders(&mut sql, &mut bind_vals, terminal_statuses);
+        sql.push_str(" AND COALESCE(updated_at_epoch_secs, created_at) <= ?");
+        bind_vals.push(SqlValue::Integer(cutoff as i64));
+        conn.execute(&sql, params_from_iter(bind_vals))?
+    };
+
     let expired_receipts = conn.execute(
         "DELETE FROM proposal_terminal_receipts WHERE retain_until <= ?1",
         params![now_epoch_secs as i64],

@@ -14,7 +14,7 @@ use crate::commands::doctor_fix::{run_doctor_fix, DoctorFixReport};
 use crate::commands::input::is_reparse_or_symlink;
 use crate::commands::policy_eval::{build_doctor_policy_json, inspect_policy_and_waivers};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliReadAccess as _, CliWorkspaceReadAccess as _};
 
 pub const DOCTOR_SCHEMA_VERSION: u32 = 1;
 
@@ -145,33 +145,32 @@ fn inspect_workspace_dir(ws: &Path) -> (CheckStatus, serde_json::Value) {
 fn inspect_byok_summary(status: &ByokStatus) -> serde_json::Value {
     let p = &status.providers;
     serde_json::json!({
-        "openai": p.openai,
-        "openai_compatible": p.openai_compatible,
-        "anthropic_compatible": p.anthropic_compatible,
-        "gemini": p.gemini,
-        "bedrock": p.bedrock,
-        "ollama": p.ollama,
-        "any_configured": p.openai
-            || p.openai_compatible
-            || p.anthropic_compatible
-            || p.gemini
-            || p.bedrock
-            || p.ollama,
+        "openai": p.is_ready("openai"),
+        "openai_compatible": p.is_ready("openai_compatible"),
+        "anthropic_compatible": p.is_ready("anthropic_compatible"),
+        "gemini": p.is_ready("gemini"),
+        "bedrock": p.is_ready("bedrock"),
+        "ollama": p.is_ready("ollama"),
+        "any_configured": p.is_ready("openai")
+            || p.is_ready("openai_compatible")
+            || p.is_ready("anthropic_compatible")
+            || p.is_ready("gemini")
+            || p.is_ready("bedrock")
+            || p.is_ready("ollama"),
     })
 }
 
 pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     let (ws_status, ws_json) = inspect_workspace_dir(ro.workspace_dir());
 
     let (db_status, db_label, db_version, doc_count, model_profile_count) = match ro.db_state() {
         CliDbState::Ready { version } => {
-            let docs = ro
-                .services
-                .workspace()
+            let ws_read = ro.workspace_read_services();
+            let docs = ws_read
                 .list_documents()
                 .map_err(|err| CliFailure::runtime(format!("DB inspection failed: {err}")))?;
-            let profiles = ro.services.models.list_profiles().map_err(|err| {
+            let profiles = ws_read.list_model_profiles().map_err(|err| {
                 CliFailure::runtime(format!("Model profile inspection failed: {err}"))
             })?;
             (
@@ -200,16 +199,16 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         ),
     };
 
-    let snap = ro.services.catalog.snapshot();
-    let offline_ready = snap.asset_mode().supports_offline_rendering();
+    let cat_summary = ro.read_services().catalog_summary();
+    let offline_ready = cat_summary.offline_rendering_ready;
     let catalog_status = if offline_ready {
         CheckStatus::Pass
     } else {
         CheckStatus::Warn
     };
 
-    let byok = ro.services.models.byok_status();
-    let aws_profiles = ro.services.list_aws_profiles();
+    let byok = ro.workspace_read_services().byok_status();
+    let aws_profiles = ro.read_services().list_aws_profiles();
     let aws_status = match aws_profiles.redacted_status.as_str() {
         "permission_denied" | "is_directory" | "invalid_profile" => CheckStatus::Warn,
         _ => CheckStatus::Pass,
@@ -253,7 +252,8 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     let policy_outcome = inspect_policy_and_waivers(&ro, unix_now_secs());
     let policy_json = build_doctor_policy_json(&policy_outcome);
     let fix_report: Option<DoctorFixReport> = if args.fix {
-        Some(run_doctor_fix(&ro, args.yes, offline_ready)?)
+        let writer = composition::build_output_writer(global)?;
+        Some(run_doctor_fix(&ro, &writer, args.yes, offline_ready)?)
     } else {
         None
     };
@@ -294,9 +294,9 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             },
             "catalog": {
                 "status": catalog_status.as_str(), "origin": ro.catalog_origin(),
-                "asset_mode": snap.asset_mode().as_str(), "offline_rendering_ready": offline_ready,
-                "content_hash": snap.catalog().content_hash, "counts": snap.catalog().counts,
-                "uncovered_service_count": snap.uncovered_service_ids().len(),
+                "asset_mode": cat_summary.asset_mode, "offline_rendering_ready": offline_ready,
+                "content_hash": cat_summary.content_hash, "counts": cat_summary.counts,
+                "uncovered_service_count": cat_summary.uncovered_services.len(),
             },
             "byok": inspect_byok_summary(&byok),
             "aws_profiles": {
@@ -343,28 +343,22 @@ pub fn run_doctor(args: DoctorArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         println!(
             "  catalog   : {} (mode={}, offline_ready={}, services={})",
             catalog_status.as_str(),
-            snap.asset_mode().as_str(),
+            cat_summary.asset_mode,
             offline_ready,
-            snap.catalog().counts.services
+            cat_summary.counts.services
         );
         let mut byok_active = Vec::new();
-        if byok.providers.openai {
-            byok_active.push("openai");
-        }
-        if byok.providers.openai_compatible {
-            byok_active.push("openai_compatible");
-        }
-        if byok.providers.anthropic_compatible {
-            byok_active.push("anthropic_compatible");
-        }
-        if byok.providers.gemini {
-            byok_active.push("gemini");
-        }
-        if byok.providers.bedrock {
-            byok_active.push("bedrock");
-        }
-        if byok.providers.ollama {
-            byok_active.push("ollama");
+        for name in [
+            "openai",
+            "openai_compatible",
+            "anthropic_compatible",
+            "gemini",
+            "bedrock",
+            "ollama",
+        ] {
+            if byok.providers.is_ready(name) {
+                byok_active.push(name);
+            }
         }
         let byok_label = if byok_active.is_empty() {
             "none configured".to_string()

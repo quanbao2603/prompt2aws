@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GovernanceApiPort, WorkbenchApiPort } from "../api/client";
 import { useTheme } from "../hooks/useTheme";
-import { CanvasThemeContext } from "./canvas/canvasContext";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "./canvas/canvasContext";
 import { OrthogonalRustEdge } from "./canvas/OrthogonalRustEdge";
 import { FindingsWorkbenchView } from "./governance/FindingsView";
 import { TerraformWorkbenchView } from "./workbench/TerraformView";
@@ -66,11 +66,11 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
 
     const { container, rerender } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <svg>
             <OrthogonalRustEdge {...edgeProps} />
           </svg>
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 
@@ -101,11 +101,11 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
     mockInternalNodes.n1 = { ...mockInternalNodes.n1, dragging: true };
     rerender(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <svg>
             <OrthogonalRustEdge {...edgeProps} />
           </svg>
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
     expect(container.querySelector("[data-route-source]")?.getAttribute("data-route-source")).toBe(
@@ -120,7 +120,7 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
     };
     const { container } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <svg>
             <OrthogonalRustEdge
               id="e_styled"
@@ -139,7 +139,7 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
               }}
             />
           </svg>
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
     const group = container.querySelector("[data-route-source]");
@@ -172,7 +172,19 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
       warnings: [],
       requires_approval: true
     });
-    const api = { getTerraformBundle } as unknown as WorkbenchApiPort;
+    const api: WorkbenchApiPort = {
+      getTerraformBundle,
+      getIacBundle: vi.fn(),
+      downloadIacBundleZip: vi.fn(),
+      getPricingReport: vi.fn(),
+      estimatePricingWhatIf: vi.fn(),
+      runSimulation: vi.fn(),
+      getDiscoveryTargets: vi.fn(),
+      runDiscoveryPreview: vi.fn(),
+      listMcpProposals: vi.fn(),
+      previewMcpProposal: vi.fn(),
+      decideMcpProposal: vi.fn()
+    };
 
     render(<TerraformWorkbenchView api={api} docId="doc_tf" />);
     expect(await screen.findByText(/resource "aws_vpc" "main"/)).toBeTruthy();
@@ -204,7 +216,21 @@ describe("Wave R15b Invariants: Rust Edge Geometry, Perf Fixes & Reactive System
     const validateIac = vi.fn().mockResolvedValue({
       report: { valid: true, resource_addresses: ["aws_vpc.main"] }
     });
-    const api = { getReview, validateIac } as unknown as GovernanceApiPort;
+    const api: GovernanceApiPort = {
+      getReview,
+      previewFindingAutofix: vi.fn(),
+      validateIac,
+      compareDrift: vi.fn(),
+      listWorkspaceIacFiles: vi.fn(),
+      compareDriftPath: vi.fn(),
+      applyDriftSync: vi.fn(),
+      previewDriftToDiagram: vi.fn(),
+      listWorkspaceWaivers: vi.fn().mockResolvedValue({ configured: false, default_waivers_file: null, file_exists: false, waivers: [] }),
+      createWorkspaceWaiver: vi.fn(),
+      updateWorkspaceWaiver: vi.fn(),
+      deleteWorkspaceWaiver: vi.fn(),
+      importIacPreview: vi.fn()
+    };
 
     render(
       <FindingsWorkbenchView

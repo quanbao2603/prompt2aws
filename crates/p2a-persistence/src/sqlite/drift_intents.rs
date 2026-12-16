@@ -10,9 +10,21 @@ use crate::error::{persistence_error_codes, PersistenceError};
 
 use super::audit::{insert_audit_row, prepare_redacted_audit_row};
 use super::runs::{apply_run_delete_cas_v6, insert_terminal_receipt_row};
-use super::SqliteRepository;
+use super::SqliteDbHandle;
 
-impl DriftIntentRepository for SqliteRepository {
+/// Narrow SQLite repository implementing [`DriftIntentRepository`].
+#[derive(Debug, Clone)]
+pub struct SqliteDriftIntentRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteDriftIntentRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
+
+impl DriftIntentRepository for SqliteDriftIntentRepo {
     fn save_drift_intent(&self, intent: &DriftSyncIntentRecord) -> Result<(), PortError> {
         let mut safe_manifest = intent.bundle_manifest_json.clone();
         Redactor::new().redact_json_value(&mut safe_manifest);
@@ -22,7 +34,7 @@ impl DriftIntentRepository for SqliteRepository {
                 err.to_string(),
             ))
         })?;
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             conn.execute(
                 "INSERT INTO drift_sync_intents (
                     intent_id, proposal_id, document_id, direction, target_rel_path,
@@ -53,7 +65,7 @@ impl DriftIntentRepository for SqliteRepository {
         new_state: &str,
         updated_at_epoch_secs: u64,
     ) -> Result<(), PortError> {
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             let changed = conn.execute(
                 "UPDATE drift_sync_intents
                  SET intent_state = ?1, updated_at = ?2
@@ -82,7 +94,7 @@ impl DriftIntentRepository for SqliteRepository {
         limit: usize,
     ) -> Result<Vec<DriftSyncIntentRecord>, PortError> {
         let capped = limit.clamp(1, 200) as i64;
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT intent_id, proposal_id, document_id, direction, target_rel_path,
                         expected_state_revision, bundle_manifest_json, intent_state,
@@ -105,7 +117,7 @@ impl DriftIntentRepository for SqliteRepository {
         &self,
         intent_id: &str,
     ) -> Result<Option<DriftSyncIntentRecord>, PortError> {
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT intent_id, proposal_id, document_id, direction, target_rel_path,
                         expected_state_revision, bundle_manifest_json, intent_state,
@@ -128,7 +140,7 @@ impl DriftIntentRepository for SqliteRepository {
     ) -> Result<(), PortError> {
         let prepared_audit = prepare_redacted_audit_row(audit_event).map_err(PortError::from)?;
         let target_doc_id = audit_event.document_id.as_deref().unwrap_or_default();
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             apply_run_delete_cas_v6(
                 conn,
                 run_cas.run_id,

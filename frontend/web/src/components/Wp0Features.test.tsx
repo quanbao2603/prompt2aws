@@ -2,10 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 
-import type { GovernanceApiPort, LocalCanvasApiPort } from "../api/client";
+import type { GovernanceApiPort } from "../api/client";
 import type { McpReadApiPort } from "../api/mcpReadApi";
 import type { ArchitectureDocument } from "../api/types";
-import { useMcpInbox } from "../hooks/useMcpInbox";
+import { useMcpInbox, type McpInboxApiPort } from "../hooks/useMcpInbox";
 import type { LatestDocSnapshot } from "../hooks/useWorkspaceDocs";
 import { AiAssistantDrawer } from "./ai/AiAssistantDrawer";
 import { DriftWorkbenchView } from "./governance/DriftView";
@@ -45,7 +45,10 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
 
   it("confirms format switch over edited DriftView content and disables Diagram -> IaC without target path (W-P0-5)", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const govApi = {
+    const govApi: GovernanceApiPort = {
+      getReview: vi.fn(),
+      previewFindingAutofix: vi.fn(),
+      validateIac: vi.fn(),
       listWorkspaceIacFiles: vi.fn().mockResolvedValue([]),
       compareDrift: vi.fn().mockResolvedValue({
         proposal_id: "prop_drift_1",
@@ -59,9 +62,16 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
           source_to_diagram_proposal: { proposal_id: "prop_drift_1", layout_pins_preserved: true, stale_candidates_preserved: [], topology_patch: {} },
           diagram_to_iac_proposal: { proposal_id: "prop_drift_1", operations: [], presentation_only_skipped: true, proposed_hcl_preview: "# hcl" }
         }
-      }),
-      applyDriftSync: vi.fn()
-    } as unknown as GovernanceApiPort;
+      } as never),
+      compareDriftPath: vi.fn(),
+      applyDriftSync: vi.fn(),
+      previewDriftToDiagram: vi.fn(),
+      listWorkspaceWaivers: vi.fn(),
+      createWorkspaceWaiver: vi.fn(),
+      updateWorkspaceWaiver: vi.fn(),
+      deleteWorkspaceWaiver: vi.fn(),
+      importIacPreview: vi.fn()
+    };
 
     render(<DriftWorkbenchView api={govApi} docId="doc_wp0" document={SAMPLE_DOC} />);
     const textarea = screen.getByLabelText("External IaC Source Content") as HTMLTextAreaElement;
@@ -79,22 +89,26 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
 
   it("starts AiAssistantDrawer with empty prompt, clears on success, preserves on failure, disables ask attach, and handles paste image (W-P0-7)", async () => {
     const onRunProposal = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const makeModelConfig = () => ({
+      sessionModels: [],
+      selectedModelKey: "builtin:mock",
+      onSelectModelKey: vi.fn(),
+      onSaveModel: vi.fn(),
+      onDeleteModel: vi.fn(),
+      onTestModel: vi.fn()
+    });
+    const makeProposalState = () => ({
+      proposal: null,
+      onRunProposal,
+      onApproveCommit: vi.fn(),
+      onDiscardProposal: vi.fn()
+    });
     const { rerender } = render(
       <AiAssistantDrawer
-        hasActiveDoc={true}
-        mode="patch"
-        sessionModels={[]}
-        selectedModelKey="builtin:mock"
-        proposal={null}
-        busy={false}
-        onModeChange={vi.fn()}
-        onSelectModelKey={vi.fn()}
-        onSaveModel={vi.fn()}
-        onDeleteModel={vi.fn()}
-        onTestModel={vi.fn()}
-        onRunProposal={onRunProposal}
-        onApproveCommit={vi.fn()}
-        onDiscardProposal={vi.fn()}
+        docContext={{ hasActiveDoc: true, busy: false }}
+        modeState={{ mode: "patch", onModeChange: vi.fn() }}
+        modelConfig={makeModelConfig()}
+        proposalState={makeProposalState()}
       />
     );
     const box = screen.getByLabelText("AI Prompt") as HTMLTextAreaElement;
@@ -114,20 +128,10 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
     // Ask mode disables image attachment button
     rerender(
       <AiAssistantDrawer
-        hasActiveDoc={true}
-        mode="ask"
-        sessionModels={[]}
-        selectedModelKey="builtin:mock"
-        proposal={null}
-        busy={false}
-        onModeChange={vi.fn()}
-        onSelectModelKey={vi.fn()}
-        onSaveModel={vi.fn()}
-        onDeleteModel={vi.fn()}
-        onTestModel={vi.fn()}
-        onRunProposal={onRunProposal}
-        onApproveCommit={vi.fn()}
-        onDiscardProposal={vi.fn()}
+        docContext={{ hasActiveDoc: true, busy: false }}
+        modeState={{ mode: "ask", onModeChange: vi.fn() }}
+        modelConfig={makeModelConfig()}
+        proposalState={makeProposalState()}
       />
     );
     const imgBtn = screen.getByLabelText("Upload Diagram Image") as HTMLButtonElement;
@@ -174,7 +178,7 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
   });
 
   it("preserves #proposal=<pid> deep-link preview across cold-boot initial doc load and clears on subsequent doc switch (W-P0-1)", async () => {
-    const api = {
+    const api: McpInboxApiPort = {
       listMcpProposals: vi.fn().mockResolvedValue({ api_version: "v1", schema_version: 1, proposals: [] }),
       previewMcpProposal: vi.fn().mockResolvedValue({
         api_version: "v1",
@@ -186,8 +190,10 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
         proposed_document: SAMPLE_DOC,
         page_layouts: [],
         diff: { patch_summary: "Add S3 bucket" }
-      })
-    } as unknown as LocalCanvasApiPort;
+      } as never),
+      decideMcpProposal: vi.fn(),
+      listDocuments: vi.fn().mockResolvedValue([])
+    };
     const latestDocRef: { current: LatestDocSnapshot } = {
       current: {
         docId: "",

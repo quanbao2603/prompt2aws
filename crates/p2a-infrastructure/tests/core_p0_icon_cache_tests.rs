@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_adapters::catalog_sync::{
+    write_staged_catalog, FsIconAssetResolver, OfficialCatalogSyncAdapter,
+};
 use p2a_catalog::{
     compute_catalog_content_hash, SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION,
 };
-use p2a_infrastructure::{
-    write_staged_catalog, AppContainer, AppContainerConfig, FsIconAssetResolver,
-    OfficialCatalogSyncAdapter, P2aConfig,
-};
-use p2a_ports::{CatalogSyncPort, IconAssetResolverPort, PortErrorCategory};
+use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
+use p2a_ports::{CatalogCacheReader, IconAssetResolverPort, PortErrorCategory};
 use p2a_schema::catalog::{
     CatalogCategory, CatalogCounts, CatalogIconEntry, CatalogSource, GeneratedCatalog,
 };

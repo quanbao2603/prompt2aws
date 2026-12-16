@@ -8,21 +8,23 @@ use std::sync::{Arc, Mutex};
 
 use p2a_application::{
     effective_monthly_budget_usd, estimate_architecture_cost_offline, estimate_offline_for_page,
-    evaluate_budget_against_pricing, intersect_mcp_policy, resolve_effective_monthly_budget_usd,
-    ArchitectureGovernanceService, BudgetEvaluationStatus, CatalogService,
-    CommitHumanApprovedProposalRequest, CreateRestoreRequestProposal,
-    CreateTypedMcpProposalRequest, EstimateStatus, IacService, McpPolicyRequest,
-    McpProposalDecision, PricingEstimateOptions, ProposalSubtype, RuntimeRunService,
-    WorkspaceDocumentService, WorkspacePolicySpec, MONTHLY_BUDGET_ADVISORY_MODE,
+    evaluate_budget_against_pricing, intersect_mcp_policy_with_catalog,
+    resolve_effective_monthly_budget_usd, ArchitectureGovernanceService, AuditSequenceCounter,
+    BudgetEvaluationStatus, CatalogService, CommitHumanApprovedProposalRequest,
+    CreateRestoreRequestProposal, CreateTypedMcpProposalRequest, DocumentLifecycleService,
+    EstimateStatus, IacService, McpPolicyRequest, McpProposalDecision, PricingEstimateOptions,
+    ProposalServiceConfig, ProposalSubtype, ReviewDocumentRequest, SaveDocumentRequest,
+    ToolCapabilityDescriptor, ToolCatalogView, WorkspacePolicySpec, MONTHLY_BUDGET_ADVISORY_MODE,
     MONTHLY_BUDGET_ENFORCED,
 };
 use p2a_ports::{
     ApprovalActor, AuditEventRecord, AuditLogPort, CancellationCheck, DocumentHistoryCursor,
-    DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSummary,
-    EntropySourcePort, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
-    NeverCancelled, PolicyPort, PortError, ProposalQueryFilter, ProposalRecord,
+    DocumentReadPort, DocumentSummary, DocumentVersionRecord, DocumentVersionSummary,
+    DocumentWritePort, EntropySourcePort, HistoryCursorPort, IacCliValidationOutcome,
+    IacCliValidationRequest, IacCliValidatorPort, NeverCancelled, PolicyPort, PortError,
+    ProposalLifecyclePort, ProposalQueryFilter, ProposalQueryPort, ProposalRecord,
     ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
-    RuntimeRunRepository, RuntimeRunSyncSummary, VersionRepository,
+    RuntimeRunStore, RuntimeRunSyncSummary, VersionSnapshotPort,
 };
 use p2a_schema::{parse_yaml, ArchitectureDocument};
 use p2a_security_core::ApprovalTokenGuard;
@@ -74,25 +76,44 @@ fn core_p1_5_effective_budget_contract_and_policy_intersection() -> TestResult {
     );
 
     // 3. `EffectiveMcpPolicy.governance_monthly_budget_usd` propagates from WorkspacePolicySpec.
-    let policy = WorkspacePolicySpec::parse_yaml(
+    let catalog = ToolCatalogView::new(
+        ["core"],
+        ["full"],
+        "full",
+        vec![ToolCapabilityDescriptor {
+            name: "inspect".to_string(),
+            toolsets: ["core"].into_iter().map(str::to_string).collect(),
+            profiles: Default::default(),
+            mutates_workspace_or_db: false,
+        }],
+    );
+    let policy = WorkspacePolicySpec::parse_yaml_with_catalog(
         "schema_version: 1\ngovernance:\n  monthly_budget_usd: 100.0\n",
+        Some(&catalog),
     )?;
-    let eff = intersect_mcp_policy(&McpPolicyRequest::default_unrestricted(), Some(&policy))?;
+    let eff = intersect_mcp_policy_with_catalog(
+        &McpPolicyRequest::unrestricted_for(&catalog),
+        Some(&policy),
+        &catalog,
+    )?;
     assert_eq!(eff.governance_monthly_budget_usd, Some(100.0));
     assert!(!eff.monthly_budget_enforced);
     assert!(eff.monthly_budget_advisory_only);
 
-    let zero_policy = WorkspacePolicySpec::parse_yaml(
+    let zero_policy = WorkspacePolicySpec::parse_yaml_with_catalog(
         "schema_version: 1\ngovernance:\n  monthly_budget_usd: 0\n",
+        Some(&catalog),
     )?;
-    let eff_zero = intersect_mcp_policy(
-        &McpPolicyRequest::default_unrestricted(),
+    let eff_zero = intersect_mcp_policy_with_catalog(
+        &McpPolicyRequest::unrestricted_for(&catalog),
         Some(&zero_policy),
+        &catalog,
     )?;
     assert_eq!(eff_zero.governance_monthly_budget_usd, Some(0.0));
 
-    assert!(WorkspacePolicySpec::parse_yaml(
+    assert!(WorkspacePolicySpec::parse_yaml_with_catalog(
         "schema_version: 1\ngovernance:\n  monthly_budget_usd: .inf\n",
+        Some(&catalog),
     )
     .is_err());
     Ok(())
@@ -182,15 +203,15 @@ pages:
 
     // Governance + shared budget evaluation on complete estimate: policy=100, request=500 -> effective=100 (Exceeded).
     let gov = ArchitectureGovernanceService::new();
-    let bundle = gov.review_document_with_budget_policy(
-        &doc,
-        Some(100.0),
-        Some(500.0),
-        Vec::new(),
-        1_700_000_000,
-        true,
-        false,
-    )?;
+    let bundle = gov.review_document_with_budget_policy(ReviewDocumentRequest {
+        doc: &doc,
+        policy_budget_usd: Some(100.0),
+        request_budget_usd: Some(500.0),
+        waivers: Vec::new(),
+        now_epoch_secs: 1_700_000_000,
+        strict_guardrails: true,
+        include_not_applicable: false,
+    })?;
     assert_eq!(
         bundle.budget_evaluation.effective_monthly_budget_usd,
         Some(100.0)
@@ -235,15 +256,15 @@ pages:
           label: "Proprietary Appliance"
 "#,
     )?;
-    let partial_bundle = gov.review_document_with_budget_policy(
-        &partial_doc,
-        Some(500.0),
-        None,
-        Vec::new(),
-        1_700_000_000,
-        false,
-        false,
-    )?;
+    let partial_bundle = gov.review_document_with_budget_policy(ReviewDocumentRequest {
+        doc: &partial_doc,
+        policy_budget_usd: Some(500.0),
+        request_budget_usd: None,
+        waivers: Vec::new(),
+        now_epoch_secs: 1_700_000_000,
+        strict_guardrails: false,
+        include_not_applicable: false,
+    })?;
     assert_eq!(
         partial_bundle.budget_evaluation.estimate_status,
         EstimateStatus::Partial
@@ -335,14 +356,8 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         receipts: Mutex<BTreeMap<String, ProposalTerminalReceipt>>,
         audits: Mutex<Vec<AuditEventRecord>>,
     }
-    impl DocumentRepository for MemStore {
-        fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-            Ok(Vec::new())
-        }
-        fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-            Ok(lock_or_err(&self.docs)?.get(id).cloned())
-        }
-        fn save_document(
+    impl MemStore {
+        fn save_document_inner(
             &self,
             _exp: Option<u64>,
             doc: &ArchitectureDocument,
@@ -360,17 +375,17 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
                 updated_at_epoch_secs: updated_at,
             })
         }
-        fn commit_document_change_atomic(
-            &self,
-            doc: &ArchitectureDocument,
-            exp: Option<u64>,
-            ver: Option<&DocumentVersionRecord>,
-            audit: Option<&AuditEventRecord>,
-            _run_cas: Option<(&str, &str, &str, u64)>,
-        ) -> Result<DocumentSummary, PortError> {
-            self.commit_document_change_with_cas_v6(doc, exp, ver, audit, None)
+    }
+    impl DocumentReadPort for MemStore {
+        fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+            Ok(Vec::new())
         }
-        fn commit_document_change_with_cas_v6(
+        fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+            Ok(lock_or_err(&self.docs)?.get(id).cloned())
+        }
+    }
+    impl DocumentWritePort for MemStore {
+        fn commit_atomic(
             &self,
             doc: &ArchitectureDocument,
             _exp: Option<u64>,
@@ -379,7 +394,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             run_cas: Option<RunCasSpec<'_>>,
         ) -> Result<DocumentSummary, PortError> {
             let summary =
-                self.save_document(None, doc, ver.map_or(1, |v| v.created_at_epoch_secs))?;
+                self.save_document_inner(None, doc, ver.map_or(1, |v| v.created_at_epoch_secs))?;
             if let Some(v) = ver {
                 let vid = v.version_id.clone().unwrap_or_else(|| "v1".to_string());
                 lock_or_err(&self.versions)?.insert(
@@ -436,6 +451,14 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             lock_or_err(&self.docs)?.remove(id);
             Ok(())
         }
+    }
+    impl HistoryCursorPort for MemStore {
+        fn get_history_cursor(
+            &self,
+            _doc_id: &str,
+        ) -> Result<Option<DocumentHistoryCursor>, PortError> {
+            Ok(None)
+        }
         fn apply_history_cursor_transition_atomic(
             &self,
             _doc: &ArchitectureDocument,
@@ -447,7 +470,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             Err(PortError::not_supported("unused"))
         }
     }
-    impl VersionRepository for MemStore {
+    impl VersionSnapshotPort for MemStore {
         fn create_version(
             &self,
             doc: &ArchitectureDocument,
@@ -493,22 +516,6 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
                 .get(&(doc_id.to_string(), vid.to_string()))
                 .cloned())
         }
-        fn get_history_cursor(
-            &self,
-            _doc_id: &str,
-        ) -> Result<Option<DocumentHistoryCursor>, PortError> {
-            Ok(None)
-        }
-        fn restore_version(
-            &self,
-            _exp: u64,
-            _d: &str,
-            _v: &str,
-            _a: &str,
-            _ts: u64,
-        ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-            Err(PortError::not_supported("unused"))
-        }
     }
     impl AuditLogPort for MemStore {
         fn record_event(&self, event: &AuditEventRecord) -> Result<(), PortError> {
@@ -523,7 +530,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             Ok(Vec::new())
         }
     }
-    impl RuntimeRunRepository for MemStore {
+    impl RuntimeRunStore for MemStore {
         fn save_run(&self, _r: &RuntimeRunRecord) -> Result<(), PortError> {
             Ok(())
         }
@@ -548,6 +555,8 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         fn purge_expired_runs(&self, _now: u64) -> Result<usize, PortError> {
             Ok(0)
         }
+    }
+    impl ProposalLifecyclePort for MemStore {
         fn save_proposal(&self, r: &ProposalRecord) -> Result<(), PortError> {
             lock_or_err(&self.runs)?.insert(r.run_id.clone(), r.clone());
             Ok(())
@@ -576,6 +585,17 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             }
             Ok(r.clone())
         }
+        fn get_terminal_receipt(
+            &self,
+            id: &str,
+        ) -> Result<Option<ProposalTerminalReceipt>, PortError> {
+            Ok(lock_or_err(&self.receipts)?.get(id).cloned())
+        }
+        fn purge_expired_with_retention(&self, _now: u64, _ret: u64) -> Result<usize, PortError> {
+            Ok(0)
+        }
+    }
+    impl ProposalQueryPort for MemStore {
         fn query_proposals_paged(
             &self,
             _f: &ProposalQueryFilter,
@@ -589,15 +609,6 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
             _l: usize,
         ) -> Result<(Vec<ProposalSyncSummary>, Option<String>), PortError> {
             Ok((Vec::new(), None))
-        }
-        fn get_terminal_receipt(
-            &self,
-            id: &str,
-        ) -> Result<Option<ProposalTerminalReceipt>, PortError> {
-            Ok(lock_or_err(&self.receipts)?.get(id).cloned())
-        }
-        fn purge_expired_with_retention(&self, _now: u64, _ret: u64) -> Result<usize, PortError> {
-            Ok(0)
         }
     }
     struct StubPolicy;
@@ -637,48 +648,59 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
     let verifier = Arc::new(ApprovalTokenGuard::from_entropy(entropy.as_ref())?);
     let catalog = Arc::new(CatalogService::from_embedded()?);
     let policy = Arc::new(StubPolicy);
-    let runs = RuntimeRunService::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        policy.clone(),
-        verifier.clone(),
-        catalog.clone(),
-        entropy.clone(),
-    );
+    let cfg = ProposalServiceConfig {
+        run_store: store.clone(),
+        proposal_lifecycle: store.clone(),
+        proposal_queries: store.clone(),
+        doc_reads: store.clone(),
+        doc_writes: store.clone(),
+        history_cursor: store.clone(),
+        versions: store.clone(),
+        audit: store.clone(),
+        policy: policy.clone(),
+        verifier: verifier.clone(),
+        catalog: catalog.clone(),
+        entropy: entropy.clone(),
+        audit_seq: Arc::new(AuditSequenceCounter::new()),
+        drift_intents: None,
+        workspace_lease: None,
+    };
+    let dispatch = cfg.dispatch_service();
+    let decisions = cfg.decision_service();
 
     let base_doc = parse_yaml("schema_version: 1\nmeta: { id: \"mcp_doc\", title: \"Base\" }\npages:\n  - id: \"p1\"\n    name: \"Main\"\n    topology:\n      nodes:\n        - id: \"s3_1\"\n          label: \"Bucket\"\n          catalog_ref: { catalog_id: \"aws-icons\", entry_id: \"service:storage:amazon-simple-storage-service\", kind: \"service\", slug: \"amazon-simple-storage-service\" }\n")?;
-    let ws = WorkspaceDocumentService::new(
+    let ws = DocumentLifecycleService::new(
+        store.as_ref(),
+        store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
         entropy.as_ref(),
     );
-    let (_, v0) = ws.save_document(
-        None,
-        &base_doc,
-        &catalog.snapshot(),
-        &ApprovalActor::CliUser,
-        "init",
-        None,
-        verifier.as_ref(),
-        100,
-    )?;
+    let (_, v0) = ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &base_doc,
+        catalog: &catalog.snapshot(),
+        actor: &ApprovalActor::CliUser,
+        summary: "init",
+        approval_token: None,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 100,
+    })?;
     let mut v1_doc = base_doc.clone();
     v1_doc.document_revision = 1;
     v1_doc.meta.title = "Modified".to_string();
-    ws.save_document(
-        Some(0),
-        &v1_doc,
-        &catalog.snapshot(),
-        &ApprovalActor::CliUser,
-        "edit",
-        None,
-        verifier.as_ref(),
-        110,
-    )?;
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: Some(0),
+        doc: &v1_doc,
+        catalog: &catalog.snapshot(),
+        actor: &ApprovalActor::CliUser,
+        summary: "edit",
+        approval_token: None,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 110,
+    })?;
 
     // 1. Committed proposal replay returns PROPOSAL_ALREADY_COMMITTED (NOT APP_APPROVAL_REJECTED), while rejected returns APP_APPROVAL_REJECTED.
     let mut prop_doc = v1_doc.clone();
@@ -687,7 +709,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
     let mcp_actor = ApprovalActor::McpAgent {
         client: "cursor".to_string(),
     };
-    runs.create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+    dispatch.create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
         proposal_id: "prop_commit_1".to_string(),
         document_id: "mcp_doc".to_string(),
         subtype: ProposalSubtype::TopologyPatch,
@@ -702,7 +724,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         created_at_epoch_secs: 120,
         ttl_secs: 600,
     })?;
-    runs.decide_proposal_cas(
+    decisions.decide_proposal_cas(
         p2a_application::DecideProposalCasRequest {
             proposal_id: "prop_commit_1".to_string(),
             document_id: Some("mcp_doc".to_string()),
@@ -717,7 +739,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         },
         None,
     )?;
-    let already_committed_err = runs
+    let already_committed_err = dispatch
         .commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
             document_id: "mcp_doc".to_string(),
             proposal_id: "prop_commit_1".to_string(),
@@ -732,13 +754,13 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         already_committed_err.error_code(),
         "PROPOSAL_ALREADY_COMMITTED"
     );
-    let ctx = runs.committed_proposal_context("prop_commit_1", "mcp_doc");
+    let ctx = dispatch.committed_proposal_context("prop_commit_1", "mcp_doc");
     assert_eq!(ctx["live_document_revision"], 2);
     assert!(ctx["terminal_receipt"].is_object());
 
     // Rejected proposal -> APP_APPROVAL_REJECTED.
     let fp2 = p2a_schema::fingerprint_topology(&prop_doc)?;
-    runs.create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+    dispatch.create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
         proposal_id: "prop_rej_1".to_string(),
         document_id: "mcp_doc".to_string(),
         subtype: ProposalSubtype::TopologyPatch,
@@ -753,7 +775,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         created_at_epoch_secs: 140,
         ttl_secs: 600,
     })?;
-    runs.decide_proposal_cas(
+    decisions.decide_proposal_cas(
         p2a_application::DecideProposalCasRequest {
             proposal_id: "prop_rej_1".to_string(),
             document_id: Some("mcp_doc".to_string()),
@@ -765,7 +787,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         },
         None,
     )?;
-    let rejected_err = runs
+    let rejected_err = dispatch
         .commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
             document_id: "mcp_doc".to_string(),
             proposal_id: "prop_rej_1".to_string(),
@@ -779,7 +801,7 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
     assert_eq!(rejected_err.error_code(), "APP_APPROVAL_REJECTED");
 
     // 2. Restore lookup by proposal_id after --mark-only (`approved_by_human`), refusing pending_approval!
-    runs.create_signed_restore_request_proposal(
+    dispatch.create_signed_restore_request_proposal(
         CreateRestoreRequestProposal {
             proposal_id: "rst_prop_1".to_string(),
             document_id: "mcp_doc".to_string(),
@@ -793,13 +815,13 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         &fp2,
     )?;
     let pending_restore =
-        runs.execute_approved_restore_by_proposal("mcp_doc", "rst_prop_1", 2, &mcp_actor, 162);
+        dispatch.execute_approved_restore_by_proposal("mcp_doc", "rst_prop_1", 2, &mcp_actor, 162);
     assert_eq!(
         pending_restore.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
-    runs.decide_proposal_cas(
+    decisions.decide_proposal_cas(
         p2a_application::DecideProposalCasRequest {
             proposal_id: "rst_prop_1".to_string(),
             document_id: Some("mcp_doc".to_string()),
@@ -813,12 +835,17 @@ fn m_p1_2_distinguishes_already_committed_vs_rejected_and_executes_approved_rest
         },
         None,
     )?;
-    let restored =
-        runs.execute_approved_restore_by_proposal("mcp_doc", "rst_prop_1", 2, &mcp_actor, 170)?;
+    let restored = dispatch.execute_approved_restore_by_proposal(
+        "mcp_doc",
+        "rst_prop_1",
+        2,
+        &mcp_actor,
+        170,
+    )?;
     assert_eq!(restored.document.document_revision, 3);
     assert_eq!(restored.document.meta.title, "Base");
     let replay_restore =
-        runs.execute_approved_restore_by_proposal("mcp_doc", "rst_prop_1", 3, &mcp_actor, 175);
+        dispatch.execute_approved_restore_by_proposal("mcp_doc", "rst_prop_1", 3, &mcp_actor, 175);
     assert_eq!(
         replay_restore.err().map(|e| e.error_code()),
         Some("PROPOSAL_ALREADY_COMMITTED")

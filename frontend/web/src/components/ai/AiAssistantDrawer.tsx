@@ -18,6 +18,7 @@ import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import { ChatHistory } from "./ChatHistory";
 import { PromptComposer, type AttachedImageState } from "./PromptComposer";
 import { ProposalDiffCard } from "./ProposalDiffCard";
+import { formatProposalChatSummary } from "./proposalViewModel";
 import { pickNextVisibleModelKey, resolveModelSelection } from "./providerPresets";
 
 const AiModelsSidebar = lazy(() => import("./AiModelsSidebar"));
@@ -25,71 +26,101 @@ const SpecEditorModal = lazy(() => import("./SpecEditorModal"));
 
 export type { AiMode };
 
-export interface AiAssistantDrawerProps {
+export interface AiDrawerDocContext {
   hasActiveDoc: boolean;
+  selected?: SelectedElement | null;
+  busy: boolean;
+}
+
+export interface AiDrawerModeState {
   mode: AiMode;
+  onModeChange: (mode: AiMode) => void;
+}
+
+export interface AiDrawerModelConfig {
   sessionModels: SessionModelProfile[];
   selectedModelKey: string;
   hiddenBuiltins?: string[];
-  proposal: AiProposalDto | null;
-  visualPreviewActive?: boolean;
-  activePreviewPageId?: string;
-  selected?: SelectedElement | null;
-  progressEvents?: AiProgressEvent[];
-  chatHistory?: ChatEntry[];
-  busy: boolean;
-  onModeChange: (mode: AiMode) => void;
   onSelectModelKey: (key: string) => void;
   onHiddenBuiltinsChange?: (next: string[]) => void;
   onSaveModel: (input: SaveSessionModelInput) => Promise<SessionModelProfile>;
   onDeleteModel: (id: string) => Promise<void>;
   onTestModel: (input: TestSessionModelInput) => Promise<ByokTestResult>;
+}
+
+export interface AiDrawerProposalState {
+  proposal: AiProposalDto | null;
+  visualPreviewActive?: boolean;
+  activePreviewPageId?: string;
+  progressEvents?: AiProgressEvent[];
   onSelectPreviewPage?: (pageId: string) => void;
   onToggleVisualPreview?: (show: boolean) => void;
   onRunProposal: (opts: RunAiProposalInput) => void | Promise<boolean | void>;
   onDistillSpec?: (req: DistillSpecRequest, signal?: AbortSignal) => Promise<DistillSpecResponse>;
   onCancelRequest?: () => void;
-  onAppendChatEntry?: (entry: ChatEntry) => void;
-  onClearHistory?: () => void;
   onApproveCommit: () => void;
   onDiscardProposal: () => void;
+}
+
+export interface AiDrawerChatState {
+  chatHistory?: ChatEntry[];
+  onAppendChatEntry?: (entry: ChatEntry) => void;
+  onClearHistory?: () => void;
+}
+
+export interface AiDrawerPrefillState {
+  prompt?: { nonce: number; text: string } | null;
+  onConsumed?: () => void;
+}
+
+export interface AiAssistantDrawerProps {
+  docContext: AiDrawerDocContext;
+  modeState: AiDrawerModeState;
+  modelConfig: AiDrawerModelConfig;
+  proposalState: AiDrawerProposalState;
+  chatState?: AiDrawerChatState;
+  prefill?: AiDrawerPrefillState;
   onClose?: () => void;
-  prefillPrompt?: { nonce: number; text: string } | null;
-  onPrefillConsumed?: () => void;
 }
 
 export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
-  hasActiveDoc,
-  mode,
-  sessionModels,
-  selectedModelKey,
-  hiddenBuiltins = [],
-  proposal,
-  visualPreviewActive = false,
-  activePreviewPageId,
-  selected = null,
-  progressEvents = [],
-  chatHistory: controlledChatHistory,
-  busy,
-  onModeChange,
-  onSelectModelKey,
-  onHiddenBuiltinsChange,
-  onSaveModel,
-  onDeleteModel,
-  onTestModel,
-  onSelectPreviewPage,
-  onToggleVisualPreview,
-  onRunProposal,
-  onDistillSpec,
-  onCancelRequest,
-  onAppendChatEntry,
-  onClearHistory,
-  onApproveCommit,
-  onDiscardProposal,
-  onClose,
-  prefillPrompt,
-  onPrefillConsumed
+  docContext,
+  modeState,
+  modelConfig,
+  proposalState,
+  chatState,
+  prefill,
+  onClose
 }) => {
+  const { hasActiveDoc, selected = null, busy } = docContext;
+  const { mode, onModeChange } = modeState;
+  const {
+    sessionModels,
+    selectedModelKey,
+    hiddenBuiltins = [],
+    onSelectModelKey,
+    onHiddenBuiltinsChange,
+    onSaveModel,
+    onDeleteModel,
+    onTestModel
+  } = modelConfig;
+  const {
+    proposal,
+    visualPreviewActive = false,
+    activePreviewPageId,
+    progressEvents = [],
+    onSelectPreviewPage,
+    onToggleVisualPreview,
+    onRunProposal,
+    onDistillSpec,
+    onCancelRequest,
+    onApproveCommit,
+    onDiscardProposal
+  } = proposalState;
+  const { chatHistory: controlledChatHistory, onAppendChatEntry, onClearHistory } = chatState ?? {};
+  const prefillPrompt = prefill?.prompt;
+  const onPrefillConsumed = prefill?.onConsumed;
+
   const [activeView, setActiveView] = useState<"architect" | "models">("architect");
   const [specEditorOpen, setSpecEditorOpen] = useState(false);
   const [title, setTitle] = useState("Production AWS Architecture");
@@ -142,17 +173,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     else if (hasActiveDoc && mode === "generate" && !proposal) onModeChange("patch");
   }, [hasActiveDoc, mode, proposal, onModeChange]);
 
+  const appendEntry = (entry: ChatEntry) =>
+    onAppendChatEntry ? onAppendChatEntry(entry) : setLocalChatHistory((p) => (p.some((c) => c.id === entry.id) ? p : [...p, entry]));
+
   useEffect(() => {
     if (!proposal || proposal.proposal_id === lastProposalIdRef.current) return;
     lastProposalIdRef.current = proposal.proposal_id;
-    const d = proposal.diff;
-    const summary = d?.patch_summary ?? d?.summary ?? `Proposal ${proposal.status}`;
-    const counts = [[d?.added_nodes?.length, "n"], [d?.added_containers?.length, "c"], [d?.added_edges?.length, "e"]].map(([n, k]) => (n ? `+${n}${k}` : "")).filter(Boolean);
     const entryId = `a-${proposal.proposal_id}`;
     if (!chatHistory.some((c) => c.id === entryId)) {
       appendEntry({
-        id: entryId, role: "assistant", provider: proposal.provenance.provider_id,
-        text: `${summary}${counts.length ? ` (${counts.join(", ")})` : ""} · ${proposal.rounds_used}r`,
+        id: entryId,
+        role: "assistant",
+        provider: proposal.provenance.provider_id,
+        text: formatProposalChatSummary(proposal),
         ok: proposal.status === "ready_for_approval" || proposal.status === "ReadyForApproval"
       });
     }
@@ -212,9 +245,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
     const isAsk = mode === "ask";
     void dispatchAi(mode, title.trim() || undefined, prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : ""), isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
   };
-
-  const appendEntry = (entry: ChatEntry) =>
-    onAppendChatEntry ? onAppendChatEntry(entry) : setLocalChatHistory((p) => (p.some((c) => c.id === entry.id) ? p : [...p, entry]));
 
   const isIdle = chatHistory.length === 0 && !proposal && !busy && progressEvents.length === 0;
   const toggleClass = (active: boolean) =>

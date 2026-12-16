@@ -1,4 +1,4 @@
-//! AI assistant & model profile MCP tool argument schemas and descriptors (`MCP-4`).
+//! AI assistant & model profile MCP tool argument schemas and descriptors (`MCP-4`, `S3-5`).
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -6,9 +6,14 @@ use serde::Deserialize;
 use super::output_schemas::{
     AskArchitectureOutput, DistillSpecOutput, ListModelProfilesOutput, ProposeAiEditOutput,
 };
+use super::profiles::ToolProfile;
 use super::types::{
-    build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
+    build_tool, ActionScope, McpToolAnnotationsSpec, McpToolEntry, McpToolHandlerFn,
+    RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
+use crate::handlers::{ai_generate, ai_workbench};
+use crate::protocol::mcp_apps::UI_URI_PROPOSAL_DIFF;
+use crate::protocol::tool_router::ToolReplyPayload;
 
 /// Read-only architecture Q&A against a stored diagram (`network-read-only`).
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,63 +98,123 @@ pub struct DistillSpecArgs {
     pub model: Option<String>,
 }
 
+pub(crate) const AI_TOOL_ENTRIES: &[McpToolEntry] = &[
+    build_tool::<AskArchitectureArgs>(
+        "p2a_ask_architecture",
+        "Answer an architecture question read-only against a stored document using redacted coordinate-free topology context (never mutates workspace or commits patches).",
+        &[ToolToolset::Ai],
+        ToolExecutionPolicy::NetworkReadOnly,
+        McpToolAnnotationsSpec {
+            title: "Ask Architecture Question",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: true,
+        },
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                ai_workbench::ask_architecture(
+                    &c.queries(),
+                    &c.ai_architect(),
+                    c.ctx.actor(),
+                    args,
+                    c.cancel.as_check(),
+                    c.progress,
+                )
+                .await
+                .map(ToolReplyPayload::Json)
+            })
+        }),
+    )
+    .with_output_schema::<AskArchitectureOutput>()
+    .with_profiles(&[ToolProfile::Architect]),
+    build_tool::<ProposeAiEditArgs>(
+        "p2a_propose_ai_edit",
+        "Generate a validated AI TopologyPatch proposal for human approval (preserves manual layout pins; persists pending_approval proposal without auto-committing or returning approval secrets).",
+        &[ToolToolset::Ai],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Propose AI Edit",
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: true,
+        },
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                ai_workbench::propose_ai_edit(
+                    c.propose_ai_edit_deps(),
+                    args,
+                    c.cancel.as_check(),
+                    c.progress,
+                )
+                .await
+                .map(ToolReplyPayload::Json)
+            })
+        }),
+    )
+    .with_output_schema::<ProposeAiEditOutput>()
+    .with_profiles(&[ToolProfile::Architect])
+    .with_scopes(&[
+        ActionScope::WorkspaceWrite,
+        ActionScope::NetworkRead,
+        ActionScope::ApprovalRequired,
+    ])
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+    build_tool::<ListModelProfilesArgs>(
+        "p2a_list_model_profiles",
+        "List configured AI model profiles and boolean BYOK provider readiness (sanitizes URL userinfo/query/fragment and never returns secrets).",
+        &[ToolToolset::Ai],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "List Model Profiles",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            ai_workbench::list_model_profiles(&c.auth_model(), args)
+        }),
+    )
+    .with_output_schema::<ListModelProfilesOutput>(),
+    build_tool::<DistillSpecArgs>(
+        "p2a_distill_spec",
+        "Distill a raw specification or large PRD into a concise 6-section Markdown Architecture Brief (network-read-only; redacts secrets; never mutates workspace or commits proposals).",
+        &[ToolToolset::Ai],
+        ToolExecutionPolicy::NetworkReadOnly,
+        McpToolAnnotationsSpec {
+            title: "Distill Architecture Specification",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: true,
+        },
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                ai_generate::distill_spec(
+                    &c.ai_architect(),
+                    c.ctx.actor(),
+                    args,
+                    c.cancel.as_check(),
+                    c.progress,
+                )
+                .await
+                .map(ToolReplyPayload::Json)
+            })
+        }),
+    )
+    .with_output_schema::<DistillSpecOutput>()
+    .with_profiles(&[ToolProfile::Architect]),
+];
+
 pub(super) fn ai_registered_tools() -> Vec<RegisteredTool> {
-    vec![
-        build_tool::<AskArchitectureArgs>(
-            "p2a_ask_architecture",
-            "Answer an architecture question read-only against a stored document using redacted coordinate-free topology context (never mutates workspace or commits patches).",
-            vec![ToolToolset::Ai],
-            ToolExecutionPolicy::NetworkReadOnly,
-            McpToolAnnotations {
-                title: "Ask Architecture Question".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: true,
-            },
-        )
-        .with_output_schema::<AskArchitectureOutput>(),
-        build_tool::<ProposeAiEditArgs>(
-            "p2a_propose_ai_edit",
-            "Generate a validated AI TopologyPatch proposal for human approval (preserves manual layout pins; persists pending_approval proposal without auto-committing or returning approval secrets).",
-            vec![ToolToolset::Ai],
-            ToolExecutionPolicy::MutatesWorkspaceOrDb,
-            McpToolAnnotations {
-                title: "Propose AI Edit".to_string(),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: false,
-                open_world_hint: true,
-            },
-        )
-        .with_output_schema::<ProposeAiEditOutput>(),
-        build_tool::<ListModelProfilesArgs>(
-            "p2a_list_model_profiles",
-            "List configured AI model profiles and boolean BYOK provider readiness (sanitizes URL userinfo/query/fragment and never returns secrets).",
-            vec![ToolToolset::Ai],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "List Model Profiles".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<ListModelProfilesOutput>(),
-        build_tool::<DistillSpecArgs>(
-            "p2a_distill_spec",
-            "Distill a raw specification or large PRD into a concise 6-section Markdown Architecture Brief (network-read-only; redacts secrets; never mutates workspace or commits proposals).",
-            vec![ToolToolset::Ai],
-            ToolExecutionPolicy::NetworkReadOnly,
-            McpToolAnnotations {
-                title: "Distill Architecture Specification".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: true,
-            },
-        )
-        .with_output_schema::<DistillSpecOutput>(),
-    ]
+    AI_TOOL_ENTRIES
+        .iter()
+        .map(McpToolEntry::to_registered_tool)
+        .collect()
 }

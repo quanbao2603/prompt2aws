@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, EntropySourcePort,
-    PortError, SecretString,
+    ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, EntropySourcePort, PortError,
+    SecretString, VerifyApprovalTokenRequest, VerifyTokenBindingRequest,
 };
 use sha2::{Digest, Sha256};
 
@@ -124,21 +124,38 @@ impl ApprovalTokenGuard {
         );
         token.signature = Some(sig);
     }
+}
 
+/// Request parameters for [`ApprovalTokenGuard::verify_and_consume_request`].
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalVerificationRequest<'a> {
+    pub token: &'a ApprovalToken,
+    pub proposal_id: &'a str,
+    pub action: &'a str,
+    pub actor: &'a ApprovalActor,
+    pub document_id: &'a str,
+    pub expected_revision: u64,
+    pub topology_fingerprint: &'a str,
+    pub now_epoch_secs: u64,
+}
+
+impl ApprovalTokenGuard {
     /// Verifies signature, semantic bindings, expiry, evicts expired nonces, AND consumes
     /// `token.nonce` atomically so any replay attempt is rejected.
-    #[allow(clippy::too_many_arguments)]
-    pub fn verify_and_consume(
+    pub fn verify_and_consume_request(
         &self,
-        token: &ApprovalToken,
-        proposal_id: &str,
-        action: &str,
-        actor: &ApprovalActor,
-        document_id: &str,
-        expected_revision: u64,
-        topology_fingerprint: &str,
-        now_epoch_secs: u64,
+        req: &ApprovalVerificationRequest<'_>,
     ) -> Result<(), SecurityError> {
+        let ApprovalVerificationRequest {
+            token,
+            proposal_id,
+            action,
+            actor,
+            document_id,
+            expected_revision,
+            topology_fingerprint,
+            now_epoch_secs,
+        } = *req;
         let Some(ref provided_sig) = token.signature else {
             return Err(SecurityError::new(
                 security_error_codes::APPROVAL_TOKEN_INVALID,
@@ -157,7 +174,7 @@ impl ApprovalTokenGuard {
         }
 
         token
-            .verify_binding(
+            .verify_binding(&VerifyTokenBindingRequest {
                 proposal_id,
                 action,
                 actor,
@@ -165,7 +182,7 @@ impl ApprovalTokenGuard {
                 expected_revision,
                 topology_fingerprint,
                 now_epoch_secs,
-            )
+            })
             .map_err(|err| {
                 SecurityError::new(
                     security_error_codes::APPROVAL_TOKEN_INVALID,
@@ -200,28 +217,17 @@ impl ApprovalTokenVerifierPort for ApprovalTokenGuard {
         Ok(())
     }
 
-    fn verify_and_consume(
-        &self,
-        token: &ApprovalToken,
-        expected_proposal_id: &str,
-        expected_action: ApprovalAction,
-        expected_actor: &ApprovalActor,
-        expected_doc_id: &str,
-        expected_revision: u64,
-        expected_fingerprint: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(), PortError> {
-        ApprovalTokenGuard::verify_and_consume(
-            self,
-            token,
-            expected_proposal_id,
-            expected_action.as_str(),
-            expected_actor,
-            expected_doc_id,
-            expected_revision,
-            expected_fingerprint,
-            now_epoch_secs,
-        )
+    fn verify_and_consume(&self, req: &VerifyApprovalTokenRequest<'_>) -> Result<(), PortError> {
+        self.verify_and_consume_request(&ApprovalVerificationRequest {
+            token: req.token,
+            proposal_id: req.expected_proposal_id,
+            action: req.expected_action.as_str(),
+            actor: req.expected_actor,
+            document_id: req.expected_doc_id,
+            expected_revision: req.expected_revision,
+            topology_fingerprint: req.expected_fingerprint,
+            now_epoch_secs: req.now_epoch_secs,
+        })
         .map_err(|err| PortError::policy_denied(err.to_string()))
     }
 }

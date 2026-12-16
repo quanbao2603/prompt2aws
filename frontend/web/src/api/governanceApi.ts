@@ -2,7 +2,7 @@
  * Governance domain API port: Well-Architected review, offline IaC validation, and Drift compare.
  */
 
-import { docUrl, postJson, type TransportPort } from "./transport";
+import { docUrl, postJson, type JsonTransportPort } from "./transport";
 import type {
   AiProposalDto,
   ArchitectureReviewBundle,
@@ -18,7 +18,7 @@ import type {
   WorkspaceWaiversResponse
 } from "./types";
 
-export interface GovernanceApiPort {
+export interface GovernanceReviewApiPort {
   getReview(
     docId: string,
     options?: { budget?: number; strict?: boolean }
@@ -32,6 +32,9 @@ export interface GovernanceApiPort {
     docId: string,
     files?: Record<string, string>
   ): Promise<{ document_id: string; files_validated: number; report: HclValidationReport }>;
+}
+
+export interface DriftSyncApiPort {
   compareDrift(
     docId: string,
     req: { source_kind: string; source_id?: string; content: string; policy?: string }
@@ -42,11 +45,7 @@ export interface GovernanceApiPort {
     req: { rel_path: string; source_kind?: string; policy?: string }
   ): Promise<DriftCompareResponse>;
   applyDriftSync(docId: string, payload: DriftSyncApplyRequest): Promise<DriftSyncApplyResponse>;
-  previewDriftToDiagram?(docId: string, topologyPatch: unknown): Promise<DriftPreviewDiagramResponse>;
-  listWorkspaceWaivers?(): Promise<WorkspaceWaiversResponse>;
-  createWorkspaceWaiver?(input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
-  updateWorkspaceWaiver?(waiverId: string, input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
-  deleteWorkspaceWaiver?(waiverId: string, confirmed: boolean, documentId?: string): Promise<WorkspaceWaiversResponse>;
+  previewDriftToDiagram(docId: string, topologyPatch: unknown): Promise<DriftPreviewDiagramResponse>;
   importIacPreview(req: {
     source_kind: string;
     source_id?: string;
@@ -54,7 +53,19 @@ export interface GovernanceApiPort {
   }): Promise<IacImportPreviewResponse>;
 }
 
-export function createGovernanceApi(transport: TransportPort): GovernanceApiPort {
+export interface WorkspaceWaiverApiPort {
+  listWorkspaceWaivers(): Promise<WorkspaceWaiversResponse>;
+  createWorkspaceWaiver(input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
+  updateWorkspaceWaiver(waiverId: string, input: UpsertWaiverInput): Promise<WorkspaceWaiversResponse>;
+  deleteWorkspaceWaiver(waiverId: string, confirmed: boolean, documentId?: string): Promise<WorkspaceWaiversResponse>;
+}
+
+export interface GovernanceApiPort
+  extends GovernanceReviewApiPort,
+    DriftSyncApiPort,
+    WorkspaceWaiverApiPort {}
+
+export function createGovernanceApi(transport: JsonTransportPort): GovernanceApiPort {
   return {
     getReview(docId, o) {
       const qs = new URLSearchParams();

@@ -7,13 +7,12 @@ export { AwsContainerNode } from "./AwsContainerNode";
 export { AwsServiceNode } from "./AwsServiceNode";
 export { OrthogonalRustEdge } from "./OrthogonalRustEdge";
 export {
-  CanvasAnnotationResizeContext,
-  CanvasIconContext,
-  CanvasInlineRenameContext,
-  CanvasQuickConnectContext,
-  CanvasResizeContext,
-  CanvasServiceMetadataContext,
-  CanvasThemeContext,
+  CanvasInteractionContext,
+  CanvasSelectionContext,
+  DEFAULT_CANVAS_INTERACTION,
+  DEFAULT_CANVAS_SELECTION,
   type CanvasInlineRenameState,
+  type CanvasInteractionState,
+  type CanvasSelectionState,
   type CanvasThemeState
 } from "./canvasContext";

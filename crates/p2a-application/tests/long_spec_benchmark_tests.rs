@@ -19,22 +19,22 @@ use p2a_ai::{
     SemanticHealConfig, SemanticHealStatus, SpecRequirement, SpecTier,
 };
 use p2a_application::{
-    AiArchitectureService, ApplicationError, CatalogService, CommitProposalRequest,
-    DefaultApprovalPolicy, GenerateTopologyRequest, RuntimeRunService, WorkspaceDocumentService,
+    AiArchitectureService, AiLongSpecRunConfig, AiLongSpecRunCoordinator, ApplicationError,
+    AuditSequenceCounter, CatalogService, CommitProposalRequest, DefaultApprovalPolicy,
+    DocumentLifecycleService, GenerateTopologyRequest,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutOptions};
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AiRetryAttemptEvent, AiRetryObserver, ApprovalActor, AtomicCancelFlag, AuditEventRecord,
-    AuditLogPort, BoxFuture, CancellationCheck, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, NetworkState,
-    NeverCancelled, PortError, PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository,
-    RuntimeRunSyncSummary, TokenUsage, VersionRepository,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, AiRetryAttemptEvent, ApprovalActor, AtomicCancelFlag, AuditEventRecord,
+    AuditLogPort, BoxFuture, CancellationCheck, DocumentReadPort, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort,
+    HistoryCursorPort, NetworkState, NeverCancelled, PortError, PortErrorCategory,
+    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunRecord, RuntimeRunStore,
+    RuntimeRunSyncSummary, TokenUsage, VersionSnapshotPort,
 };
-use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, ArchitectureDocument,
-};
+use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 use p2a_security_core::{ApprovalTokenGuard, Redactor};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::Deserialize;
@@ -121,19 +121,8 @@ impl InMemoryStore {
             receipts: Mutex::new(BTreeMap::new()),
         })
     }
-}
 
-impl DocumentRepository for InMemoryStore {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        Ok(self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock"))?
-            .get(id)
-            .cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -162,45 +151,70 @@ impl DocumentRepository for InMemoryStore {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryStore {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        Ok(self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(id)
+            .cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryStore {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
-        if let Some((run_id, expected_status, new_status, ts)) = run_cas {
+        if let Some(cas) = run_cas {
             let mut pg = self
                 .proposals
                 .lock()
                 .map_err(|_| PortError::conflict("lock"))?;
-            if let Some(rec) = pg.get_mut(run_id) {
-                if rec.status != expected_status {
-                    return Err(PortError::conflict("proposal status CAS conflict"));
+            if let Some(rec) = pg.get_mut(cas.run_id) {
+                if rec.status != cas.expected_status
+                    || rec.state_revision != cas.expected_state_revision
+                {
+                    return Err(PortError::conflict("proposal CAS conflict"));
                 }
-                rec.status = new_status.to_string();
+                rec.status = cas.new_status.to_string();
                 rec.state_revision = rec.state_revision.saturating_add(1);
-                rec.updated_at_epoch_secs = Some(ts);
+                rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
                 rec.document_id = Some(doc.meta.id.clone());
                 rec.is_pre_document_draft = false;
+                if let Some(receipt) = cas.terminal_receipt {
+                    self.receipts
+                        .lock()
+                        .map_err(|_| PortError::conflict("lock"))?
+                        .insert(receipt.run_id.clone(), receipt.clone());
+                }
             } else {
                 drop(pg);
                 let mut rg = self.runs.lock().map_err(|_| PortError::conflict("lock"))?;
                 let run = rg
-                    .get_mut(run_id)
+                    .get_mut(cas.run_id)
                     .ok_or_else(|| PortError::not_found("run not found"))?;
-                if run.status != expected_status {
+                if run.status != cas.expected_status {
                     return Err(PortError::conflict("run status CAS conflict"));
                 }
-                run.status = new_status.to_string();
+                run.status = cas.new_status.to_string();
             }
         }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut vg = self
                 .versions
@@ -231,10 +245,6 @@ impl DocumentRepository for InMemoryStore {
         Ok(summary)
     }
 
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
         let Some(existing) = g.get(id) else {
@@ -245,42 +255,6 @@ impl DocumentRepository for InMemoryStore {
         }
         g.remove(id);
         Ok(())
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if let Some(cas) = run_cas {
-            let mut pg = self
-                .proposals
-                .lock()
-                .map_err(|_| PortError::conflict("lock"))?;
-            let rec = pg
-                .get_mut(cas.run_id)
-                .ok_or_else(|| PortError::not_found("proposal not found"))?;
-            if rec.status != cas.expected_status
-                || rec.state_revision != cas.expected_state_revision
-            {
-                return Err(PortError::conflict("proposal CAS conflict"));
-            }
-            rec.status = cas.new_status.to_string();
-            rec.state_revision = rec.state_revision.saturating_add(1);
-            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
-            rec.document_id = Some(doc.meta.id.clone());
-            rec.is_pre_document_draft = false;
-            if let Some(receipt) = cas.terminal_receipt {
-                self.receipts
-                    .lock()
-                    .map_err(|_| PortError::conflict("lock"))?
-                    .insert(receipt.run_id.clone(), receipt.clone());
-            }
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
     }
 
     fn delete_document_with_receipt_atomic(
@@ -315,6 +289,20 @@ impl DocumentRepository for InMemoryStore {
             .insert(receipt.run_id.clone(), receipt.clone());
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryStore {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.last().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -324,13 +312,13 @@ impl DocumentRepository for InMemoryStore {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryStore {
+impl VersionSnapshotPort for InMemoryStore {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -389,37 +377,6 @@ impl VersionRepository for InMemoryStore {
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
     }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.last().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        let snap = self
-            .get_version_snapshot(document_id, version_id)?
-            .ok_or_else(|| PortError::not_found("missing version"))?;
-        let mut doc = snap.document;
-        doc.document_revision = expected_revision + 1;
-        let doc = canonicalize_document(&doc);
-        self.save_document(Some(expected_revision), &doc, now_epoch_secs)?;
-        let ver = self.create_version(&doc, Some(version_id), actor, "restore", now_epoch_secs)?;
-        Ok((doc, ver))
-    }
 }
 
 impl AuditLogPort for InMemoryStore {
@@ -440,7 +397,7 @@ impl AuditLogPort for InMemoryStore {
     }
 }
 
-impl RuntimeRunRepository for InMemoryStore {
+impl RuntimeRunStore for InMemoryStore {
     fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError> {
         self.runs
             .lock()
@@ -503,7 +460,9 @@ impl RuntimeRunRepository for InMemoryStore {
         out.truncate(capped);
         Ok(out)
     }
+}
 
+impl ProposalLifecyclePort for InMemoryStore {
     fn save_proposal(&self, record: &p2a_ports::ProposalRecord) -> Result<(), PortError> {
         let mut pg = self
             .proposals
@@ -559,6 +518,28 @@ impl RuntimeRunRepository for InMemoryStore {
         Ok(rec.clone())
     }
 
+    fn get_terminal_receipt(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
+        Ok(self
+            .receipts
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(run_id)
+            .cloned())
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        self.purge_expired_runs(now_epoch_secs)
+    }
+}
+
+impl ProposalQueryPort for InMemoryStore {
     fn query_proposals_paged(
         &self,
         filter: &p2a_ports::ProposalQueryFilter,
@@ -613,26 +594,6 @@ impl RuntimeRunRepository for InMemoryStore {
             })
             .collect();
         Ok((items, None))
-    }
-
-    fn get_terminal_receipt(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
-        Ok(self
-            .receipts
-            .lock()
-            .map_err(|_| PortError::conflict("lock"))?
-            .get(run_id)
-            .cloned())
-    }
-
-    fn purge_expired_with_retention(
-        &self,
-        now_epoch_secs: u64,
-        _retention_secs: u64,
-    ) -> Result<usize, PortError> {
-        self.purge_expired_runs(now_epoch_secs)
     }
 }
 
@@ -728,6 +689,7 @@ impl AiProviderPort for ScriptedBenchmarkProvider {
             provider_id: "b7-4-scripted-mock".to_string(),
             model_id: "mock-b7-4".to_string(),
             supports_structured_json: true,
+            supports_streaming: false,
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: self.max_context_bytes,
@@ -737,23 +699,18 @@ impl AiProviderPort for ScriptedBenchmarkProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
+            }
+            if hooks.require_streaming {
+                return Err(PortError::not_supported("mock provider does not stream"));
             }
             let call_num = {
                 let mut g = self
@@ -788,7 +745,7 @@ impl AiProviderPort for ScriptedBenchmarkProvider {
                     retries,
                     blueprint_json,
                 }) => {
-                    if let Some(obs) = observer.as_ref() {
+                    if let Some(obs) = hooks.observer.as_ref() {
                         for attempt in 1..=retries {
                             obs.on_retry(&AiRetryAttemptEvent {
                                 attempt,
@@ -1319,16 +1276,21 @@ fn b7_4_manifest_integrity_and_full_three_prd_benchmark_suite() -> TestResult {
     let verifier = Arc::new(ApprovalTokenGuard::from_key_bytes([0x55u8; 32]));
     let entropy: Arc<dyn p2a_ports::EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let store = InMemoryStore::new();
-    let runtime_runs = RuntimeRunService::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        policy.clone(),
-        verifier.clone(),
-        catalog_svc,
-        Arc::clone(&entropy),
-    );
+    let audit_seq = Arc::new(AuditSequenceCounter::new());
+    let runtime_runs = AiLongSpecRunCoordinator::from_config(AiLongSpecRunConfig {
+        proposal_lifecycle: store.as_ref(),
+        doc_reads: store.as_ref(),
+        doc_writes: store.as_ref(),
+        history_cursor: store.as_ref(),
+        versions: store.as_ref(),
+        audit: store.as_ref(),
+        policy: policy.as_ref(),
+        verifier: verifier.as_ref(),
+        catalog: &catalog_svc,
+        entropy: entropy.as_ref(),
+        audit_seq: &audit_seq,
+        workspace_lease: None,
+    });
     let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
 
     for entry in &manifest.fixtures {
@@ -1517,7 +1479,9 @@ fn b7_4_manifest_integrity_and_full_three_prd_benchmark_suite() -> TestResult {
                 },
             )?;
             assert_eq!(committed.document.pages.len(), 3);
-            let ws = WorkspaceDocumentService::new(
+            let ws = DocumentLifecycleService::new(
+                store.as_ref(),
+                store.as_ref(),
                 store.as_ref(),
                 store.as_ref(),
                 store.as_ref(),

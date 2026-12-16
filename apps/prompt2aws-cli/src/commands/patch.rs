@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use p2a_application::workspace_service::AutoLayoutRequest;
-use p2a_application::RenderArchitectureRequest;
+use p2a_application::{ApplyTopologyPatchWithApprovalRequest, RenderArchitectureRequest};
 use p2a_ports::{ApprovalActor, NeverCancelled};
 use p2a_schema::{
     apply_layout_patch, apply_topology_patch, canonicalize_document, fingerprint_full,
@@ -19,11 +19,10 @@ use crate::commands::input::{
     load_document_from_path, read_bounded_file_bytes, read_bounded_stdin_bytes, InputTarget,
     InputTargetArgs, MAX_DOC_INPUT_BYTES,
 };
-use crate::commands::output::{
-    confirm_or_require_yes, format_schema_error, load_document_with_global,
-};
+use crate::commands::output::{format_schema_error, load_document_with_global};
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess};
 
 #[derive(Debug, Args)]
 pub struct PatchArgs {
@@ -102,7 +101,7 @@ fn read_patch_file(path: &Path) -> Result<ParsedPatch, CliFailure> {
 fn apply_patch_in_memory(
     doc: &ArchitectureDocument,
     parsed: &ParsedPatch,
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
 ) -> Result<(ArchitectureDocument, &'static str, usize), CliFailure> {
     let before_topo = fingerprint_topology(doc)
         .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
@@ -117,7 +116,7 @@ fn apply_patch_in_memory(
                     ..Default::default()
                 };
                 let _ = runtime
-                    .services
+                    .read_services()
                     .render_architecture(&canon, &req, &NeverCancelled)
                     .map_err(|err| CliFailure::from_application_error(&err))?;
                 (canon, "topology", tp.operations.len())
@@ -179,7 +178,7 @@ pub fn run_patch(args: PatchArgs, global: &GlobalCliArgs) -> Result<(), CliFailu
         }
     }
 
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let ro = composition::build_compute_runtime(global)?;
     let (next_doc, kind_str, ops_count) = apply_patch_in_memory(&doc, &parsed, &ro)?;
     let before_fp = fingerprint_topology(&doc).unwrap_or_default();
     let after_topo_fp = fingerprint_topology(&next_doc).unwrap_or_default();
@@ -195,30 +194,32 @@ pub fn run_patch(args: PatchArgs, global: &GlobalCliArgs) -> Result<(), CliFailu
                         "Apply deterministic {kind_str} patch ({ops_count} op(s)) to '{doc_id}'?"
                     ),
                 )?;
-                let write_rt =
-                    composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+                let write_rt = composition::build_writable_runtime(global)?;
                 let exp_rev = args.expected_revision.unwrap_or(doc.document_revision);
                 let now = unix_now_secs();
                 match &parsed {
                     ParsedPatch::Topology(tp) => {
                         let res = write_rt
-                            .services
+                            .services()
+                            .document_commands()
                             .apply_topology_patch_with_approval(
-                                doc_id,
-                                exp_rev,
-                                tp,
-                                &ApprovalActor::CliUser,
-                                args.yes,
-                                None,
-                                now,
+                                ApplyTopologyPatchWithApprovalRequest {
+                                    document_id: doc_id,
+                                    expected_revision: exp_rev,
+                                    patch: tp,
+                                    actor: &ApprovalActor::CliUser,
+                                    approve_destructive: args.yes,
+                                    approval_token: None,
+                                    now_epoch_secs: now,
+                                },
                             )
                             .map_err(|err| CliFailure::from_application_error(&err))?;
                         committed_rev = res.summary.document_revision;
                     }
                     ParsedPatch::Layout(lp) => {
                         let res = write_rt
-                            .services
-                            .workspace()
+                            .services()
+                            .document_commands()
                             .apply_layout_command(doc_id, exp_rev, lp, &ApprovalActor::CliUser, now)
                             .map_err(|err| CliFailure::from_application_error(&err))?;
                         committed_rev = res.summary.document_revision;
@@ -231,8 +232,9 @@ pub fn run_patch(args: PatchArgs, global: &GlobalCliArgs) -> Result<(), CliFailu
                     (None, InputTarget::File(p)) => p,
                     _ => return Err(CliFailure::runtime("--out <PATH> is required")),
                 };
+                let writer = composition::build_output_writer(global)?;
                 let approved =
-                    ro.prepare_output_file(dest, args.yes, false, "write patched document")?;
+                    writer.prepare_output_file(dest, args.yes, false, "write patched document")?;
                 if out_opt.is_none() {
                     if let InputTarget::File(src_p) = target {
                         let disk_doc = load_document_from_path(src_p)?;
@@ -244,7 +246,7 @@ pub fn run_patch(args: PatchArgs, global: &GlobalCliArgs) -> Result<(), CliFailu
                     }
                 }
                 let serialized = serialize_canonical_for_path(&next_doc, &approved)?;
-                ro.write_file_atomic(&approved, serialized.as_bytes())?;
+                writer.write_file_atomic(&approved, serialized.as_bytes())?;
             }
         }
     }
@@ -294,7 +296,7 @@ pub fn run_auto_layout(args: AutoLayoutArgs, global: &GlobalCliArgs) -> Result<(
 
     let before_topo = fingerprint_topology(&doc)
         .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let ro = composition::build_compute_runtime(global)?;
 
     let mut next_doc = doc.clone();
     for pg in &mut next_doc.pages {
@@ -308,7 +310,7 @@ pub fn run_auto_layout(args: AutoLayoutArgs, global: &GlobalCliArgs) -> Result<(
     next_doc.document_revision = doc.document_revision.saturating_add(1);
     let next_doc = canonicalize_document(&next_doc);
     let rendered = ro
-        .services
+        .read_services()
         .render_architecture(
             &next_doc,
             &RenderArchitectureRequest {
@@ -336,11 +338,11 @@ pub fn run_auto_layout(args: AutoLayoutArgs, global: &GlobalCliArgs) -> Result<(
                     args.yes,
                     &format!("Commit deterministic auto-layout on '{doc_id}' (clears manual pins on target page)?"),
                 )?;
-                let write_rt =
-                    composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+                let write_rt = composition::build_writable_runtime(global)?;
                 let exp_rev = args.expected_revision.unwrap_or(doc.document_revision);
                 let res = write_rt
-                    .services
+                    .services()
+                    .document_commands()
                     .auto_layout_atomic(
                         doc_id,
                         &AutoLayoutRequest {
@@ -362,10 +364,15 @@ pub fn run_auto_layout(args: AutoLayoutArgs, global: &GlobalCliArgs) -> Result<(
                     (None, InputTarget::File(p)) => p,
                     _ => return Err(CliFailure::runtime("--out <PATH> is required")),
                 };
-                let approved =
-                    ro.prepare_output_file(dest, args.yes, false, "write auto-layout document")?;
+                let writer = composition::build_output_writer(global)?;
+                let approved = writer.prepare_output_file(
+                    dest,
+                    args.yes,
+                    false,
+                    "write auto-layout document",
+                )?;
                 let serialized = serialize_canonical_for_path(&next_doc, &approved)?;
-                ro.write_file_atomic(&approved, serialized.as_bytes())?;
+                writer.write_file_atomic(&approved, serialized.as_bytes())?;
             }
         }
     }

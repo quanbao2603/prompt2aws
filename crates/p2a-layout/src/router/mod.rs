@@ -27,6 +27,7 @@ use crate::scene::{Scene, SceneEdge};
 use self::astar::{run_grid_astar, AStarRequest};
 use self::candidates::{
     choose_adaptive_grid, compute_routing_canvas, order_edges_by_span, try_alternate_side_pairs,
+    AlternateSideRequest,
 };
 use self::fallback::{build_controlled_fallback_route, build_self_loop};
 use self::obstacles::{
@@ -342,18 +343,18 @@ fn route_auto_orthogonal(
         (None, fb, RouteOrigin::FallbackOrthogonal)
     };
 
-    if let Some(alt) = try_alternate_side_pairs(
+    if let Some(alt) = try_alternate_side_pairs(&AlternateSideRequest {
         se,
         ep,
         req,
-        acc.grid,
-        &ctx,
-        &acc.occ,
-        &acc.active_ports,
-        &primary_pts,
+        grid: acc.grid,
+        ctx: &ctx,
+        occ: &acc.occ,
+        active_ports: &acc.active_ports,
+        primary_pts: &primary_pts,
         primary_origin,
         remaining_budget,
-    )? {
+    })? {
         acc.total_expanded = acc.total_expanded.saturating_add(alt.expanded);
         if let Some(cells) = &alt.cells {
             acc.occ.record_cells(cells);

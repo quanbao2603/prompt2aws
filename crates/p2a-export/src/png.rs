@@ -2,7 +2,8 @@
 //!
 //! Rasterizes an already-produced pure SVG document; it never re-renders geometry.
 //! Input SVG bytes and output pixel counts are bounded to prevent OOM/DoS on hostile inputs,
-//! and the system font database is cached process-wide via `OnceLock`.
+//! and uses the embedded deterministic font database (`Roboto-Regular.ttf`) by default,
+//! cached process-wide via `OnceLock` (`allow_system_font_fallback = false`, `ADR-022`).
 
 use std::sync::{Arc, OnceLock};
 
@@ -28,6 +29,7 @@ pub const MIN_PREVIEW_PNG_SCALE: f32 = 0.5;
 /// Maximum allowed preview PNG raster scale (`2.0`).
 pub const MAX_PREVIEW_PNG_SCALE: f32 = 2.0;
 
+static EMBEDDED_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 static SYSTEM_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 const EMBEDDED_FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
 
@@ -47,11 +49,19 @@ fn build_fontdb_with_fallback(load_system: bool) -> Arc<usvg::fontdb::Database> 
     if !has_system_sans {
         db.set_sans_serif_family("Roboto");
     }
+    if !load_system {
+        db.set_serif_family("Roboto");
+        db.set_monospace_family("Roboto");
+    }
     Arc::new(db)
 }
 
-fn cached_system_fontdb() -> Arc<usvg::fontdb::Database> {
-    Arc::clone(SYSTEM_FONTDB.get_or_init(|| build_fontdb_with_fallback(true)))
+fn cached_fontdb(allow_system_font_fallback: bool) -> Arc<usvg::fontdb::Database> {
+    if allow_system_font_fallback {
+        Arc::clone(SYSTEM_FONTDB.get_or_init(|| build_fontdb_with_fallback(true)))
+    } else {
+        Arc::clone(EMBEDDED_FONTDB.get_or_init(|| build_fontdb_with_fallback(false)))
+    }
 }
 
 /// Options for PNG rasterization.
@@ -63,6 +73,9 @@ pub struct PngExportOptions {
     pub max_pixels: u64,
     /// Maximum SVG input size in bytes before parsing into `usvg`; exceeding it returns `ExportError::LimitExceeded`.
     pub max_svg_bytes: usize,
+    /// Opt-in host OS system font fallback (defaults to `false` for deterministic
+    /// cross-OS rendering using only the embedded font database; `ADR-022`).
+    pub allow_system_font_fallback: bool,
 }
 
 impl Default for PngExportOptions {
@@ -71,6 +84,7 @@ impl Default for PngExportOptions {
             scale: 1.0,
             max_pixels: 32_000_000,
             max_svg_bytes: DEFAULT_MAX_PNG_SVG_BYTES,
+            allow_system_font_fallback: false,
         }
     }
 }
@@ -84,6 +98,9 @@ pub struct PngPreviewOptions {
     pub max_pixels: u64,
     /// Maximum SVG input size in bytes before parsing into `usvg`.
     pub max_svg_bytes: usize,
+    /// Opt-in host OS system font fallback (defaults to `false` for deterministic
+    /// cross-OS rendering using only the embedded font database; `ADR-022`).
+    pub allow_system_font_fallback: bool,
 }
 
 impl Default for PngPreviewOptions {
@@ -92,6 +109,7 @@ impl Default for PngPreviewOptions {
             scale: 1.0,
             max_pixels: DEFAULT_PREVIEW_MAX_PNG_PIXELS,
             max_svg_bytes: DEFAULT_PREVIEW_MAX_SVG_BYTES,
+            allow_system_font_fallback: false,
         }
     }
 }
@@ -104,68 +122,62 @@ pub struct PngPreviewOutput {
     pub height_px: u32,
 }
 
-fn rasterize_svg_to_png_bounded(
-    svg: &str,
+struct RasterSpec<'a> {
     scale: f32,
     min_scale: f32,
     max_scale: f32,
-    scale_error_reason: &str,
+    scale_error_reason: &'a str,
     max_pixels: u64,
     max_svg_bytes: usize,
-) -> Result<(Vec<u8>, u32, u32), ExportError> {
-    rasterize_svg_to_png_with_fontdb(
-        svg,
-        scale,
-        min_scale,
-        max_scale,
-        scale_error_reason,
-        max_pixels,
-        max_svg_bytes,
-        cached_system_fontdb(),
-    )
+    allow_system_font_fallback: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+fn rasterize_svg_to_png_bounded(
+    svg: &str,
+    spec: RasterSpec<'_>,
+) -> Result<(Vec<u8>, u32, u32), ExportError> {
+    let fontdb = cached_fontdb(spec.allow_system_font_fallback);
+    rasterize_svg_to_png_with_fontdb(svg, &spec, fontdb)
+}
+
 fn rasterize_svg_to_png_with_fontdb(
     svg: &str,
-    scale: f32,
-    min_scale: f32,
-    max_scale: f32,
-    scale_error_reason: &str,
-    max_pixels: u64,
-    max_svg_bytes: usize,
+    spec: &RasterSpec<'_>,
     fontdb: Arc<usvg::fontdb::Database>,
 ) -> Result<(Vec<u8>, u32, u32), ExportError> {
-    if !scale.is_finite() || !(min_scale..=max_scale).contains(&scale) {
+    if !spec.scale.is_finite() || !(spec.min_scale..=spec.max_scale).contains(&spec.scale) {
         return Err(ExportError::InvalidInput {
-            reason: scale_error_reason.to_string(),
+            reason: spec.scale_error_reason.to_string(),
         });
     }
-    if svg.len() > max_svg_bytes {
+    if svg.len() > spec.max_svg_bytes {
         return Err(ExportError::LimitExceeded {
             limit: "max_svg_bytes",
             actual: svg.len(),
-            max: max_svg_bytes,
+            max: spec.max_svg_bytes,
         });
     }
 
-    let opt = usvg::Options {
+    let mut opt = usvg::Options {
         fontdb,
         ..usvg::Options::default()
     };
+    if !spec.allow_system_font_fallback {
+        opt.font_family = "Roboto".to_string();
+    }
 
     let tree = usvg::Tree::from_str(svg, &opt).map_err(|err| ExportError::PngRasterFailed {
         reason: format!("SVG parse failed: {err}"),
     })?;
 
     let size = tree.size();
-    let width_f = (size.width() * scale).round().max(1.0);
-    let height_f = (size.height() * scale).round().max(1.0);
+    let width_f = (size.width() * spec.scale).round().max(1.0);
+    let height_f = (size.height() * spec.scale).round().max(1.0);
     let pixels_f = f64::from(width_f) * f64::from(height_f);
     if !pixels_f.is_finite()
         || width_f > u32::MAX as f32
         || height_f > u32::MAX as f32
-        || pixels_f > max_pixels as f64
+        || pixels_f > spec.max_pixels as f64
     {
         return Err(ExportError::LimitExceeded {
             limit: "max_output_pixels",
@@ -174,18 +186,18 @@ fn rasterize_svg_to_png_with_fontdb(
             } else {
                 usize::MAX
             },
-            max: usize::try_from(max_pixels).unwrap_or(usize::MAX),
+            max: usize::try_from(spec.max_pixels).unwrap_or(usize::MAX),
         });
     }
 
     let width = width_f as u32;
     let height = height_f as u32;
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > max_pixels {
+    if pixels > spec.max_pixels {
         return Err(ExportError::LimitExceeded {
             limit: "max_output_pixels",
             actual: usize::try_from(pixels).unwrap_or(usize::MAX),
-            max: usize::try_from(max_pixels).unwrap_or(usize::MAX),
+            max: usize::try_from(spec.max_pixels).unwrap_or(usize::MAX),
         });
     }
 
@@ -196,7 +208,7 @@ fn rasterize_svg_to_png_with_fontdb(
 
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
+        tiny_skia::Transform::from_scale(spec.scale, spec.scale),
         &mut pixmap.as_mut(),
     );
 
@@ -212,12 +224,15 @@ fn rasterize_svg_to_png_with_fontdb(
 pub fn export_png(svg: &str, options: &PngExportOptions) -> Result<Vec<u8>, ExportError> {
     let (bytes, _, _) = rasterize_svg_to_png_bounded(
         svg,
-        options.scale,
-        1.0,
-        4.0,
-        "png scale must be a finite value within 1.0..=4.0",
-        options.max_pixels,
-        options.max_svg_bytes,
+        RasterSpec {
+            scale: options.scale,
+            min_scale: 1.0,
+            max_scale: 4.0,
+            scale_error_reason: "png scale must be a finite value within 1.0..=4.0",
+            max_pixels: options.max_pixels,
+            max_svg_bytes: options.max_svg_bytes,
+            allow_system_font_fallback: options.allow_system_font_fallback,
+        },
     )?;
     Ok(bytes)
 }
@@ -230,12 +245,15 @@ pub fn export_png_preview(
 ) -> Result<(Vec<u8>, u32, u32), ExportError> {
     rasterize_svg_to_png_bounded(
         svg,
-        options.scale,
-        MIN_PREVIEW_PNG_SCALE,
-        MAX_PREVIEW_PNG_SCALE,
-        "preview png scale must be a finite value within 0.5..=2.0",
-        options.max_pixels,
-        options.max_svg_bytes,
+        RasterSpec {
+            scale: options.scale,
+            min_scale: MIN_PREVIEW_PNG_SCALE,
+            max_scale: MAX_PREVIEW_PNG_SCALE,
+            scale_error_reason: "preview png scale must be a finite value within 0.5..=2.0",
+            max_pixels: options.max_pixels,
+            max_svg_bytes: options.max_svg_bytes,
+            allow_system_font_fallback: options.allow_system_font_fallback,
+        },
     )
 }
 
@@ -379,32 +397,34 @@ mod tests {
     fn embedded_fallback_font_renders_text_pixels_without_system_fonts() {
         let svg_with_text = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"><rect width="160" height="60" fill="#ffffff"/><text x="20" y="38" font-family="sans-serif" font-size="24" fill="#111111">AWS</text></svg>"##;
         let fontdb = super::build_fontdb_with_fallback(false);
-        assert!(fontdb.faces().next().is_some());
-        let (png_bytes, w, h) = super::rasterize_svg_to_png_with_fontdb(
-            svg_with_text,
-            1.0,
-            1.0,
-            4.0,
-            "scale",
-            1_000_000,
-            1_000_000,
-            fontdb,
-        )
-        .ok()
-        .unwrap_or_else(|| unreachable!());
+        assert_eq!(fontdb.faces().count(), 1);
+        let spec = super::RasterSpec {
+            scale: 1.0,
+            min_scale: 1.0,
+            max_scale: 4.0,
+            scale_error_reason: "scale",
+            max_pixels: 1_000_000,
+            max_svg_bytes: 1_000_000,
+            allow_system_font_fallback: false,
+        };
+        let (png_bytes, w, h) =
+            super::rasterize_svg_to_png_with_fontdb(svg_with_text, &spec, fontdb)
+                .ok()
+                .unwrap_or_else(|| unreachable!());
         assert_eq!((w, h), (160, 60));
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Default export_png() MUST match embedded-only fontdb output byte-for-byte.
+        let default_bytes = export_png(svg_with_text, &PngExportOptions::default())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(default_bytes, png_bytes);
 
         // Compare against blank white SVG of same size — rendered text MUST produce distinct bytes!
         let blank_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"><rect width="160" height="60" fill="#ffffff"/></svg>"##;
         let (blank_bytes, _, _) = super::rasterize_svg_to_png_with_fontdb(
             blank_svg,
-            1.0,
-            1.0,
-            4.0,
-            "scale",
-            1_000_000,
-            1_000_000,
+            &spec,
             super::build_fontdb_with_fallback(false),
         )
         .ok()

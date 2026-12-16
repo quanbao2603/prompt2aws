@@ -10,7 +10,6 @@ use super::manifest::{
     DriftAuditWarning,
 };
 use super::{DriftRecoveryItem, DriftRecoveryOutcome, DriftSyncDeps, DRIFT_SYNC_PROPOSAL_RUN_KIND};
-use crate::workspace_service::next_audit_event_id;
 use crate::ApplicationError;
 
 pub(crate) fn recover_pending_drift_intents(
@@ -143,7 +142,7 @@ fn reconcile_single_intent(
         )?));
     };
 
-    let (disk_matches_files, paths) = verify_disk_matches_files(deps.workspace_iac, entries);
+    let (disk_matches_files, paths) = verify_disk_matches_files(deps.iac_reader, entries);
 
     if intent.intent_state == "pending_fs" {
         if disk_matches_files {
@@ -169,7 +168,7 @@ fn reconcile_single_intent(
             .bundle_manifest_json
             .get("prior_manifest")
             .and_then(|v| v.as_array())
-            .is_some_and(|prior| verify_disk_matches_prior(deps.workspace_iac, prior));
+            .is_some_and(|prior| verify_disk_matches_prior(deps.iac_reader, prior));
         if prior_matches {
             // Crash occurred cleanly before FS promotion; transition to rolled_back without touching disk.
             drift_intents.update_drift_intent_state(
@@ -179,7 +178,9 @@ fn reconcile_single_intent(
                 now_epoch_secs,
             )?;
             let audit_event = AuditEventRecord {
-                event_id: next_audit_event_id("drift_sync_recover", deps.entropy)?,
+                event_id: deps
+                    .audit_seq
+                    .next_event_id("drift_sync_recover", deps.entropy)?,
                 document_id: Some(intent.document_id.clone()),
                 actor: "system".to_string(),
                 action: "drift_sync_recover".to_string(),
@@ -255,7 +256,7 @@ fn complete_promoted_intent(
     paths: &[String],
     now_epoch_secs: u64,
 ) -> Result<DriftRecoveryItem, ApplicationError> {
-    let Some(run) = deps.runs.get_proposal(&intent.proposal_id)? else {
+    let Some(run) = deps.proposal_lifecycle.get_proposal(&intent.proposal_id)? else {
         return mark_recovery_required(
             deps,
             drift_intents,
@@ -328,7 +329,9 @@ fn complete_promoted_intent(
         retain_until_epoch_secs: now_epoch_secs.saturating_add(7 * 86_400),
     };
     let audit_event = AuditEventRecord {
-        event_id: next_audit_event_id("drift_sync_recover", deps.entropy)?,
+        event_id: deps
+            .audit_seq
+            .next_event_id("drift_sync_recover", deps.entropy)?,
         document_id: Some(intent.document_id.clone()),
         actor: "system".to_string(),
         action: "drift_sync_recover".to_string(),

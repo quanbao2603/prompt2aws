@@ -3,11 +3,12 @@
  *
  * Renders the exact SVG `<path>` from Rust `EdgeRoute.points`, exact arrowheads from
  * Rust start/end segment tangents, and positions the edge label at Rust `EdgeRoute.label_rect`.
- * When `selected` and `CanvasEdgeRouteContext` is active, renders draggable 10px-snapped
- * waypoint handles emitting a single `SetEdgeRoute` on `pointerup` (double-click clears).
+ * When `selected` and `onSetEdgeWaypoints` is active in `CanvasInteractionContext`, renders
+ * draggable 10px-snapped waypoint handles emitting a single `SetEdgeRoute` on `pointerup`
+ * (double-click clears).
  */
 
-import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -30,15 +31,11 @@ import {
   type EdgeSide
 } from "../../canvas/rustEdgePath";
 import type { OrthogonalRustEdgeData } from "../../canvas/viewModel";
-import { CanvasEdgeSelectContext, CanvasInlineRenameContext, CanvasThemeContext, memoPropsEqual } from "./canvasContext";
+import { CanvasInteractionContext, CanvasSelectionContext, memoPropsEqual } from "./canvasContext";
 
 const InlineRenameInput = React.lazy(() =>
   import("./InlineRenameInput").then((m) => ({ default: m.InlineRenameInput }))
 );
-
-export const CanvasEdgeRouteContext = createContext<
-  ((edgeId: string, waypoints: IntPoint[]) => void) | null
->(null);
 
 const stopEvt = (ev: React.SyntheticEvent) => { ev.stopPropagation(); ev.preventDefault(); };
 
@@ -74,10 +71,8 @@ const OrthogonalRustEdgeInner: React.FC<EdgeProps> = ({
   const d = (data ?? {}) as Partial<OrthogonalRustEdgeData>;
   const srcNode = useInternalNode(source);
   const tgtNode = useInternalNode(target);
-  const { resolvedTheme } = useContext(CanvasThemeContext);
-  const onSetEdgeWaypoints = useContext(CanvasEdgeRouteContext);
-  const inlineRename = useContext(CanvasInlineRenameContext);
-  const onSelectEdge = useContext(CanvasEdgeSelectContext);
+  const { resolvedTheme, onSetEdgeWaypoints, inlineRename } = useContext(CanvasInteractionContext);
+  const { onSelectEdge } = useContext(CanvasSelectionContext);
   const { screenToFlowPosition } = useReactFlow();
   const isDark = resolvedTheme === "dark";
   const [editing, setEditing] = useState(false);

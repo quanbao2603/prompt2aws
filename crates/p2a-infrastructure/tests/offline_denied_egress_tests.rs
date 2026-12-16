@@ -15,17 +15,18 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_adapters::catalog_sync::net::fetch_with_policy_bounded;
 use p2a_adapters::MiniStackDiscoveryAdapter;
 use p2a_application::{
     parse_guardrail_policy, AddElementRequest, AddElementType, ApplicationError,
-    CanonicalExportFormat, CreateFromSampleRequest, DocumentExportRequest, DriftComparePathRequest,
-    DuplicateElementsRequest, ExportArchitectureRequest, ExportFormat, IacTargetFormat,
-    MoveNodeParentRequest, ProbeModelRequest, QuickConnectFrom, RenderArchitectureRequest,
-    ResolveAiProviderRequest, SaveModelProfileRequest,
+    CanonicalExportFormat, CreateFromSampleRequest, DeletePageWithApprovalRequest,
+    DocumentExportRequest, DriftComparePathRequest, DuplicateElementsRequest,
+    ExportArchitectureRequest, ExportFormat, IacTargetFormat, MoveNodeParentRequest,
+    ProbeModelRequest, QuickConnectFrom, RenderArchitectureRequest, ResolveAiProviderRequest,
+    SaveModelProfileRequest,
 };
 use p2a_catalog::CatalogAssetMode;
-use p2a_infrastructure::icon_sync::net::fetch_with_policy_bounded;
-use p2a_infrastructure::{AppContainer, AppContainerConfig, InfraError, P2aConfig};
+use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::{
     ApprovalActor, CloudDiscoveryPort, CloudDiscoveryTargetRequest, DiscoveryRequest,
     NeverCancelled, PortErrorCategory,
@@ -134,7 +135,12 @@ fn cold_start_denied_egress_full_offline_local_first_lifecycle() -> TestResult {
 
     let now = 1_733_670_000u64;
     let actor = ApprovalActor::WebUser;
-    let ws = services.workspace();
+    let docs = services.document_commands();
+    let queries = services.document_queries();
+    let pages = services.page_commands();
+    let history = services.version_history();
+    let render = services.render_export();
+    let gov = services.governance_drift();
 
     // 1. Create a brand-new project document offline & verify SQLite persistence.
     let new_doc = parse_yaml(
@@ -155,17 +161,16 @@ pages:
 "#,
     )?;
     let (saved_sum, _ver0) =
-        services.save_document(None, &new_doc, &actor, "Initial offline project", None, now)?;
+        docs.save_document(None, &new_doc, &actor, "Initial offline project", None, now)?;
     assert_eq!(saved_sum.id, "offline_core_proj");
     assert_eq!(saved_sum.document_revision, 0);
-    assert!(services
+    assert!(queries
         .list_documents()?
         .iter()
         .any(|d| d.id == "offline_core_proj"));
 
     // Create from built-in sample offline.
-    let sample = services.samples.create_from_sample(
-        &ws,
+    let sample = docs.create_from_sample(
         CreateFromSampleRequest {
             sample_id: "ha_three_tier".to_string(),
             document_id: Some("offline_ha_sample".to_string()),
@@ -179,7 +184,7 @@ pages:
     assert!(!sample.rendered.layouts.is_empty());
 
     // 2. Multi-page CRUD: add, rename, add temp, delete page.
-    let p_add = ws.add_page(
+    let p_add = pages.add_page(
         "offline_core_proj",
         0,
         "Async Workers",
@@ -191,7 +196,7 @@ pages:
     assert_eq!(p_add.document.document_revision, 1);
     let page2_id = p_add.page_id;
 
-    let p_ren = ws.rename_page(
+    let p_ren = pages.rename_page(
         "offline_core_proj",
         1,
         &page2_id,
@@ -202,7 +207,7 @@ pages:
     assert_eq!(p_ren.document.document_revision, 2);
     assert_eq!(p_ren.document.pages[1].name, "Event Processing");
 
-    let p_tmp = ws.add_page(
+    let p_tmp = pages.add_page(
         "offline_core_proj",
         2,
         "Temporary Scratch",
@@ -214,20 +219,20 @@ pages:
     assert_eq!(p_tmp.document.document_revision, 3);
     let tmp_page_id = p_tmp.page_id;
 
-    let p_del = services.delete_page_with_approval(
-        "offline_core_proj",
-        3,
-        &tmp_page_id,
-        &actor,
-        false,
-        None,
-        now + 5,
-    )?;
+    let p_del = pages.delete_page_with_approval(DeletePageWithApprovalRequest {
+        document_id: "offline_core_proj",
+        expected_revision: 3,
+        page_id: &tmp_page_id,
+        actor: &actor,
+        approve_non_empty: false,
+        approval_token: None,
+        now_epoch_secs: now + 5,
+    })?;
     assert_eq!(p_del.document.pages.len(), 2);
     assert_eq!(p_del.document.document_revision, 4);
 
     // 3. Add containers, nodes, edges + duplicate atomic + move node parent + undo/redo.
-    let add_cloud = services.add_element_atomic(
+    let add_cloud = docs.add_element_atomic(
         "offline_core_proj",
         &AddElementRequest {
             expected_document_revision: 4,
@@ -250,7 +255,7 @@ pages:
     let cloud_id = add_cloud.added_id;
     assert_eq!(add_cloud.document.document_revision, 5);
 
-    let add_vpc = services.add_element_atomic(
+    let add_vpc = docs.add_element_atomic(
         "offline_core_proj",
         &AddElementRequest {
             expected_document_revision: 5,
@@ -273,7 +278,7 @@ pages:
     let vpc_id = add_vpc.added_id;
     assert_eq!(add_vpc.document.document_revision, 6);
 
-    let add_subnet = services.add_element_atomic(
+    let add_subnet = docs.add_element_atomic(
         "offline_core_proj",
         &AddElementRequest {
             expected_document_revision: 6,
@@ -296,7 +301,7 @@ pages:
     let subnet_id = add_subnet.added_id;
     assert_eq!(add_subnet.document.document_revision, 7);
 
-    let add_lambda = services.add_element_atomic(
+    let add_lambda = docs.add_element_atomic(
         "offline_core_proj",
         &AddElementRequest {
             expected_document_revision: 7,
@@ -319,7 +324,7 @@ pages:
     let lambda_id = add_lambda.added_id;
     assert_eq!(add_lambda.document.document_revision, 8);
 
-    let add_ddb = services.add_element_atomic(
+    let add_ddb = docs.add_element_atomic(
         "offline_core_proj",
         &AddElementRequest {
             expected_document_revision: 8,
@@ -346,7 +351,7 @@ pages:
     assert!(add_ddb.added_edge_id.is_some());
 
     // Duplicate atomic in 1 revision.
-    let dup = services.duplicate_elements_atomic(
+    let dup = docs.duplicate_elements_atomic(
         "offline_core_proj",
         &DuplicateElementsRequest {
             expected_document_revision: 9,
@@ -369,7 +374,7 @@ pages:
     let dup_lambda_id = dup.duplicated_ids[0].id.clone();
 
     // Move duplicated node parent from PrivateSubnet -> VPC with optional pin.
-    let moved = services.move_node_parent_atomic(
+    let moved = docs.move_node_parent_atomic(
         "offline_core_proj",
         &MoveNodeParentRequest {
             expected_document_revision: 10,
@@ -393,19 +398,19 @@ pages:
     assert_eq!(moved_node.parent.as_deref(), Some(vpc_id.as_str()));
 
     // Undo x2 -> Redo x2
-    let u1 = services.undo_document("offline_core_proj", 11, &actor, None, now + 13)?;
+    let u1 = history.undo_document("offline_core_proj", 11, &actor, None, now + 13)?;
     assert_eq!(u1.document.document_revision, 12);
-    let u2 = services.undo_document("offline_core_proj", 12, &actor, None, now + 14)?;
+    let u2 = history.undo_document("offline_core_proj", 12, &actor, None, now + 14)?;
     assert_eq!(u2.document.document_revision, 13);
     assert_eq!(u2.document.pages[0].topology.nodes.len(), 2);
 
-    let hist = services.get_history_state("offline_core_proj")?;
+    let hist = history.get_history_state("offline_core_proj")?;
     assert!(hist.can_undo);
     assert!(hist.can_redo);
 
-    let r1 = services.redo_document("offline_core_proj", 13, &actor, None, now + 15)?;
+    let r1 = history.redo_document("offline_core_proj", 13, &actor, None, now + 15)?;
     assert_eq!(r1.document.document_revision, 14);
-    let r2 = services.redo_document("offline_core_proj", 14, &actor, None, now + 16)?;
+    let r2 = history.redo_document("offline_core_proj", 14, &actor, None, now + 16)?;
     assert_eq!(r2.document.document_revision, 15);
     let final_doc = r2.document;
     let restored_moved = final_doc.pages[0]
@@ -449,7 +454,7 @@ pages:
     assert!(review_bundle.pricing.total_monthly_usd_est >= 0.0);
 
     // 5. Rust layout (`RenderArchitecture`).
-    let rendered = services.render_architecture(
+    let rendered = render.render_architecture(
         &final_doc,
         &RenderArchitectureRequest::default(),
         &NeverCancelled,
@@ -476,7 +481,7 @@ pages:
     assert!(!sim.run.metrics.is_empty());
 
     // 7. Export to SVG (zero `<foreignObject>`), Draw.io `mxfile` XML, Mermaid, JSON, YAML.
-    let svg = services.export_architecture(
+    let svg = render.export_architecture(
         &final_doc,
         &ExportArchitectureRequest {
             format: ExportFormat::Svg,
@@ -491,7 +496,7 @@ pages:
         "SVG export MUST NOT contain <foreignObject>"
     );
 
-    let drawio = services.export_architecture(
+    let drawio = render.export_architecture(
         &final_doc,
         &ExportArchitectureRequest {
             format: ExportFormat::Drawio,
@@ -502,7 +507,7 @@ pages:
     let drawio_xml = drawio.output.as_str()?;
     assert!(drawio_xml.contains("<mxfile") && drawio_xml.contains("<mxGraphModel"));
 
-    let drawio_multi = services.export_document(
+    let drawio_multi = render.export_document(
         &final_doc,
         &DocumentExportRequest {
             format: CanonicalExportFormat::DrawioMultipage,
@@ -514,7 +519,7 @@ pages:
     assert!(drawio_multi_xml.contains("<mxfile"));
     assert_eq!(drawio_multi_xml.matches("<diagram ").count(), 2);
 
-    let mermaid = services.export_architecture(
+    let mermaid = render.export_architecture(
         &final_doc,
         &ExportArchitectureRequest {
             format: ExportFormat::Mermaid,
@@ -528,7 +533,7 @@ pages:
         "unexpected mermaid output: {mermaid_text}"
     );
 
-    let json_exp = services.export_document(
+    let json_exp = render.export_document(
         &final_doc,
         &DocumentExportRequest {
             format: CanonicalExportFormat::Json,
@@ -539,7 +544,7 @@ pages:
     let parsed_json: ArchitectureDocument = serde_json::from_str(json_exp.output.as_str()?)?;
     assert_eq!(parsed_json.meta.id, "offline_core_proj");
 
-    let yaml_exp = services.export_document(
+    let yaml_exp = render.export_document(
         &final_doc,
         &DocumentExportRequest {
             format: CanonicalExportFormat::Yaml,
@@ -617,9 +622,9 @@ pages:
         .map(|(k, v)| (k.clone(), v.as_bytes().to_vec()))
         .collect();
     container.write_directory_staged(Path::new("infra"), &staged_bytes)?;
-    let iac_files = services.list_workspace_iac_files()?;
+    let iac_files = gov.list_workspace_iac_files()?;
     assert!(iac_files.iter().any(|f| f.rel_path == "infra/main.tf"));
-    let path_drift = services.compare_drift_from_workspace_path(&DriftComparePathRequest {
+    let path_drift = gov.compare_drift_from_workspace_path(&DriftComparePathRequest {
         document_id: "offline_core_proj".to_string(),
         rel_path: "infra/main.tf".to_string(),
         source_kind: Some("terraform".to_string()),
@@ -637,11 +642,13 @@ pages:
     let container2 = AppContainer::build(cold_start_offline_config(&ws_dir))?;
     let reopened = container2
         .services()
+        .document_queries()
         .get_document("offline_core_proj")?
         .ok_or("reopened document missing after cold restart")?;
     assert_eq!(reopened.document_revision, 15);
     let hist2 = container2
         .services()
+        .version_history()
         .get_history_state("offline_core_proj")?;
     assert!(hist2.can_undo);
     assert!(!hist2.can_redo);
@@ -725,7 +732,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
             })?;
         let comp_err = resolved
             .provider
-            .complete_structured(
+            .complete(
                 p2a_ports::AiCompletionRequest {
                     request_id: format!("req-offline-{proto}"),
                     model: None,
@@ -737,6 +744,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
                     image_attachments: Vec::new(),
                     reasoning_effort: None,
                 },
+                p2a_ports::AiExecutionHooks::default(),
                 &NeverCancelled,
             )
             .await
@@ -773,34 +781,24 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
         );
     }
 
-    let ollama_resolved =
-        services
-            .models
-            .resolve_provider_for_request(ResolveAiProviderRequest {
-                provider: Some("ollama".to_string()),
-                ollama_endpoint: Some(format!("http://127.0.0.1:{}/api/chat", trap.addr.port())),
-                ..Default::default()
-            })?;
-    let ollama_err = ollama_resolved
-        .provider
-        .complete_structured(
-            p2a_ports::AiCompletionRequest {
-                request_id: "req-offline-ollama".to_string(),
-                model: None,
-                system_prompt: "test".to_string(),
-                user_prompt: "hello".to_string(),
-                max_output_tokens: 16,
-                temperature_tenths: 0,
-                expect_json: false,
-                image_attachments: Vec::new(),
-                reasoning_effort: None,
-            },
-            &NeverCancelled,
-        )
-        .await
-        .err()
-        .ok_or("expected PolicyDenied from ollama under denied egress")?;
-    assert_eq!(ollama_err.category, PortErrorCategory::PolicyDenied);
+    let ollama_res = services
+        .models
+        .resolve_provider_for_request(ResolveAiProviderRequest {
+            provider: Some("ollama".to_string()),
+            ollama_endpoint: Some(format!("http://127.0.0.1:{}/api/chat", trap.addr.port())),
+            ..Default::default()
+        });
+    let ollama_err = match ollama_res {
+        Ok(_) => return Err("ollama build_provider should fail fast under deny policy".into()),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(
+            ollama_err,
+            ApplicationError::Port(ref pe) if pe.category == PortErrorCategory::PolicyDenied
+        ),
+        "expected PolicyDenied for ollama, got: {ollama_err:?}"
+    );
 
     // Offline mock AI provider still works with zero network egress.
     let mock_probe = services
@@ -821,6 +819,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
     //    - `MiniStackDiscoveryAdapter` with deny-all policy fails with PolicyDenied (0 hits).
     //    - `aws-live` fails closed under non-aws-live (NotSupported) and under aws-live+deny policy (PolicyDenied).
     let mini_remote_err = services
+        .cloud_pricing()
         .discover_cloud_preview(
             &CloudDiscoveryTargetRequest {
                 target: "ministack-live".to_string(),
@@ -842,6 +841,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
     ));
 
     let mini_trap_err = services
+        .cloud_pricing()
         .discover_cloud_preview(
             &CloudDiscoveryTargetRequest {
                 target: "ministack-live".to_string(),
@@ -878,6 +878,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
         use p2a_adapters::{AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter};
         use p2a_ports::SecretString;
         let container_aws_err = services
+            .cloud_pricing()
             .discover_cloud_preview(
                 &CloudDiscoveryTargetRequest {
                     target: "aws-live".to_string(),
@@ -916,6 +917,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
     #[cfg(not(feature = "aws-live"))]
     {
         let aws_err = services
+            .cloud_pricing()
             .discover_cloud_preview(
                 &CloudDiscoveryTargetRequest {
                     target: "aws-live".to_string(),
@@ -939,6 +941,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
 
     // Offline mock cloud discovery still works offline.
     let mock_disc = services
+        .cloud_pricing()
         .discover_cloud_preview(
             &CloudDiscoveryTargetRequest {
                 target: "mock".to_string(),
@@ -979,10 +982,7 @@ async fn denied_egress_blocks_online_ai_cloud_and_icon_sync_without_network_egre
             .err()
             .ok_or_else(|| format!("expected PolicyDenied for icon sync URL '{url}'"))?;
         assert!(
-            matches!(
-                sync_err,
-                InfraError::Port(ref pe) if pe.category == PortErrorCategory::PolicyDenied
-            ),
+            sync_err.category == PortErrorCategory::PolicyDenied,
             "expected PolicyDenied for {url}, got: {sync_err:?}"
         );
     }

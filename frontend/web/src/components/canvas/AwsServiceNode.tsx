@@ -13,11 +13,8 @@ import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import type { AwsServiceNodeData } from "../../canvas/viewModel";
 import { useAwsIcon } from "../../hooks/useAwsIcon";
 import {
-  CanvasIconContext,
-  CanvasInlineRenameContext,
-  CanvasQuickConnectContext,
-  CanvasServiceMetadataContext,
-  CanvasThemeContext,
+  CanvasInteractionContext,
+  CanvasSelectionContext,
   memoPropsEqual,
   PREVIEW_BADGE_BG,
   PREVIEW_BADGE_LABEL,
@@ -57,11 +54,14 @@ const ServiceApproachDetector: React.FC<{ id: string; onChange: (hit: boolean) =
 
 const AwsServiceNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsServiceNodeData;
-  const iconLoader = useContext(CanvasIconContext);
-  const { resolvedTheme } = useContext(CanvasThemeContext);
-  const quickConnect = useContext(CanvasQuickConnectContext);
-  const serviceMetadataIndex = useContext(CanvasServiceMetadataContext);
-  const inlineRename = useContext(CanvasInlineRenameContext);
+  const {
+    iconLoader,
+    resolvedTheme,
+    serviceMetadataIndex,
+    inlineRename,
+    openQuickConnectPicker
+  } = useContext(CanvasInteractionContext);
+  const { activeQuickConnectNodeId } = useContext(CanvasSelectionContext);
   const iconUrl = useAwsIcon(iconLoader, d.iconAsset);
   const [hovered, setHovered] = useState(false);
   const [flipTipLeft, setFlipTipLeft] = useState(false);
@@ -75,7 +75,7 @@ const AwsServiceNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const isApproachedTarget = isConnecting && approachedRaw;
 
   const invertForDark = resolvedTheme === "dark" && (d.iconAsset?.includes("general-icons/") || /^(users?|client|internet)$/i.test(d.slug));
-  const pickerOpenHere = quickConnect?.activeNodeId === id;
+  const pickerOpenHere = activeQuickConnectNodeId === id;
   const showQuickControls = (!isConnecting && (hovered || pickerOpenHere)) || isApproachedTarget;
   const serviceDescription = lookupServiceDescription(d.slug, d.label, serviceMetadataIndex);
   const labelLines = Array.isArray(d.labelLines) && d.labelLines.length > 0 ? d.labelLines : [d.label];
@@ -270,7 +270,7 @@ const AwsServiceNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
             if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 5) {
               return;
             }
-            quickConnect?.openPicker(id, dir, e.currentTarget.getBoundingClientRect());
+            openQuickConnectPicker?.(id, dir, e.currentTarget.getBoundingClientRect());
           }}
           data-approached={isApproachedTarget ? "true" : undefined}
           className={`p2a-qc-handle ${

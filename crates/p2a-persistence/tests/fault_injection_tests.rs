@@ -22,10 +22,10 @@ use p2a_persistence::{
     WriteLockLease, CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
-    port_error_codes, AuditEventRecord, AuditLogPort, DocumentHistoryCursor, DocumentRepository,
-    DocumentVersionRecord, PortErrorCategory, ProposalRecord, ProposalTerminalReceipt, RunCasSpec,
-    RuntimeRunRepository, VersionRepository, WorkspaceIacFilePort, WorkspaceLeasePort,
-    MAX_IAC_FILE_BYTES,
+    port_error_codes, AuditEventRecord, AuditLogPort, DocumentHistoryCursor, DocumentReadPort,
+    DocumentVersionRecord, HistoryCursorPort, PortErrorCategory, ProposalLifecyclePort,
+    ProposalRecord, ProposalTerminalReceipt, RunCasSpec, VersionSnapshotPort, WorkspaceIacReader,
+    WorkspaceIacWriter, WorkspaceLeasePort, MAX_IAC_FILE_BYTES,
 };
 use p2a_schema::{canonicalize_document, parse_yaml, ArchitectureDocument};
 use rusqlite::{Connection, OpenFlags};
@@ -103,8 +103,10 @@ fn iac_atomic_promotion_failure_and_obstructed_target_rollback() -> TestResult {
 
     let prior_main = "# prior main\nresource \"aws_s3_bucket\" \"a\" { bucket = \"prior-a\" }\n";
     let prior_vars = "env = \"prod\"\n";
-    store.write_bounded_iac_file("main.tf", prior_main)?;
-    store.write_bounded_iac_file("vars.tfvars", prior_vars)?;
+    store.write_iac_files_atomic(&[
+        ("main.tf".to_string(), prior_main.to_string()),
+        ("vars.tfvars".to_string(), prior_vars.to_string()),
+    ])?;
 
     // 1. Obstructed parent directory on a later file in multi-file bundle:
     //    `blocked` is a regular file, so staging `blocked/outputs.tf` fails in Phase 1.
@@ -275,7 +277,7 @@ fn cas_conflict_leaves_documents_versions_cursor_runs_and_audit_untouched() -> T
 
     let doc_id = "cas_fault_doc";
     let doc_v0 = sample_doc(doc_id, 0, "Initial Title")?;
-    let s0 = repo.commit_document_change_with_cas_v6(
+    let s0 = repo.commit_atomic(
         &doc_v0,
         None,
         Some(&DocumentVersionRecord {
@@ -290,7 +292,7 @@ fn cas_conflict_leaves_documents_versions_cursor_runs_and_audit_untouched() -> T
     )?;
 
     let doc_v1 = sample_doc(doc_id, 1, "Revision 1 Title")?;
-    repo.commit_document_change_with_cas_v6(
+    repo.commit_atomic(
         &doc_v1,
         Some(0),
         Some(&DocumentVersionRecord {
@@ -337,9 +339,9 @@ fn cas_conflict_leaves_documents_versions_cursor_runs_and_audit_untouched() -> T
         retain_until_epoch_secs: 100_000,
     };
 
-    // 1. Stale `expected_rev = Some(0)` on `commit_document_change_with_cas_v6`.
+    // 1. Stale `expected_rev = Some(0)` on `commit_atomic`.
     let err_doc_cas = repo
-        .commit_document_change_with_cas_v6(
+        .commit_atomic(
             &sample_doc(doc_id, 1, "Stale Overwrite")?,
             Some(0),
             Some(&DocumentVersionRecord {
@@ -365,7 +367,7 @@ fn cas_conflict_leaves_documents_versions_cursor_runs_and_audit_untouched() -> T
 
     // 2. Valid doc rev `1 -> 2` paired with stale `RunCasSpec.expected_state_revision = 99`.
     let err_run_cas = repo
-        .commit_document_change_with_cas_v6(
+        .commit_atomic(
             &sample_doc(doc_id, 2, "Should Roll Back Title")?,
             Some(1),
             Some(&DocumentVersionRecord {
@@ -775,7 +777,7 @@ fn wal_checkpointed_backup_and_v6_to_v7_migration_under_concurrent_read_activity
     // 6. Commit new v7 WAL frames and run `create_backup` under active concurrent read activity.
     let mut doc_v3 = sample_doc("doc_wal_multi", 3, "WAL Multi v3 Post-Migration")?;
     doc_v3.meta.description = Some("post-migration wal frame".to_string());
-    repo.commit_document_change_with_cas_v6(
+    repo.commit_atomic(
         &doc_v3,
         Some(2),
         Some(&DocumentVersionRecord {

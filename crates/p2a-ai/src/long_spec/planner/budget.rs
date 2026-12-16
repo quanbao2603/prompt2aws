@@ -5,8 +5,8 @@ use p2a_security_core::{sanitize_untrusted_context, Redactor};
 
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::{HygieneMode, SemanticHealConfig};
-use crate::long_spec::analyzer::LongSpecMode;
 use crate::long_spec::blueprint::ArchitectureBlueprint;
+use crate::spec::LongSpecMode;
 
 pub(super) const MAX_PAGE_PASSES: u8 = 3;
 

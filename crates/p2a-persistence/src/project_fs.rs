@@ -5,15 +5,17 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
+use p2a_ports::{EntropySourcePort, PortError, WorkspaceFileReadPort};
 use p2a_schema::{
     parse_json, parse_yaml, to_canonical_json, to_canonical_yaml, ArchitectureDocument,
 };
+use p2a_security::OsEntropySource;
 
 use crate::error::{persistence_error_codes, PersistenceError};
-
-static ATOMIC_STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+use crate::workspace_files::WorkspaceFileReader;
+use crate::workspace_fs_guard::{generate_staging_tag, write_file_bytes_atomic};
 
 fn io_err(msg: impl Into<String>) -> PersistenceError {
     PersistenceError::coded(persistence_error_codes::IO_FAILED, msg)
@@ -21,18 +23,6 @@ fn io_err(msg: impl Into<String>) -> PersistenceError {
 
 fn traversal_err(msg: impl Into<String>) -> PersistenceError {
     PersistenceError::coded(persistence_error_codes::PATH_TRAVERSAL, msg)
-}
-
-pub(crate) fn unique_staging_tag() -> Result<String, PersistenceError> {
-    let pid = std::process::id();
-    let seq = ATOMIC_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|err| {
-        io_err(format!(
-            "OS CSPRNG failed while generating atomic staging nonce: {err}"
-        ))
-    })?;
-    Ok(format!("{pid}.{seq}.{}", hex::encode(nonce)))
 }
 
 fn validate_staged_relative_file_path(rel_file: &str) -> Result<PathBuf, PersistenceError> {
@@ -157,14 +147,33 @@ fn swap_staged_directory(
 }
 
 /// Workspace-scoped file store enforcing allowlist confinement and atomic writes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkspaceProjectStore {
     root: PathBuf,
+    entropy: Arc<dyn EntropySourcePort>,
+}
+
+impl std::fmt::Debug for WorkspaceProjectStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceProjectStore")
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 impl WorkspaceProjectStore {
-    /// Opens (and creates if missing) a workspace directory and canonicalizes its root.
+    /// Opens (and creates if missing) a workspace directory using [`OsEntropySource`]
+    /// and canonicalizes its root.
     pub fn new(root: &Path) -> Result<Self, PersistenceError> {
+        Self::with_entropy(root, Arc::new(OsEntropySource))
+    }
+
+    /// Opens (and creates if missing) a workspace directory with an injected
+    /// [`EntropySourcePort`] and canonicalizes its root (`ADR-016`, DIP).
+    pub fn with_entropy(
+        root: &Path,
+        entropy: Arc<dyn EntropySourcePort>,
+    ) -> Result<Self, PersistenceError> {
         fs::create_dir_all(root).map_err(|err| {
             io_err(format!(
                 "failed creating workspace root '{}': {err}",
@@ -173,11 +182,22 @@ impl WorkspaceProjectStore {
         })?;
         let canonical = fs::canonicalize(root)
             .map_err(|err| io_err(format!("failed canonicalizing workspace root: {err}")))?;
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            entropy,
+        })
     }
 
-    /// Opens an existing workspace directory and canonicalizes its root WITHOUT creating it.
+    /// Opens an existing workspace directory using [`OsEntropySource`] WITHOUT creating it.
     pub fn open_existing(root: &Path) -> Result<Self, PersistenceError> {
+        Self::open_existing_with_entropy(root, Arc::new(OsEntropySource))
+    }
+
+    /// Opens an existing workspace directory with an injected [`EntropySourcePort`] WITHOUT creating it.
+    pub fn open_existing_with_entropy(
+        root: &Path,
+        entropy: Arc<dyn EntropySourcePort>,
+    ) -> Result<Self, PersistenceError> {
         if !root.is_dir() {
             return Err(PersistenceError::coded(
                 persistence_error_codes::NOT_FOUND,
@@ -189,11 +209,18 @@ impl WorkspaceProjectStore {
         }
         let canonical = fs::canonicalize(root)
             .map_err(|err| io_err(format!("failed canonicalizing workspace root: {err}")))?;
-        Ok(Self { root: canonical })
+        Ok(Self {
+            root: canonical,
+            entropy,
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn entropy(&self) -> &Arc<dyn EntropySourcePort> {
+        &self.entropy
     }
 
     /// Resolves a relative path strictly inside `self.root`, rejecting absolute paths,
@@ -322,52 +349,16 @@ impl WorkspaceProjectStore {
             fs::create_dir_all(parent)
                 .map_err(|err| io_err(format!("failed creating parent directory: {err}")))?;
         }
-        let fname = abs
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("p2a-file");
-        let tag = unique_staging_tag()?;
-        let tmp = abs.with_file_name(format!(".{fname}.{tag}.p2a-tmp"));
-        let bak = abs.with_file_name(format!(".{fname}.{tag}.p2a-bak"));
-
-        {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(|err| io_err(format!("failed staging atomic write: {err}")))?;
-            file.write_all(bytes).map_err(|err| {
-                let _ = fs::remove_file(&tmp);
-                io_err(format!("failed writing staged bytes: {err}"))
-            })?;
-            file.sync_all().map_err(|err| {
-                let _ = fs::remove_file(&tmp);
-                io_err(format!("failed fsyncing staged write: {err}"))
-            })?;
-        }
-
-        let had_existing = abs.exists();
-        if had_existing {
-            let _ = fs::remove_file(&bak);
-            if let Err(err) = fs::rename(&abs, &bak) {
-                let _ = fs::remove_file(&tmp);
-                return Err(io_err(format!(
-                    "failed backing up target before atomic swap: {err}"
-                )));
-            }
-        }
-
-        if let Err(err) = fs::rename(&tmp, &abs) {
-            if had_existing {
-                let _ = fs::rename(&bak, &abs);
-            }
-            let _ = fs::remove_file(&tmp);
-            return Err(io_err(format!("failed finalizing atomic rename: {err}")));
-        }
-
-        if had_existing {
-            let _ = fs::remove_file(&bak);
-        }
+        write_file_bytes_atomic(&abs, bytes, self.entropy.as_ref()).map_err(|err| {
+            let code = if err.code == p2a_ports::port_error_codes::CSPRNG_UNAVAILABLE {
+                persistence_error_codes::CSPRNG_UNAVAILABLE
+            } else if err.category == p2a_ports::PortErrorCategory::PolicyDenied {
+                persistence_error_codes::PATH_TRAVERSAL
+            } else {
+                persistence_error_codes::IO_FAILED
+            };
+            PersistenceError::coded(code, err.message)
+        })?;
         Ok(abs)
     }
 
@@ -407,11 +398,21 @@ impl WorkspaceProjectStore {
             .and_then(|n| n.to_str())
             .filter(|n| !n.is_empty())
             .unwrap_or("p2a-dir");
-        let tag = unique_staging_tag()?;
+        let tag = generate_staging_tag(self.entropy.as_ref())?;
         let stage_dir = abs_target.with_file_name(format!(".{dir_name}.{tag}.p2a-stage"));
         let backup_dir = abs_target.with_file_name(format!(".{dir_name}.{tag}.p2a-bak"));
 
         populate_staged_directory(&stage_dir, &validated_files)?;
         swap_staged_directory(&stage_dir, &backup_dir, &abs_target)
+    }
+}
+
+impl WorkspaceFileReadPort for WorkspaceProjectStore {
+    fn read_bounded_rel_file(&self, rel_path: &str, max_bytes: usize) -> Result<String, PortError> {
+        WorkspaceFileReader::new(&self.root).read_bounded_rel_file(rel_path, max_bytes)
+    }
+
+    fn exists_no_symlink(&self, rel_path: &str) -> Result<bool, PortError> {
+        WorkspaceFileReader::new(&self.root).exists_no_symlink(rel_path)
     }
 }

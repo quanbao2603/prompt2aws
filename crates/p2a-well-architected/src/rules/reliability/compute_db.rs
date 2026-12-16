@@ -2,6 +2,8 @@
 
 use p2a_schema::{ContainerKind, Node};
 
+use crate::autofix::{reliability_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
     WellArchitectedPillar,
@@ -32,11 +34,28 @@ impl WellArchitectedRule for MultiAzDatabaseRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_relational_db(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_relational_db(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(reliability_fixes::fix_multi_az_database(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_relational_db(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_relational_db(n, ctx.catalog))
+        {
             match meta_bool(&n.metadata, &["multi_az"]) {
                 Some(true) => {}
                 Some(false) => out.push(
@@ -117,11 +136,28 @@ impl WellArchitectedRule for DatabaseBackupRetentionRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_relational_db(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_relational_db(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(reliability_fixes::fix_database_backup_retention(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_relational_db(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_relational_db(n, ctx.catalog))
+        {
             match meta_u64(
                 &n.metadata,
                 &["backup_retention_days", "backup_retention_period"],
@@ -211,7 +247,7 @@ impl WellArchitectedRule for SingleAzNatGatewayRule {
         let nat_nodes: Vec<&Node> = ctx
             .all_nodes
             .iter()
-            .filter(|(_, n)| is_nat(n))
+            .filter(|(_, n)| is_nat(n, ctx.catalog))
             .map(|(_, n)| *n)
             .collect();
         let az_count = ctx
@@ -269,8 +305,23 @@ impl WellArchitectedRule for SingleInstanceComputeRule {
         )
     }
 
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(reliability_fixes::fix_single_instance_compute(ctx))
+    }
+
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_compute_node(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_compute_node(n, ctx.catalog))
+        {
             if let Some(count) = meta_u64(&n.metadata, &["desired_count", "instance_count"]) {
                 if count <= 1 {
                     out.push(

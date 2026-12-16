@@ -1,14 +1,12 @@
 //! Whole-document save validation, `DocumentLimits`, CAS, semantic destructive diff, and
-//! replace preview/commit workflow for `WorkspaceDocumentService` (`F-R17-01`).
+//! replace preview/commit workflow for [`DocumentLifecycleService`] (`F-R17-01`).
 
-use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
-    DocumentSummary, DocumentVersionSummary, PortError, ProposedAction,
+    DocumentSummary, DocumentVersionSummary, PortError, ProposedAction, VerifyApprovalTokenRequest,
 };
 use p2a_schema::{
-    canonicalize_document, check_document_limits, fingerprint_topology, ArchitectureDocument,
-    DocumentLimits,
+    canonicalize_document, check_document_limits, fingerprint_topology, DocumentLimits,
 };
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
@@ -16,40 +14,48 @@ use super::destructive_diff::{
     compute_destructive_diff, new_doc_diff_summary, replace_document_proposal_id,
     DestructiveDiffSummary, ReplaceDocumentPreview,
 };
-use super::{AtomicCommitSpec, WorkspaceDocumentService};
+use super::{
+    AtomicCommitSpec, DocumentLifecycleService, PreviewReplaceDocumentRequest, SaveDocumentRequest,
+    ValidatedDocumentCommitRequest,
+};
+use crate::approval_tokens::{ApprovalTokenService, IssueActionTokenRequest};
 use crate::ApplicationError;
 
-impl<'a> WorkspaceDocumentService<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn save_document_validated(
+pub(crate) struct DestructiveSavePolicyRequest<'a> {
+    pub document_id: &'a str,
+    pub expected_revision: u64,
+    pub current_topo_fp: &'a str,
+    pub actions: &'a [ProposedAction],
+    pub diff: &'a DestructiveDiffSummary,
+    pub actor: &'a ApprovalActor,
+    pub approval_token: Option<&'a ApprovalToken>,
+    pub verifier: &'a dyn ApprovalTokenVerifierPort,
+    pub now_epoch_secs: u64,
+}
+
+impl<'a> DocumentLifecycleService<'a> {
+    pub fn save_document_validated(
         &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        catalog: &CatalogRegistry,
-        actor: &ApprovalActor,
-        summary: &str,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: SaveDocumentRequest<'_>,
     ) -> Result<(DocumentSummary, DocumentVersionSummary), ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
-        let canonical = canonicalize_document(doc);
+        let _lease = self.acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
+        let mut canonical = canonicalize_document(req.doc);
         check_document_limits(&canonical, DocumentLimits::default())?;
-        let validation =
-            ArchitectureValidator::new(catalog).validate(&canonical, ValidatorOptions::default());
+        let validation = ArchitectureValidator::new(req.catalog)
+            .validate(&canonical, ValidatorOptions::default());
         if validation.has_errors() {
             return Err(ApplicationError::ValidationBlocked { report: validation });
         }
 
         let existing = self
-            .docs
+            .doc_reads
             .get_document(&canonical.meta.id)
             .map_err(ApplicationError::Port)?;
         let topo_fp = fingerprint_topology(&canonical)?;
 
-        let mut token_nonce: Option<String> = None;
+        let mut token_id: Option<String> = None;
         let mut is_destructive = false;
-        match (expected_revision, existing.as_ref()) {
+        match (req.expected_revision, existing.as_ref()) {
             (None, Some(cur)) => {
                 return Err(ApplicationError::Port(PortError::conflict(format!(
                     "document '{}' already exists at revision {}",
@@ -65,9 +71,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             (Some(exp), Some(cur)) => {
                 let cur_canonical = canonicalize_document(cur);
                 let cur_fp = fingerprint_topology(&cur_canonical)?;
-                if cur_canonical.document_revision != exp
-                    || canonical.document_revision != exp.saturating_add(1)
-                {
+                if cur_canonical.document_revision != exp {
                     return Err(ApplicationError::EditGateConflict {
                         expected_revision: exp,
                         actual_revision: cur_canonical.document_revision,
@@ -75,81 +79,80 @@ impl<'a> WorkspaceDocumentService<'a> {
                         actual_fingerprint: cur_fp,
                     });
                 }
+                canonical.document_revision = exp.checked_add(1).ok_or_else(|| {
+                    ApplicationError::Port(PortError::conflict("document revision overflow"))
+                })?;
                 let (diff, actions) = compute_destructive_diff(&cur_canonical, &canonical);
                 if diff.is_destructive {
                     is_destructive = true;
-                    token_nonce = self.enforce_destructive_save_policy(
-                        &canonical.meta.id,
-                        exp,
-                        &cur_fp,
-                        &actions,
-                        &diff,
-                        actor,
-                        approval_token,
-                        verifier,
-                        now_epoch_secs,
-                    )?;
+                    token_id =
+                        self.enforce_destructive_save_policy(DestructiveSavePolicyRequest {
+                            document_id: &canonical.meta.id,
+                            expected_revision: exp,
+                            current_topo_fp: &cur_fp,
+                            actions: &actions,
+                            diff: &diff,
+                            actor: req.actor,
+                            approval_token: req.approval_token,
+                            verifier: req.verifier,
+                            now_epoch_secs: req.now_epoch_secs,
+                        })?;
                 }
             }
-            (None, None) => {}
+            (None, None) => {
+                canonical.document_revision = 0;
+            }
         }
 
         let mut details = serde_json::json!({
             "document_revision": canonical.document_revision,
             "topology_fingerprint": topo_fp,
-            "summary": summary,
+            "summary": req.summary,
             "destructive_replace": is_destructive,
         });
-        if let Some(nonce) = token_nonce {
+        if let Some(tid) = token_id {
             if let Some(obj) = details.as_object_mut() {
-                obj.insert("token_nonce".to_string(), serde_json::json!(nonce));
+                obj.insert("token_id".to_string(), serde_json::json!(tid));
             }
         }
-        self.commit_validated_document_internal(
-            expected_revision,
-            &canonical,
-            actor,
-            summary,
-            if is_destructive {
+        self.commit_validated_document_internal(ValidatedDocumentCommitRequest {
+            expected_revision: req.expected_revision,
+            doc: &canonical,
+            actor: req.actor,
+            summary: req.summary,
+            audit_action: if is_destructive {
                 "replace_document"
             } else {
                 "save_document"
             },
-            Some(details),
-            now_epoch_secs,
-        )
+            audit_details: Some(details),
+            now_epoch_secs: req.now_epoch_secs,
+        })
     }
 
     /// Non-mutating preview of a whole-document save/replacement (`F-R17-01`).
     ///
     /// Runs `check_document_limits`, `ArchitectureValidator`, CAS revision check, and semantic
     /// destructive diff, optionally minting a one-time HMAC `ApprovalToken` challenge for human actors.
-    #[allow(clippy::too_many_arguments)]
     pub fn preview_replace_document(
         &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        catalog: &CatalogRegistry,
-        actor: &ApprovalActor,
-        nonce: Option<String>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: PreviewReplaceDocumentRequest<'_>,
     ) -> Result<ReplaceDocumentPreview, ApplicationError> {
-        let canonical = canonicalize_document(doc);
+        let canonical = canonicalize_document(req.doc);
         check_document_limits(&canonical, DocumentLimits::default())?;
-        let validation =
-            ArchitectureValidator::new(catalog).validate(&canonical, ValidatorOptions::default());
+        let validation = ArchitectureValidator::new(req.catalog)
+            .validate(&canonical, ValidatorOptions::default());
         if validation.has_errors() {
             return Err(ApplicationError::ValidationBlocked { report: validation });
         }
 
         let existing = self
-            .docs
+            .doc_reads
             .get_document(&canonical.meta.id)
             .map_err(ApplicationError::Port)?;
         let proposed_fp = fingerprint_topology(&canonical)?;
 
-        match (expected_revision, existing.as_ref()) {
+        match (req.expected_revision, existing.as_ref()) {
             (None, Some(cur)) => Err(ApplicationError::Port(PortError::conflict(format!(
                 "document '{}' already exists at revision {}",
                 canonical.meta.id, cur.document_revision
@@ -177,7 +180,7 @@ impl<'a> WorkspaceDocumentService<'a> {
 
                 if diff.is_destructive {
                     for action in &actions {
-                        match self.policy.evaluate_approval(actor, action) {
+                        match self.policy.evaluate_approval(req.actor, action) {
                             ApprovalDecision::Denied { reason } => {
                                 requires_approval = true;
                                 approval_denied_reason = Some(reason);
@@ -191,23 +194,26 @@ impl<'a> WorkspaceDocumentService<'a> {
                     }
                     if requires_approval && approval_denied_reason.is_none() {
                         let pid = replace_document_proposal_id(&canonical.meta.id, exp);
-                        if let Some(n) = nonce {
+                        if let Some(n) = req.nonce {
                             if !matches!(
-                                actor,
+                                req.actor,
                                 ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
                             ) {
-                                approval_token = Some(Self::issue_signed_action_token(
-                                    &pid,
-                                    ApprovalAction::ImportOverwrite,
-                                    actor.clone(),
-                                    &canonical.meta.id,
-                                    exp,
-                                    &cur_fp,
-                                    now_epoch_secs,
-                                    300,
-                                    n,
-                                    verifier,
-                                )?);
+                                approval_token =
+                                    Some(ApprovalTokenService::issue_signed_action_token_req(
+                                        IssueActionTokenRequest {
+                                            proposal_id: &pid,
+                                            action: ApprovalAction::ImportOverwrite,
+                                            actor: req.actor.clone(),
+                                            document_id: &canonical.meta.id,
+                                            expected_revision: exp,
+                                            topology_fingerprint: &cur_fp,
+                                            now_epoch_secs: req.now_epoch_secs,
+                                            ttl_secs: 300,
+                                            nonce: n,
+                                        },
+                                        req.verifier,
+                                    )?);
                             }
                         }
                         proposal_id = Some(pid);
@@ -246,80 +252,58 @@ impl<'a> WorkspaceDocumentService<'a> {
 
     /// Commits a whole-document replacement after running limits, validation, CAS, and destructive
     /// `PolicyPort` + `ApprovalTokenVerifierPort` enforcement.
-    #[allow(clippy::too_many_arguments)]
     pub fn commit_replace_document(
         &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        catalog: &CatalogRegistry,
-        actor: &ApprovalActor,
-        summary: &str,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: SaveDocumentRequest<'_>,
     ) -> Result<(DocumentSummary, DocumentVersionSummary), ApplicationError> {
-        self.save_document_validated(
-            expected_revision,
-            doc,
-            catalog,
-            actor,
-            summary,
-            approval_token,
-            verifier,
-            now_epoch_secs,
-        )
+        self.save_document_validated(req)
     }
 
     /// Internal commit helper for pre-validated / layout-only / discovery / sample use cases
     /// that already enforce their own domain validation and approval policies.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_validated_document_internal(
         &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        actor: &ApprovalActor,
-        summary: &str,
-        audit_action: &str,
-        audit_details: Option<serde_json::Value>,
-        now_epoch_secs: u64,
+        req: ValidatedDocumentCommitRequest<'_>,
     ) -> Result<(DocumentSummary, DocumentVersionSummary), ApplicationError> {
-        let canonical = canonicalize_document(doc);
+        let canonical = canonicalize_document(req.doc);
         check_document_limits(&canonical, DocumentLimits::default())?;
         let parent_ver = self.latest_version_id(&canonical.meta.id);
         let topo_fp = fingerprint_topology(&canonical)?;
-        let details = audit_details.unwrap_or_else(|| {
+        let details = req.audit_details.unwrap_or_else(|| {
             serde_json::json!({
                 "document_revision": canonical.document_revision,
                 "topology_fingerprint": topo_fp,
-                "summary": summary
+                "summary": req.summary
             })
         });
         self.commit_document_atomic_with_audit(AtomicCommitSpec {
-            expected_revision,
+            expected_revision: req.expected_revision,
             document: &canonical,
-            actor,
-            summary,
+            actor: req.actor,
+            summary: req.summary,
             parent_version_id: parent_ver,
-            audit_action,
+            audit_action: req.audit_action,
             audit_details: details,
             run_cas: None,
-            now_epoch_secs,
+            now_epoch_secs: req.now_epoch_secs,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn enforce_destructive_save_policy(
         &self,
-        document_id: &str,
-        expected_revision: u64,
-        current_topo_fp: &str,
-        actions: &[ProposedAction],
-        diff: &DestructiveDiffSummary,
-        actor: &ApprovalActor,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: DestructiveSavePolicyRequest<'_>,
     ) -> Result<Option<String>, ApplicationError> {
+        let DestructiveSavePolicyRequest {
+            document_id,
+            expected_revision,
+            current_topo_fp,
+            actions,
+            diff,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+        } = req;
         let proposal_id = replace_document_proposal_id(document_id, expected_revision);
         let mut requires_approval = false;
         let mut summaries = Vec::new();
@@ -377,16 +361,16 @@ impl<'a> WorkspaceDocumentService<'a> {
             return Err(ApplicationError::ApprovalRejected { reason });
         };
 
-        if let Err(err) = verifier.verify_and_consume(
+        if let Err(err) = verifier.verify_and_consume(&VerifyApprovalTokenRequest {
             token,
-            &proposal_id,
-            ApprovalAction::ImportOverwrite,
-            actor,
-            document_id,
+            expected_proposal_id: &proposal_id,
+            expected_action: ApprovalAction::ImportOverwrite,
+            expected_actor: actor,
+            expected_doc_id: document_id,
             expected_revision,
-            current_topo_fp,
+            expected_fingerprint: current_topo_fp,
             now_epoch_secs,
-        ) {
+        }) {
             self.record_audit(
                 Some(document_id),
                 actor,
@@ -404,6 +388,6 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
 
-        Ok(Some(token.nonce.clone()))
+        Ok(Some(token.token_id.clone()))
     }
 }

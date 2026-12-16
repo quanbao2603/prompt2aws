@@ -262,7 +262,7 @@ test.describe("prompt2aws Web Local P0-P2 E2E Suite (WLP-8)", () => {
     await openSavedAwsExample(page);
 
     // 1. Verify visible ToastStack toast-item appeared on Save Copy.
-    const toast = page.getByTestId("toast-item").first();
+    const toast = page.getByTestId("toast-item").last();
     await expect(toast).toBeVisible();
     await expect(toast).toContainText("Saved persistent copy");
 
@@ -421,12 +421,14 @@ test.describe("prompt2aws Web Local P0-P2 E2E Suite (WLP-8)", () => {
     // 1. Add Page 2 and place an AWS Lambda node on Page 2 so both pages render cleanly.
     await page.getByTestId("page-add-btn").click();
     await expect(page.getByTestId("page-tabs-bar").locator("[role='tab']")).toHaveCount(2);
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     // 2. Export Canonical YAML (.p2a.yaml).
     await page.getByRole("button", { name: /^Export$/i }).click();

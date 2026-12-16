@@ -12,20 +12,25 @@ use std::task::{Context, Poll, Waker};
 
 use p2a_ai::{HygieneRule, LongSpecMode, SemanticHealConfig, SemanticHealStatus};
 use p2a_application::{
-    map_discovered_graph_to_document, AiArchitectureService, ArchitectureGovernanceService,
-    CatalogService, CommitHumanApprovedProposalRequest, CommitProposalRequest,
-    CreateTypedMcpProposalRequest, DefaultApprovalPolicy, GenerateTopologyRequest,
-    PatchTopologyRequest, ProposalSubtype, RuntimeRunService, WorkspaceDocumentService,
+    map_discovered_graph_to_document, AiArchitectureService, AiLongSpecRunConfig,
+    AiLongSpecRunCoordinator, ApplyTopologyCommandRequest, ApprovalTokenService,
+    AuditSequenceCounter, CanvasEditService, CatalogService, CommitHumanApprovedProposalRequest,
+    CommitProposalRequest, CreateTypedMcpProposalRequest, DefaultApprovalPolicy,
+    DocumentLifecycleService, GenerateTopologyRequest, IacService, IssueActionTokenRequest,
+    PatchTopologyRequest, ProposalPreviewService, ProposalServiceConfig, ProposalSubtype,
+    SaveDocumentRequest,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, ApprovalActor, AuditEventRecord, AuditLogPort, BoxFuture, CancellationCheck,
-    CloudTargetKind, DiscoveredGraph, DiscoveredRelation, DiscoveredResource, DocumentRepository,
-    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    EntropySourcePort, NetworkState, NeverCancelled, PortError, PortErrorCategory,
-    ProposalQueryFilter, ProposalRecord, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
-    RuntimeRunSyncSummary, TokenUsage, VersionRepository,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, ApprovalActor, AuditEventRecord, AuditLogPort,
+    BoxFuture, CancellationCheck, CloudTargetKind, DiscoveredGraph, DiscoveredRelation,
+    DiscoveredResource, DocumentReadPort, DocumentSummary, DocumentVersionRecord,
+    DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort, EntropySourcePort,
+    HistoryCursorPort, NetworkState, NeverCancelled, PortError, PortErrorCategory,
+    ProposalLifecyclePort, ProposalQueryFilter, ProposalQueryPort, ProposalRecord,
+    RunStateCasUpdate, RuntimeRunRecord, RuntimeRunStore, RuntimeRunSyncSummary, TokenUsage,
+    VersionSnapshotPort,
 };
 
 struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
@@ -92,19 +97,8 @@ impl InMemoryStore {
             proposals: Mutex::new(BTreeMap::new()),
         })
     }
-}
 
-impl DocumentRepository for InMemoryStore {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        Ok(self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock"))?
-            .get(id)
-            .cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -133,33 +127,55 @@ impl DocumentRepository for InMemoryStore {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryStore {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        Ok(self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(id)
+            .cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryStore {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
-        if let Some((run_id, expected_status, new_status, ts)) = run_cas {
+        if let Some(cas) = run_cas {
             let mut pg = self
                 .proposals
                 .lock()
                 .map_err(|_| PortError::conflict("lock"))?;
             let rec = pg
-                .get_mut(run_id)
+                .get_mut(cas.run_id)
                 .ok_or_else(|| PortError::not_found("proposal not found"))?;
-            if rec.status != expected_status {
+            if rec.status != cas.expected_status
+                || rec.state_revision != cas.expected_state_revision
+            {
                 return Err(PortError::conflict("proposal CAS conflict"));
             }
-            rec.status = new_status.to_string();
-            rec.updated_at_epoch_secs = Some(ts);
+            rec.status = cas.new_status.to_string();
+            rec.state_revision = rec.state_revision.saturating_add(1);
+            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
+            rec.document_id = Some(doc.meta.id.clone());
+            rec.is_pre_document_draft = false;
         }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut vg = self
                 .versions
@@ -190,10 +206,6 @@ impl DocumentRepository for InMemoryStore {
         Ok(summary)
     }
 
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
         let Some(existing) = g.get(id) else {
@@ -204,36 +216,6 @@ impl DocumentRepository for InMemoryStore {
         }
         g.remove(id);
         Ok(())
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if let Some(cas) = run_cas {
-            let mut pg = self
-                .proposals
-                .lock()
-                .map_err(|_| PortError::conflict("lock"))?;
-            let rec = pg
-                .get_mut(cas.run_id)
-                .ok_or_else(|| PortError::not_found("proposal not found"))?;
-            if rec.status != cas.expected_status
-                || rec.state_revision != cas.expected_state_revision
-            {
-                return Err(PortError::conflict("proposal CAS conflict"));
-            }
-            rec.status = cas.new_status.to_string();
-            rec.state_revision = rec.state_revision.saturating_add(1);
-            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
-            rec.document_id = Some(doc.meta.id.clone());
-            rec.is_pre_document_draft = false;
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
     }
 
     fn delete_document_with_receipt_atomic(
@@ -264,6 +246,20 @@ impl DocumentRepository for InMemoryStore {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryStore {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.last().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -273,13 +269,13 @@ impl DocumentRepository for InMemoryStore {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryStore {
+impl VersionSnapshotPort for InMemoryStore {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -338,29 +334,6 @@ impl VersionRepository for InMemoryStore {
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
     }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.last().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
-    fn restore_version(
-        &self,
-        _expected_revision: u64,
-        _document_id: &str,
-        _version_id: &str,
-        _actor: &str,
-        _now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        Err(PortError::not_found("unused"))
-    }
 }
 
 impl AuditLogPort for InMemoryStore {
@@ -381,7 +354,7 @@ impl AuditLogPort for InMemoryStore {
     }
 }
 
-impl RuntimeRunRepository for InMemoryStore {
+impl RuntimeRunStore for InMemoryStore {
     fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError> {
         self.runs
             .lock()
@@ -444,7 +417,9 @@ impl RuntimeRunRepository for InMemoryStore {
         out.truncate(capped);
         Ok(out)
     }
+}
 
+impl ProposalLifecyclePort for InMemoryStore {
     fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError> {
         self.proposals
             .lock()
@@ -487,6 +462,23 @@ impl RuntimeRunRepository for InMemoryStore {
         Ok(rec.clone())
     }
 
+    fn get_terminal_receipt(
+        &self,
+        _run_id: &str,
+    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
+        Ok(None)
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        self.purge_expired_runs(now_epoch_secs)
+    }
+}
+
+impl ProposalQueryPort for InMemoryStore {
     fn query_proposals_paged(
         &self,
         _filter: &ProposalQueryFilter,
@@ -521,21 +513,6 @@ impl RuntimeRunRepository for InMemoryStore {
             .collect();
         Ok((items, None))
     }
-
-    fn get_terminal_receipt(
-        &self,
-        _run_id: &str,
-    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
-        Ok(None)
-    }
-
-    fn purge_expired_with_retention(
-        &self,
-        now_epoch_secs: u64,
-        _retention_secs: u64,
-    ) -> Result<usize, PortError> {
-        self.purge_expired_runs(now_epoch_secs)
-    }
 }
 
 struct StubAiProvider {
@@ -560,6 +537,7 @@ impl AiProviderPort for StubAiProvider {
             provider_id: "stub-app".to_string(),
             model_id: "stub-model".to_string(),
             supports_structured_json: true,
+            supports_streaming: false,
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: 128 * 1024,
@@ -569,9 +547,10 @@ impl AiProviderPort for StubAiProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -805,15 +784,28 @@ fn long_spec_preview_surfaces_normalization_report_and_mcp_bundle() -> TestResul
         Arc::new(ApprovalTokenGuard::from_key_bytes([0x22u8; 32]));
     let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::new(reg.clone())));
-    let runtime_runs = RuntimeRunService::new(
+    let audit_seq = Arc::new(AuditSequenceCounter::new());
+    let long_spec = AiLongSpecRunCoordinator::from_config(AiLongSpecRunConfig {
+        proposal_lifecycle: store.as_ref(),
+        doc_reads: store.as_ref(),
+        doc_writes: store.as_ref(),
+        history_cursor: store.as_ref(),
+        versions: store.as_ref(),
+        audit: store.as_ref(),
+        policy: policy.as_ref(),
+        verifier: verifier.as_ref(),
+        catalog: &catalog_svc,
+        entropy: entropy.as_ref(),
+        audit_seq: &audit_seq,
+        workspace_lease: None,
+    });
+    let previews = ProposalPreviewService::new(
         store.clone(),
         store.clone(),
         store.clone(),
         store.clone(),
-        policy.clone(),
-        verifier,
-        catalog_svc,
-        entropy,
+        store.clone(),
+        Arc::clone(&catalog_svc),
     );
     let ai_svc = AiArchitectureService::new(&reg, policy.as_ref());
 
@@ -880,8 +872,8 @@ fn long_spec_preview_surfaces_normalization_report_and_mcp_bundle() -> TestResul
     ))??;
     assert!(preview.normalization_report.is_some());
 
-    runtime_runs.save_long_spec_preview(&preview)?;
-    let bundle = runtime_runs.preview_mcp_proposal_workspace(
+    long_spec.save_long_spec_preview(&preview)?;
+    let bundle = previews.preview_mcp_proposal_workspace(
         Some("doc_ls_app"),
         &preview.provenance.proposal_id,
         1_700_000_010,
@@ -899,16 +891,25 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
     let verifier: Arc<dyn p2a_ports::ApprovalTokenVerifierPort> = verifier_guard.clone();
     let entropy: Arc<dyn EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let catalog_svc = Arc::new(CatalogService::with_registry(Arc::new(reg.clone())));
-    let runtime_runs = RuntimeRunService::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        policy.clone(),
-        verifier.clone(),
-        catalog_svc,
-        Arc::clone(&entropy),
-    );
+    let audit_seq = Arc::new(AuditSequenceCounter::new());
+    let dispatch = ProposalServiceConfig {
+        run_store: store.clone(),
+        proposal_lifecycle: store.clone(),
+        proposal_queries: store.clone(),
+        doc_reads: store.clone(),
+        doc_writes: store.clone(),
+        history_cursor: store.clone(),
+        versions: store.clone(),
+        audit: store.clone(),
+        policy: policy.clone(),
+        verifier: verifier.clone(),
+        catalog: catalog_svc,
+        entropy: Arc::clone(&entropy),
+        audit_seq,
+        drift_intents: None,
+        workspace_lease: None,
+    }
+    .dispatch_service();
 
     let mut base = starter_doc("doc_manual", "page_main");
     base.pages[0].topology.containers.push(Container {
@@ -925,24 +926,27 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
     });
     base = canonicalize_document(&base);
 
-    let ws = WorkspaceDocumentService::new(
+    let ws = DocumentLifecycleService::new(
+        store.as_ref(),
+        store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
         entropy.as_ref(),
     );
+    let canvas = CanvasEditService::new(ws.clone());
     let guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
-    ws.save_document(
-        None,
-        &base,
-        &reg,
-        &ApprovalActor::WebUser,
-        "seed",
-        None,
-        &guard,
-        100,
-    )?;
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &base,
+        catalog: &reg,
+        actor: &ApprovalActor::WebUser,
+        summary: "seed",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 100,
+    })?;
     let fp = fingerprint_topology(&base)?;
 
     // 1. Manual UI patch: root Regional Lambda + >42-char edge label MUST remain completely untouched!
@@ -1005,16 +1009,16 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
             },
         ],
     };
-    let manual_res = ws.apply_topology_command(
-        "doc_manual",
-        0,
-        &manual_patch,
-        &reg,
-        &ApprovalActor::WebUser,
-        None,
-        verifier.as_ref(),
-        110,
-    )?;
+    let manual_res = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: "doc_manual",
+        expected_revision: 0,
+        patch: &manual_patch,
+        catalog: &reg,
+        actor: &ApprovalActor::WebUser,
+        approval_token: None,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 110,
+    })?;
     let fn_manual = manual_res.document.pages[0]
         .topology
         .nodes
@@ -1059,22 +1063,24 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
         custom_data: BTreeMap::new(),
     });
     let live_fp = fingerprint_topology(&manual_res.document)?;
-    let mut tok = WorkspaceDocumentService::issue_signed_action_token(
-        "prop_mcp_1",
-        p2a_ports::ApprovalAction::CommitAiProposal,
-        ApprovalActor::McpAgent {
-            client: "cursor".to_string(),
+    let mut tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: "prop_mcp_1",
+            action: p2a_ports::ApprovalAction::CommitAiProposal,
+            actor: ApprovalActor::McpAgent {
+                client: "cursor".to_string(),
+            },
+            document_id: "doc_manual",
+            expected_revision: manual_res.document.document_revision,
+            topology_fingerprint: &live_fp,
+            now_epoch_secs: 120,
+            ttl_secs: 900,
+            nonce: "nonce-1".to_string(),
         },
-        "doc_manual",
-        manual_res.document.document_revision,
-        &live_fp,
-        120,
-        900,
-        "nonce-1".to_string(),
         verifier.as_ref(),
     )?;
     let _ = &mut tok;
-    let rec = runtime_runs.create_typed_mcp_proposal(CreateTypedMcpProposalRequest {
+    let rec = dispatch.create_typed_mcp_proposal(CreateTypedMcpProposalRequest {
         proposal_id: "prop_mcp_1".to_string(),
         document_id: "doc_manual".to_string(),
         subtype: ProposalSubtype::TopologyPatch,
@@ -1097,7 +1103,7 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
     }
     drop(pg);
     let mcp_committed =
-        runtime_runs.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
+        dispatch.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
             proposal_id: "prop_mcp_1".to_string(),
             document_id: "doc_manual".to_string(),
             expected_document_revision: manual_res.document.document_revision,
@@ -1118,9 +1124,8 @@ fn manual_ui_mcp_iac_and_discovery_never_run_ai_hygiene() -> TestResult {
     );
 
     // 3. IaC import & Cloud discovery never run AI hygiene.
-    let gov = ArchitectureGovernanceService;
-    let iac_bundle = gov.import_iac_preview_with_layout(
-        &reg,
+    let iac = IacService::new(Arc::new(CatalogService::from_embedded()?), None);
+    let iac_bundle = iac.import_iac_preview_with_layout(
         "terraform",
         "main.tf",
         r#"resource "aws_s3_bucket" "logs" { bucket = "my-logs" }"#,

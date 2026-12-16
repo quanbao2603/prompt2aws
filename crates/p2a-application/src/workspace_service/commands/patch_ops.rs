@@ -46,10 +46,7 @@ pub(super) fn collect_destructive_delete_actions(
 }
 
 /// Counts all direct and transitive child containers and nodes nested under `root_container_id`.
-pub(in crate::workspace_service) fn count_container_descendants(
-    topology: &Topology,
-    root_container_id: &str,
-) -> usize {
+pub(crate) fn count_container_descendants(topology: &Topology, root_container_id: &str) -> usize {
     let mut visited_containers: BTreeSet<&str> = BTreeSet::new();
     let mut queue: Vec<&str> = vec![root_container_id];
     visited_containers.insert(root_container_id);

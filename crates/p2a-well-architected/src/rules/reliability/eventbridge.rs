@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{Edge, Node};
 
+use crate::autofix::{serverless_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -11,18 +14,21 @@ use crate::rules::helpers::{
     is_eventbridge, is_eventbridge_bare_bus, meta_u64, rule_def, SingleElementFinding,
 };
 use crate::rules::reliability::{check_meta_configured, edge_mentions_dlq};
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 pub(crate) fn eventbridge_has_known_target(
     node: &Node,
     edges: &[Edge],
     nodes_by_id: &BTreeMap<&str, &Node>,
+    catalog: &CatalogRegistry,
 ) -> bool {
     let meta_target =
         check_meta_configured(&node.metadata, &["target_id", "target_arn", "targets"])
             .unwrap_or(false);
     let edge_target = edges.iter().any(|e| {
-        e.from == node.id && !edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied())
+        e.from == node.id && !edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied(), catalog)
     });
     meta_target || edge_target
 }
@@ -51,9 +57,26 @@ impl WellArchitectedRule for EventBridgeDeliveryRule {
         ctx.canonical.pages.iter().any(|page| {
             page.topology.nodes.iter().any(|n| {
                 let has_out = page.topology.edges.iter().any(|e| e.from == n.id);
-                is_eventbridge(n) && !is_eventbridge_bare_bus(n, has_out)
+                is_eventbridge(n, ctx.catalog) && !is_eventbridge_bare_bus(n, has_out, ctx.catalog)
             })
         })
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node.is_some_and(|n| {
+            serverless_fixes::can_fix_eventbridge_delivery(ctx.doc, ctx.finding, n, ctx.catalog)
+        })
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(serverless_fixes::fix_eventbridge_delivery_failure(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -68,10 +91,12 @@ impl WellArchitectedRule for EventBridgeDeliveryRule {
 
             for n in &page.topology.nodes {
                 let has_out = edges.iter().any(|e| e.from == n.id);
-                if !is_eventbridge(n) || is_eventbridge_bare_bus(n, has_out) {
+                if !is_eventbridge(n, ctx.catalog)
+                    || is_eventbridge_bare_bus(n, has_out, ctx.catalog)
+                {
                     continue;
                 }
-                if !eventbridge_has_known_target(n, edges, &nodes_by_id) {
+                if !eventbridge_has_known_target(n, edges, &nodes_by_id, ctx.catalog) {
                     out.push(
                         SingleElementFinding {
                             rule_id: self.id(),
@@ -105,7 +130,12 @@ impl WellArchitectedRule for EventBridgeDeliveryRule {
                     ],
                 );
                 let edge_dlq = edges.iter().any(|e| {
-                    e.from == n.id && edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied())
+                    e.from == n.id
+                        && edge_mentions_dlq(
+                            e,
+                            nodes_by_id.get(e.to.as_str()).copied(),
+                            ctx.catalog,
+                        )
                 });
                 let retry_meta =
                     check_meta_configured(&n.metadata, &["retry_policy", "maximum_retry_attempts"])

@@ -49,7 +49,6 @@ export const DiscoveryWorkbenchView: React.FC<DiscoveryViewProps> = ({
   const { busy, error, run: runTask } = useWorkbenchTask();
 
   useEffect(() => {
-    if (typeof api.getDiscoveryTargets !== "function") return undefined;
     let active = true;
     void api
       .getDiscoveryTargets()

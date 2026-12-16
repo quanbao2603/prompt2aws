@@ -12,19 +12,22 @@ fn push_ec2_instance(acc: &mut ExtractionAccumulator<'_>, inst: &Value) {
     let Some(id) = str_field(inst, &["InstanceId", "instanceId"]) else {
         return;
     };
-    acc.push_resource(DiscoveredResource {
-        resource_id: id.to_string(),
-        arn: None,
-        resource_kind: "ec2".to_string(),
-        catalog_entry_id: Some("service:compute:amazon-ec2".to_string()),
-        name: extract_tag_name(inst).unwrap_or_else(|| id.to_string()),
-        region: acc.region.to_string(),
-        vpc_id: str_field(inst, &["VpcId", "vpcId"]).map(str::to_string),
-        subnet_id: str_field(inst, &["SubnetId", "subnetId"]).map(str::to_string),
-        is_public_subnet: None,
-        tags: BTreeMap::new(),
-        attributes: BTreeMap::new(),
-    });
+    acc.push_resource(
+        DiscoveredResource {
+            resource_id: id.to_string(),
+            arn: None,
+            resource_kind: "ec2".to_string(),
+            catalog_entry_id: None,
+            name: extract_tag_name(inst).unwrap_or_else(|| id.to_string()),
+            region: acc.region.to_string(),
+            vpc_id: str_field(inst, &["VpcId", "vpcId"]).map(str::to_string),
+            subnet_id: str_field(inst, &["SubnetId", "subnetId"]).map(str::to_string),
+            is_public_subnet: None,
+            tags: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+        }
+        .with_cloud_resource_kind("ec2", "instance"),
+    );
 }
 
 pub(super) fn extract_ec2_instances(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
@@ -88,19 +91,22 @@ pub(super) fn extract_rds_instances(acc: &mut ExtractionAccumulator<'_>, val: &V
                     .and_then(|s| str_field(s, &["SubnetIdentifier", "SubnetId"]))
             })
             .map(str::to_string);
-        acc.push_resource(DiscoveredResource {
-            resource_id: id.to_string(),
-            arn: str_field(db, &["DBInstanceArn"]).map(str::to_string),
-            resource_kind: "rds".to_string(),
-            catalog_entry_id: Some("service:databases:amazon-rds".to_string()),
-            name: id.to_string(),
-            region: acc.region.to_string(),
-            vpc_id,
-            subnet_id,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: id.to_string(),
+                arn: str_field(db, &["DBInstanceArn"]).map(str::to_string),
+                resource_kind: "rds".to_string(),
+                catalog_entry_id: None,
+                name: id.to_string(),
+                region: acc.region.to_string(),
+                vpc_id,
+                subnet_id,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("rds", "db_instance"),
+        );
     }
 }
 
@@ -119,19 +125,22 @@ pub(super) fn extract_s3_buckets(acc: &mut ExtractionAccumulator<'_>, val: &Valu
         let Some(name) = str_field(b, &["Name"]) else {
             continue;
         };
-        acc.push_resource(DiscoveredResource {
-            resource_id: format!("s3:{name}"),
-            arn: Some(format!("arn:aws:s3:::{name}")),
-            resource_kind: "s3".to_string(),
-            catalog_entry_id: Some("service:storage:amazon-simple-storage-service".to_string()),
-            name: name.to_string(),
-            region: acc.region.to_string(),
-            vpc_id: None,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: format!("s3:{name}"),
+                arn: Some(format!("arn:aws:s3:::{name}")),
+                resource_kind: "s3".to_string(),
+                catalog_entry_id: None,
+                name: name.to_string(),
+                region: acc.region.to_string(),
+                vpc_id: None,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("s3", "bucket"),
+        );
     }
 }
 
@@ -146,19 +155,22 @@ pub(super) fn extract_lambda_functions(acc: &mut ExtractionAccumulator<'_>, val:
             continue;
         };
         let id = str_field(f, &["FunctionArn"]).unwrap_or(name).to_string();
-        acc.push_resource(DiscoveredResource {
-            resource_id: id,
-            arn: str_field(f, &["FunctionArn"]).map(str::to_string),
-            resource_kind: "lambda".to_string(),
-            catalog_entry_id: Some("service:compute:aws-lambda".to_string()),
-            name: name.to_string(),
-            region: acc.region.to_string(),
-            vpc_id: None,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: id,
+                arn: str_field(f, &["FunctionArn"]).map(str::to_string),
+                resource_kind: "lambda".to_string(),
+                catalog_entry_id: None,
+                name: name.to_string(),
+                region: acc.region.to_string(),
+                vpc_id: None,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("lambda", "function"),
+        );
     }
 }
 
@@ -192,21 +204,22 @@ pub(super) fn extract_ecs_services(acc: &mut ExtractionAccumulator<'_>, val: &Va
     {
         if let Some(arn) = arn_val.as_str().filter(|s| !s.is_empty()) {
             let name = arn.rsplit('/').next().unwrap_or(arn).to_string();
-            acc.push_resource(DiscoveredResource {
-                resource_id: arn.to_string(),
-                arn: Some(arn.to_string()),
-                resource_kind: "ecs".to_string(),
-                catalog_entry_id: Some(
-                    "service:containers:amazon-elastic-container-service".to_string(),
-                ),
-                name,
-                region: acc.region.to_string(),
-                vpc_id: None,
-                subnet_id: None,
-                is_public_subnet: None,
-                tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
-            });
+            acc.push_resource(
+                DiscoveredResource {
+                    resource_id: arn.to_string(),
+                    arn: Some(arn.to_string()),
+                    resource_kind: "ecs".to_string(),
+                    catalog_entry_id: None,
+                    name,
+                    region: acc.region.to_string(),
+                    vpc_id: None,
+                    subnet_id: None,
+                    is_public_subnet: None,
+                    tags: BTreeMap::new(),
+                    attributes: BTreeMap::new(),
+                }
+                .with_cloud_resource_kind("ecs", "service"),
+            );
         }
     }
 }
@@ -219,19 +232,22 @@ pub(super) fn extract_dynamodb_tables(acc: &mut ExtractionAccumulator<'_>, val: 
         .flatten()
     {
         if let Some(name) = t.as_str().filter(|s| !s.is_empty()) {
-            acc.push_resource(DiscoveredResource {
-                resource_id: format!("ddb:{name}"),
-                arn: None,
-                resource_kind: "dynamodb".to_string(),
-                catalog_entry_id: Some("service:databases:amazon-dynamodb".to_string()),
-                name: name.to_string(),
-                region: acc.region.to_string(),
-                vpc_id: None,
-                subnet_id: None,
-                is_public_subnet: None,
-                tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
-            });
+            acc.push_resource(
+                DiscoveredResource {
+                    resource_id: format!("ddb:{name}"),
+                    arn: None,
+                    resource_kind: "dynamodb".to_string(),
+                    catalog_entry_id: None,
+                    name: name.to_string(),
+                    region: acc.region.to_string(),
+                    vpc_id: None,
+                    subnet_id: None,
+                    is_public_subnet: None,
+                    tags: BTreeMap::new(),
+                    attributes: BTreeMap::new(),
+                }
+                .with_cloud_resource_kind("dynamodb", "table"),
+            );
         }
     }
 }
@@ -251,21 +267,22 @@ pub(super) fn extract_sqs_queues(acc: &mut ExtractionAccumulator<'_>, val: &Valu
     {
         if let Some(url) = q.as_str().filter(|s| !s.is_empty()) {
             let name = url.rsplit('/').next().unwrap_or(url).to_string();
-            acc.push_resource(DiscoveredResource {
-                resource_id: url.to_string(),
-                arn: Some(url.to_string()),
-                resource_kind: "sqs".to_string(),
-                catalog_entry_id: Some(
-                    "service:application-integration:amazon-simple-queue-service".to_string(),
-                ),
-                name,
-                region: acc.region.to_string(),
-                vpc_id: None,
-                subnet_id: None,
-                is_public_subnet: None,
-                tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
-            });
+            acc.push_resource(
+                DiscoveredResource {
+                    resource_id: url.to_string(),
+                    arn: Some(url.to_string()),
+                    resource_kind: "sqs".to_string(),
+                    catalog_entry_id: None,
+                    name,
+                    region: acc.region.to_string(),
+                    vpc_id: None,
+                    subnet_id: None,
+                    is_public_subnet: None,
+                    tags: BTreeMap::new(),
+                    attributes: BTreeMap::new(),
+                }
+                .with_cloud_resource_kind("sqs", "queue"),
+            );
         }
     }
 }
@@ -287,20 +304,21 @@ pub(super) fn extract_sns_topics(acc: &mut ExtractionAccumulator<'_>, val: &Valu
             continue;
         };
         let name = arn.rsplit(':').next().unwrap_or(arn).to_string();
-        acc.push_resource(DiscoveredResource {
-            resource_id: arn.to_string(),
-            arn: Some(arn.to_string()),
-            resource_kind: "sns".to_string(),
-            catalog_entry_id: Some(
-                "service:application-integration:amazon-simple-notification-service".to_string(),
-            ),
-            name,
-            region: acc.region.to_string(),
-            vpc_id: None,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: arn.to_string(),
+                arn: Some(arn.to_string()),
+                resource_kind: "sns".to_string(),
+                catalog_entry_id: None,
+                name,
+                region: acc.region.to_string(),
+                vpc_id: None,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("sns", "topic"),
+        );
     }
 }

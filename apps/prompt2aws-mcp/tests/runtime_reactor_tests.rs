@@ -246,9 +246,7 @@ fn build_test_services(ws_dir: &Path, addr: SocketAddr) -> (Arc<AppServices>, Ex
             ..Default::default()
         }),
     );
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     (services, writer)
 }
 

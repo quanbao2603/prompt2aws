@@ -9,6 +9,7 @@
  * - Performs proactive refresh before 12h session expiry (~10h timer & >=8h visibilitychange, `W-P0-3`).
  */
 
+import { subscribeSseEvents } from "./sseClient";
 import {
   AI_REQUEST_TIMEOUT_MS,
   ApiClientError,
@@ -18,9 +19,15 @@ import {
   DISCOVERY_TIMEOUT_MS,
   LONG_TIMEOUT_MS,
   SIMULATION_TIMEOUT_MS,
-  type TransportPort,
+  type BinaryTransportPort,
+  type EventStreamPort,
+  type IconTransportPort,
+  type JsonTransportPort,
+  type SseSessionBridge,
+  type SseSubscriptionOptions,
   type TransportRequestInit
 } from "./transport";
+import type { SseEnvelope } from "./types";
 
 export {
   AI_REQUEST_TIMEOUT_MS,
@@ -35,7 +42,14 @@ export {
 export const PROACTIVE_REFRESH_MS = 10 * 3600 * 1000;
 export const VISIBILITY_REFRESH_MS = 8 * 3600 * 1000;
 
-export class HttpTransport implements TransportPort {
+export class HttpTransport
+  implements
+    JsonTransportPort,
+    BinaryTransportPort,
+    EventStreamPort,
+    IconTransportPort,
+    SseSessionBridge
+{
   readonly baseUrl: string;
   private sessionToken: string;
   private refreshInFlight: Promise<string | null> | null = null;
@@ -121,6 +135,10 @@ export class HttpTransport implements TransportPort {
       h["X-P2A-Token"] = this.sessionToken;
     }
     return h;
+  }
+
+  getSseHeaders(): Record<string, string> {
+    return this.headers(false);
   }
 
   async fetchWithTimeout(path: string, init: TransportRequestInit = {}): Promise<Response> {
@@ -228,4 +246,21 @@ export class HttpTransport implements TransportPort {
   invalidateIcons(): void {
     this.icons.clear();
   }
+
+  subscribeEvents(
+    onEvent: (envelope: SseEnvelope) => void,
+    options?: SseSubscriptionOptions
+  ): () => void {
+    return subscribeSseEvents(this, onEvent, options);
+  }
+}
+
+export function createHttpTransports(baseUrl = "", sessionToken?: string) {
+  const http = new HttpTransport(baseUrl, sessionToken);
+  return {
+    json: http,
+    binary: http,
+    events: http,
+    icons: http
+  };
 }

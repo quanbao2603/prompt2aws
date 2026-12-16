@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use sha2::{Digest, Sha256};
 
+use crate::autofix::{AutoFixContext, AutoFixPlan};
 use crate::error::WellArchitectedError;
 use crate::model::{
     ArchitectureFinding, ArchitectureReviewReport, Confidence, FindingSeverity, FindingStatus,
@@ -34,7 +36,10 @@ use crate::rules::security::{
     SsmSecureStringKmsRule, TlsInTransitRule,
 };
 use crate::rules::sustainability::DataTransferEdgeCachingRule;
-use crate::rules::{RuleEvalContext, WellArchitectedRule, ENGINE_VERSION, RULESET_VERSION};
+use crate::rules::{
+    baseline_catalog, AutoFixEligibilityContext, RuleEvalContext, WellArchitectedRule,
+    ENGINE_VERSION, RULESET_VERSION,
+};
 
 /// Extensible Open/Closed registry of `WellArchitectedRule` implementations.
 ///
@@ -138,11 +143,43 @@ impl RuleRegistry {
         format!("sha256:{}", hex::encode(hasher.finalize()))
     }
 
-    /// Evaluates every registered rule deterministically on `doc`.
+    /// Returns `true` if any registered rule for `rule_id` supports deterministic Auto-Fix (`S3-3`).
+    pub fn is_autofix_supported(&self, rule_id: &str) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.id() == rule_id && r.supports_autofix())
+    }
+
+    /// Evaluates whether a finding is eligible for non-fabricating Auto-Fix via its registered rule.
+    pub fn is_finding_autofix_available(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        if !matches!(
+            ctx.finding.status,
+            FindingStatus::Open | FindingStatus::Unknown
+        ) {
+            return false;
+        }
+        self.rules
+            .iter()
+            .find(|r| r.id() == ctx.finding.rule_id)
+            .is_some_and(|r| r.can_autofix(ctx))
+    }
+
+    /// Evaluates every registered rule deterministically on `doc` using the embedded baseline catalog.
     pub fn evaluate(
         &self,
         doc: &ArchitectureDocument,
         options: &ReviewOptions,
+    ) -> Result<ArchitectureReviewReport, WellArchitectedError> {
+        let catalog = baseline_catalog()?;
+        self.evaluate_with_catalog(doc, options, catalog)
+    }
+
+    /// Evaluates every registered rule deterministically on `doc` using `catalog` (`S3-1`).
+    pub fn evaluate_with_catalog(
+        &self,
+        doc: &ArchitectureDocument,
+        options: &ReviewOptions,
+        catalog: &CatalogRegistry,
     ) -> Result<ArchitectureReviewReport, WellArchitectedError> {
         let canonical = canonicalize_document(doc);
         let topo_fp = fingerprint_topology(&canonical).map_err(|e| {
@@ -151,7 +188,7 @@ impl RuleRegistry {
             }
         })?;
         let rhash = self.ruleset_hash();
-        let ctx = RuleEvalContext::new(&canonical, options, &topo_fp);
+        let ctx = RuleEvalContext::with_catalog(&canonical, options, &topo_fp, catalog);
 
         let mut findings: Vec<ArchitectureFinding> = Vec::new();
         let mut triggered_rules: BTreeSet<&'static str> = BTreeSet::new();
@@ -175,7 +212,20 @@ impl RuleRegistry {
 
         let expired_waivers_count = apply_waivers(&mut findings, options);
         for f in &mut findings {
-            f.autofix_available = crate::autofix::is_finding_autofix_available(&canonical, f);
+            let target_node = f.affected_ids.first().and_then(|target_id| {
+                canonical
+                    .pages
+                    .iter()
+                    .flat_map(|p| p.topology.nodes.iter())
+                    .find(|n| &n.id == target_id)
+            });
+            let elig_ctx = AutoFixEligibilityContext {
+                doc: &canonical,
+                finding: f,
+                target_node,
+                catalog,
+            };
+            f.autofix_available = self.is_finding_autofix_available(&elig_ctx);
         }
         findings.sort_by(|a, b| {
             a.severity
@@ -211,6 +261,78 @@ impl RuleRegistry {
             guardrail_passed,
             summary,
             findings,
+        })
+    }
+
+    /// Dispatches Auto-Fix proposal generation to the registered [`WellArchitectedRule`] (`S3-3`).
+    pub fn propose_autofix(
+        &self,
+        doc: &ArchitectureDocument,
+        finding_id: &str,
+        options: &ReviewOptions,
+    ) -> Result<AutoFixPlan, WellArchitectedError> {
+        let catalog = baseline_catalog()?;
+        self.propose_autofix_with_catalog(doc, finding_id, options, catalog)
+    }
+
+    /// Dispatches Auto-Fix proposal generation with an injected [`CatalogRegistry`] (`S3-1` + `S3-3`).
+    pub fn propose_autofix_with_catalog(
+        &self,
+        doc: &ArchitectureDocument,
+        finding_id: &str,
+        options: &ReviewOptions,
+        catalog: &CatalogRegistry,
+    ) -> Result<AutoFixPlan, WellArchitectedError> {
+        if finding_id.trim().is_empty() {
+            return Err(WellArchitectedError::InvalidInput {
+                reason: "finding_id must not be empty".to_string(),
+            });
+        }
+
+        let report = self.evaluate_with_catalog(doc, options, catalog)?;
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.finding_id == finding_id)
+            .ok_or_else(|| WellArchitectedError::InvalidInput {
+                reason: format!("finding '{finding_id}' not found in architecture review"),
+            })?;
+
+        let rule = self
+            .rules
+            .iter()
+            .find(|r| r.id() == finding.rule_id)
+            .filter(|r| r.supports_autofix())
+            .ok_or_else(|| WellArchitectedError::InvalidInput {
+                reason: format!(
+                    "rule '{}' does not support deterministic autofix",
+                    finding.rule_id
+                ),
+            })?;
+
+        if !matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown) {
+            return Err(WellArchitectedError::InvalidInput {
+                reason: format!(
+                    "finding '{finding_id}' has status '{}' and is not eligible for autofix",
+                    finding.status.as_str()
+                ),
+            });
+        }
+
+        let canonical = canonicalize_document(doc);
+        let ctx = AutoFixContext {
+            doc: &canonical,
+            finding,
+            topo_fp: &report.topology_fingerprint,
+            catalog,
+        };
+        rule.autofix(&ctx).unwrap_or_else(|| {
+            Err(WellArchitectedError::InvalidInput {
+                reason: format!(
+                    "rule '{}' does not support deterministic autofix",
+                    finding.rule_id
+                ),
+            })
         })
     }
 }

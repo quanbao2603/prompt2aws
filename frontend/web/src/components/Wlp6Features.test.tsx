@@ -161,6 +161,7 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
       )
     );
 
+    fireEvent.click(screen.getByTestId("dock-tools"));
     fireEvent.click(screen.getByTestId("clear-pins-btn"));
     await waitFor(() =>
       expect(autoLayoutSpy).toHaveBeenCalledWith(

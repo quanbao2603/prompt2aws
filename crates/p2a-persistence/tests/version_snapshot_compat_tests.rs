@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use p2a_persistence::SqliteRepository;
-use p2a_ports::{DocumentRepository, PortErrorCategory, VersionRepository};
+use p2a_ports::{PortErrorCategory, VersionSnapshotPort};
 use p2a_schema::{parse_yaml, CURRENT_SPEC_REVISION};
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");

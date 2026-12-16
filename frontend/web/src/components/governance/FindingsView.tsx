@@ -2,15 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { GovernanceApiPort } from "../../api/client";
-import type {
-  ArchitectureFinding,
-  ArchitectureReviewBundle,
-  FindingAutoFixPreview,
-  HclValidationReport,
-  WorkspaceWaiversResponse
-} from "../../api/types";
+import type { ArchitectureReviewBundle, FindingAutoFixPreview, HclValidationReport, WorkspaceWaiversResponse } from "../../api/types";
 import { IcoAlert, IcoCheck, IcoDownload, IcoRefresh, IcoShield, IcoSparkles } from "../SvgIcon";
 import { BudgetEstimateBanner, EmptyWorkbenchNotice, errMsg, JsonDownloadBtn, OptSel, useWorkbenchTask, WorkbenchError } from "../workbench/WorkbenchShared";
+import { buildFindingAiPatchPrompt, createDefaultWaiverDraft } from "./promptPreset";
 import { WaiverManagerPanel, type WaiverDraft } from "./WaiverManagerPanel";
 
 const StatCard: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
@@ -32,17 +27,6 @@ export interface FindingsViewProps {
   onJumpToCanvas: () => void;
   onPreviewAutofix?: (preview: FindingAutoFixPreview) => void;
   onSendFindingToAi?: (prompt: string, affectedIds: string[]) => void;
-}
-
-export function buildFindingAiPatchPrompt(f: ArchitectureFinding): string {
-  const affected = f.affected_ids.length ? f.affected_ids.join(", ") : "none";
-  const steps = f.remediation.map((r) => r.step.trim()).filter(Boolean).join("; ");
-  return [
-    `Fix Well-Architected finding [${f.rule_id}] (${f.severity.toUpperCase()} / ${f.pillar}): ${f.title}.`,
-    `Affected: ${affected}.`,
-    f.rationale && `Issue: ${f.rationale}`,
-    steps && `Remediation: ${steps}`
-  ].filter(Boolean).join("\n");
 }
 
 const BUDGET_DEBOUNCE_MS = 300;
@@ -85,7 +69,6 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   }, [budget]);
 
   const loadWaivers = useCallback(() => {
-    if (!api.listWorkspaceWaivers) return;
     void api.listWorkspaceWaivers().then(setWaiversSnap).catch(() => undefined);
   }, [api]);
 
@@ -291,13 +274,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                               owner: existing.owner,
                               days: Math.max(1, Math.ceil((existing.expires_at_epoch_secs - Date.now() / 1000) / 86400)),
                               approved_by: existing.approved_by
-                            } : {
-                              finding_id: f.finding_id,
-                              reason: "",
-                              owner: "",
-                              days: 30,
-                              approved_by: "web_user"
-                            });
+                            } : createDefaultWaiverDraft(f.finding_id));
                           }}
                           className="p2a-btn-card p2a-sm"
                         >

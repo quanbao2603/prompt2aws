@@ -213,21 +213,23 @@ describe("P1-5 Spec Templates & SpecEditorModal Distill to Brief", () => {
 
     render(
       <AiAssistantDrawer
-        hasActiveDoc={false}
-        mode="generate"
-        sessionModels={[profile]}
-        selectedModelKey="profile:m_rag"
-        proposal={null}
-        busy={false}
-        onModeChange={vi.fn()}
-        onSelectModelKey={vi.fn()}
-        onSaveModel={vi.fn()}
-        onDeleteModel={vi.fn()}
-        onTestModel={vi.fn()}
-        onRunProposal={onRunProposal}
-        onDistillSpec={onDistillSpec}
-        onApproveCommit={vi.fn()}
-        onDiscardProposal={vi.fn()}
+        docContext={{ hasActiveDoc: false, busy: false }}
+        modeState={{ mode: "generate", onModeChange: vi.fn() }}
+        modelConfig={{
+          sessionModels: [profile],
+          selectedModelKey: "profile:m_rag",
+          onSelectModelKey: vi.fn(),
+          onSaveModel: vi.fn(),
+          onDeleteModel: vi.fn(),
+          onTestModel: vi.fn()
+        }}
+        proposalState={{
+          proposal: null,
+          onRunProposal,
+          onDistillSpec,
+          onApproveCommit: vi.fn(),
+          onDiscardProposal: vi.fn()
+        }}
       />
     );
 

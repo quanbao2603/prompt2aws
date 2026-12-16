@@ -1,6 +1,12 @@
 import React, { useState } from "react";
 
-import type { ExportBundleFormat, ExportFormat, ExportThemePreset } from "../../api/types";
+import { EXPORT_FORMAT_REGISTRY } from "../../api/exportFormatRegistry";
+import type {
+  CopyableExportFormat,
+  ExportBundleFormat,
+  ExportFormat,
+  ExportThemePreset
+} from "../../api/types";
 
 export type ExportThemeSelection = "match_canvas" | ExportThemePreset;
 
@@ -20,7 +26,7 @@ interface ExportDropdownProps {
     scale?: number,
     themeOverride?: ExportThemePreset
   ) => void;
-  onCopyExport?: (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) => void;
+  onCopyExport?: (format: CopyableExportFormat, themeOverride?: ExportThemePreset) => void;
 }
 
 const THEME_PILLS: ReadonlyArray<{ id: ExportThemeSelection; label: string }> = [
@@ -30,37 +36,23 @@ const THEME_PILLS: ReadonlyArray<{ id: ExportThemeSelection; label: string }> = 
   { id: "minimal_bw", label: "Print B&W" }
 ];
 
-interface ExportItem {
-  label: string;
-  format: ExportFormat;
-  scale?: number;
-  filenameExt?: string;
-}
+type RegistryEntry = (typeof EXPORT_FORMAT_REGISTRY)[number];
+type ArtifactEntry = Extract<RegistryEntry, { downloadMode: "artifact" }>;
+type BundleEntry = Extract<RegistryEntry, { downloadMode: "bundle" }>;
+type CopyEntry = Extract<RegistryEntry, { supportsCopy: true }>;
 
-const CURRENT_PAGE_ITEMS: ReadonlyArray<ExportItem> = [
-  { label: "Download SVG", format: "svg" },
-  { label: "Download PNG (1x)", format: "png", scale: 1.0 },
-  { label: "Download PNG (2x HD)", format: "png", scale: 2.0 },
-  { label: "Download Draw.io (.drawio)", format: "drawio" },
-  { label: "Download Draw.io XML (.drawio.xml)", format: "drawio", filenameExt: "drawio.xml" },
-  { label: "Download Mermaid (.mmd)", format: "mermaid" }
-];
-
-const PROJECT_ITEMS: ReadonlyArray<ExportItem> = [
-  { label: "Canonical YAML (.p2a.yaml)", format: "yaml" },
-  { label: "Canonical JSON (.p2a.json)", format: "json" },
-  { label: "Draw.io (All Pages)", format: "drawio_multipage" },
-  { label: "Draw.io XML (All Pages)", format: "drawio_multipage", filenameExt: "drawio.xml" }
-];
-
-const BUNDLE_ITEMS: ReadonlyArray<{
-  label: string;
-  format: ExportBundleFormat;
-  scale?: number;
-}> = [
-  { label: "SVG Bundle (ZIP)", format: "svg_zip" },
-  { label: "PNG Bundle (ZIP)", format: "png_zip", scale: 2.0 }
-];
+const CURRENT_PAGE_ENTRIES = EXPORT_FORMAT_REGISTRY.filter(
+  (e): e is ArtifactEntry => e.downloadMode === "artifact" && e.menuGroup === "current_page"
+);
+const PROJECT_ARTIFACT_ENTRIES = EXPORT_FORMAT_REGISTRY.filter(
+  (e): e is ArtifactEntry => e.downloadMode === "artifact" && e.menuGroup === "project"
+);
+const PROJECT_BUNDLE_ENTRIES = EXPORT_FORMAT_REGISTRY.filter(
+  (e): e is BundleEntry => e.downloadMode === "bundle" && e.menuGroup === "project"
+);
+const COPY_ENTRIES = EXPORT_FORMAT_REGISTRY.filter(
+  (e): e is CopyEntry => "supportsCopy" in e && e.supportsCopy === true
+);
 
 export const ExportDropdown: React.FC<ExportDropdownProps> = ({
   pageCount,
@@ -116,51 +108,48 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
       <div className="p2a-sec-hdr px-3 pt-1.5 pb-0.5">
         Current Page
       </div>
-      {CURRENT_PAGE_ITEMS.map((item) => {
-        const supportsTheme = item.format === "svg" || item.format === "png";
-        return (
-          <button
-            key={item.label}
-            type="button"
-            onClick={() => {
-              onClose();
-              if (supportsTheme && themeOverride) {
-                onExport(item.format, item.scale, item.filenameExt, themeOverride);
-              } else if (item.filenameExt) {
-                onExport(item.format, item.scale, item.filenameExt);
-              } else {
-                onExport(item.format, item.scale);
-              }
-            }}
-            className="p2a-mitem"
-          >
-            {item.label}
-          </button>
-        );
-      })}
+      {CURRENT_PAGE_ENTRIES.flatMap((entry) =>
+        entry.menuVariants.map((variant) => {
+          const scale = "scale" in variant ? variant.scale : undefined;
+          const filenameExt = "filenameExt" in variant ? variant.filenameExt : undefined;
+          return (
+            <button
+              key={variant.label}
+              type="button"
+              onClick={() => {
+                onClose();
+                if (entry.supportsTheme && themeOverride) {
+                  onExport(entry.id, scale, filenameExt, themeOverride);
+                } else if (filenameExt) {
+                  onExport(entry.id, scale, filenameExt);
+                } else {
+                  onExport(entry.id, scale);
+                }
+              }}
+              className="p2a-mitem"
+            >
+              {variant.label}
+            </button>
+          );
+        })
+      )}
 
       {onCopyExport ? (
         <>
           <div className="my-1 border-t p2a-bdr" />
           <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">Copy to Clipboard</div>
-          {(
-            [
-              ["Copy SVG", "svg"],
-              ["Copy PNG (2x)", "png"],
-              ["Copy Mermaid", "mermaid"]
-            ] as const
-          ).map(([lbl, fmt]) => (
+          {COPY_ENTRIES.map((entry) => (
             <button
-              key={fmt}
+              key={entry.id}
               type="button"
-              data-testid={`export-copy-${fmt}`}
+              data-testid={`export-copy-${entry.id}`}
               onClick={() => {
                 onClose();
-                onCopyExport(fmt, fmt === "mermaid" ? undefined : themeOverride);
+                onCopyExport(entry.id, entry.supportsTheme ? themeOverride : undefined);
               }}
               className="p2a-mitem"
             >
-              {lbl}
+              {entry.copyLabel}
             </button>
           ))}
         </>
@@ -170,36 +159,47 @@ export const ExportDropdown: React.FC<ExportDropdownProps> = ({
       <div className="p2a-sec-hdr px-3 pt-1 pb-0.5">
         Project &amp; All Pages
       </div>
-      {PROJECT_ITEMS.map((item) => (
-        <button
-          key={item.label}
-          type="button"
-          onClick={() => {
-            onClose();
-            if (item.filenameExt) onExport(item.format, item.scale, item.filenameExt);
-            else onExport(item.format);
-          }}
-          className="p2a-mitem"
-        >
-          {item.label}
-        </button>
-      ))}
-
-      {pageCount > 1 && onExportBundle
-        ? BUNDLE_ITEMS.map((item) => (
+      {PROJECT_ARTIFACT_ENTRIES.flatMap((entry) =>
+        entry.menuVariants.map((variant) => {
+          const scale = "scale" in variant ? variant.scale : undefined;
+          const filenameExt = "filenameExt" in variant ? variant.filenameExt : undefined;
+          return (
             <button
-              key={item.label}
+              key={variant.label}
               type="button"
               onClick={() => {
                 onClose();
-                if (themeOverride) onExportBundle(item.format, item.scale, themeOverride);
-                else onExportBundle(item.format, item.scale);
+                if (filenameExt) onExport(entry.id, scale, filenameExt);
+                else onExport(entry.id);
               }}
               className="p2a-mitem"
             >
-              {item.label}
+              {variant.label}
             </button>
-          ))
+          );
+        })
+      )}
+
+      {pageCount > 1 && onExportBundle
+        ? PROJECT_BUNDLE_ENTRIES.flatMap((entry) =>
+            entry.menuVariants.map((variant) => {
+              const scale = "scale" in variant ? variant.scale : undefined;
+              return (
+                <button
+                  key={variant.label}
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    if (themeOverride) onExportBundle(entry.id, scale, themeOverride);
+                    else onExportBundle(entry.id, scale);
+                  }}
+                  className="p2a-mitem"
+                >
+                  {variant.label}
+                </button>
+              );
+            })
+          )
         : null}
     </div>
   );

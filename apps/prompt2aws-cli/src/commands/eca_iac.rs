@@ -15,7 +15,7 @@ use crate::commands::input::{
     resolve_and_check_no_reparse,
 };
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess};
 
 /// Bounded single IaC file ceiling (`512 KiB`).
 pub const MAX_IAC_FILE_BYTES: usize = 512 * 1024;
@@ -284,10 +284,8 @@ pub fn run_iac(command: IacCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             plugin_dir,
             json,
         } => {
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(
-                global,
-                terraform_cli.clone(),
-            ))?;
+            let runtime =
+                composition::build_compute_runtime_with_iac(global, terraform_cli.clone())?;
             run_iac_validate(
                 &runtime,
                 path.as_deref(),
@@ -306,60 +304,68 @@ pub fn run_iac(command: IacCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             yes,
             json,
         } => {
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(global, None))?;
-            run_iac_import_with_runtime(&runtime, &path, kind, dry_run, out.as_deref(), yes, json)
+            let runtime = composition::build_compute_runtime(global)?;
+            run_iac_import_with_runtime(
+                &runtime,
+                global,
+                IacImportRequest {
+                    path: &path,
+                    kind,
+                    dry_run,
+                    out: out.as_deref(),
+                    yes,
+                    json,
+                },
+            )
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct IacImportRequest<'a> {
+    pub path: &'a Path,
+    pub kind: IacSourceKindArg,
+    pub dry_run: bool,
+    pub out: Option<&'a Path>,
+    pub yes: bool,
+    pub json: bool,
 }
 
 pub fn run_iac_import_args(
-    path: &Path,
-    kind: IacSourceKindArg,
-    dry_run: bool,
-    out: Option<&Path>,
-    yes: bool,
-    json: bool,
+    req: IacImportRequest<'_>,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_iac(global, None))?;
-    run_iac_import_with_runtime(&runtime, path, kind, dry_run, out, yes, json)
+    let runtime = composition::build_compute_runtime(global)?;
+    run_iac_import_with_runtime(&runtime, global, req)
 }
 
 fn run_iac_import_with_runtime(
-    runtime: &composition::CliRuntime,
-    path: &Path,
-    kind: IacSourceKindArg,
-    dry_run: bool,
-    out: Option<&Path>,
-    yes: bool,
-    json: bool,
+    runtime: &dyn CliReadAccess,
+    global: &GlobalCliArgs,
+    req: IacImportRequest<'_>,
 ) -> Result<(), CliFailure> {
-    let approved_out = if !dry_run {
-        match out {
-            Some(target) => Some(runtime.prepare_output_file(
-                target,
-                yes,
-                false,
-                "write imported IaC preview",
-            )?),
-            None => None,
+    let writer = (!req.dry_run)
+        .then(|| req.out.map(|_| composition::build_output_writer(global)))
+        .flatten()
+        .transpose()?;
+    let approved_out = match (writer.as_ref(), req.out) {
+        (Some(w), Some(target)) => {
+            Some(w.prepare_output_file(target, req.yes, false, "write imported IaC preview")?)
         }
-    } else {
-        None
+        _ => None,
     };
-    let (source_id, content) = read_source_concat_bounded(path, kind)?;
+    let (source_id, content) = read_source_concat_bounded(req.path, req.kind)?;
     let preview = runtime
-        .services
-        .governance
-        .import_iac_preview(kind.as_str(), &source_id, &content)
+        .read_services()
+        .import_iac_preview(req.kind.as_str(), &source_id, &content)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    if let Some(target) = approved_out.as_deref() {
+    if let (Some(w), Some(target)) = (writer.as_ref(), approved_out.as_deref()) {
         let serialized = serialize_canonical_for_path(&preview.document, target)?;
-        runtime.write_file_atomic(target, serialized.as_bytes())?;
+        w.write_file_atomic(target, serialized.as_bytes())?;
     }
 
-    if json {
+    if req.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&preview)

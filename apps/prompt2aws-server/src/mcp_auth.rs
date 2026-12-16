@@ -7,11 +7,11 @@ use axum::http::{header, HeaderMap, StatusCode};
 
 use crate::dto::ApiError;
 use crate::middleware::{constant_time_eq, MCP_TOKEN_HEADER_NAME, TOKEN_HEADER_NAME};
-use crate::state::ServerState;
+use crate::state::McpBridgeState;
 
 /// Rejects `mcp_http_token` or Bearer credentials sent to the Web Canvas bootstrap route `/` (`ADR-020` §1.3).
 pub fn reject_mcp_token_on_web_root(
-    state: &ServerState,
+    mcp_bridge: &McpBridgeState,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     if headers.contains_key(MCP_TOKEN_HEADER_NAME) || headers.contains_key(header::AUTHORIZATION) {
@@ -25,7 +25,7 @@ pub fn reject_mcp_token_on_web_root(
     if let Some(raw_web_tok) = headers.get(TOKEN_HEADER_NAME) {
         if let Ok(tok) = raw_web_tok.to_str() {
             let now = crate::state::unix_now_secs();
-            if state.verify_mcp_http_token(tok, now) {
+            if mcp_bridge.verify_mcp_http_token(tok, now) {
                 return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
                     "SECURITY_MCP_TOKEN_FORBIDDEN_ON_WEB",
@@ -72,7 +72,7 @@ pub fn validate_mcp_http_browser_guards(headers: &HeaderMap) -> Result<(), ApiEr
 /// Verifies `mcp_http_token` on `POST /mcp` via `Authorization: Bearer <token>` or `X-P2A-Mcp-Token`
 /// in constant time, strictly rejecting `WebUser` `X-P2A-Token` and query-string tokens (`ADR-020` §1.3).
 pub fn verify_mcp_http_auth(
-    state: &ServerState,
+    mcp_bridge: &McpBridgeState,
     uri_query: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
@@ -121,7 +121,7 @@ pub fn verify_mcp_http_auth(
     };
 
     let now = crate::state::unix_now_secs();
-    if !state.verify_mcp_http_token(candidate, now) {
+    if !mcp_bridge.verify_mcp_http_token(candidate, now) {
         return Err(mcp_auth_invalid(
             "Missing, expired, or invalid MCP HTTP token",
         ));

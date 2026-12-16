@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{Edge, Node};
 use serde_json::Value;
 
+use crate::autofix::{serverless_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -13,7 +16,9 @@ use crate::rules::helpers::{
     meta_str, rule_def, SingleElementFinding,
 };
 use crate::rules::reliability::{check_meta_configured, edge_mentions_dlq, value_is_configured};
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LambdaInvocationMode {
@@ -36,6 +41,7 @@ fn detect_lambda_invocation_mode(
     node: &Node,
     edges: &[Edge],
     nodes_by_id: &BTreeMap<&str, &Node>,
+    catalog: &CatalogRegistry,
 ) -> LambdaInvocationMode {
     if let Some(raw) = meta_str(
         &node.metadata,
@@ -62,11 +68,11 @@ fn detect_lambda_invocation_mode(
     let mut has_esm = false;
     for edge in edges.iter().filter(|e| e.to == node.id) {
         if let Some(src) = nodes_by_id.get(edge.from.as_str()) {
-            if is_stream_or_queue_source(src) {
+            if is_stream_or_queue_source(src, catalog) {
                 has_esm = true;
-            } else if is_async_trigger_source(src) {
+            } else if is_async_trigger_source(src, catalog) {
                 has_async = true;
-            } else if is_sync_caller(src) {
+            } else if is_sync_caller(src, catalog) {
                 has_sync = true;
             }
         }
@@ -100,7 +106,23 @@ impl WellArchitectedRule for LambdaFailureHandlingRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_lambda(n))
+        ctx.all_nodes.iter().any(|(_, n)| is_lambda(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node
+            .is_some_and(|n| serverless_fixes::can_fix_lambda_failure(ctx.doc, ctx.finding, n))
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(serverless_fixes::fix_lambda_failure_handling(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -113,20 +135,27 @@ impl WellArchitectedRule for LambdaFailureHandlingRule {
                 .collect();
             let edges = &page.topology.edges;
 
-            for n in page.topology.nodes.iter().filter(|n| is_lambda(n)) {
-                match detect_lambda_invocation_mode(n, edges, &nodes_by_id) {
+            for n in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_lambda(n, ctx.catalog))
+            {
+                match detect_lambda_invocation_mode(n, edges, &nodes_by_id, ctx.catalog) {
                     LambdaInvocationMode::Sync => {}
                     LambdaInvocationMode::EventSourceMapping => {
                         evaluate_esm(self.id(), self.pillar(), n, edges, &nodes_by_id, ctx, out);
                     }
                     LambdaInvocationMode::Async { explicit } => {
                         evaluate_async(
-                            self.id(),
-                            self.pillar(),
-                            n,
+                            &AsyncLambdaEval {
+                                rule_id: self.id(),
+                                pillar: self.pillar(),
+                                node: n,
+                                explicit,
+                            },
                             edges,
                             &nodes_by_id,
-                            explicit,
                             ctx,
                             out,
                         );
@@ -178,7 +207,7 @@ fn evaluate_esm(
         .iter()
         .filter(|e| e.to == n.id)
         .filter_map(|e| nodes_by_id.get(e.from.as_str()).copied())
-        .filter(|src| is_stream_or_queue_source(src))
+        .filter(|src| is_stream_or_queue_source(src, ctx.catalog))
         .find_map(|q| {
             check_meta_configured(
                 &q.metadata,
@@ -242,17 +271,26 @@ fn evaluate_esm(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn evaluate_async(
+struct AsyncLambdaEval<'a> {
     rule_id: &'static str,
     pillar: Pillar,
-    n: &Node,
+    node: &'a Node,
+    explicit: bool,
+}
+
+fn evaluate_async(
+    eval: &AsyncLambdaEval<'_>,
     edges: &[Edge],
     nodes_by_id: &BTreeMap<&str, &Node>,
-    explicit: bool,
     ctx: &RuleEvalContext<'_>,
     out: &mut Vec<ReviewFinding>,
 ) {
+    let AsyncLambdaEval {
+        rule_id,
+        pillar,
+        node: n,
+        explicit,
+    } = *eval;
     let dlq_meta = check_meta_configured(
         &n.metadata,
         &[
@@ -281,9 +319,9 @@ fn evaluate_async(
             .and_then(value_is_configured)
     })
     .unwrap_or(false);
-    let edge_dlq = edges
-        .iter()
-        .any(|e| e.from == n.id && edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied()));
+    let edge_dlq = edges.iter().any(|e| {
+        e.from == n.id && edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied(), ctx.catalog)
+    });
     let edge_on_fail = edges
         .iter()
         .any(|e| e.from == n.id && edge_mentions_on_failure(e));

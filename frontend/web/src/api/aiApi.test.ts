@@ -19,8 +19,7 @@ describe("createAiApi.saveSessionModel reasoning_effort & max_output_tokens", ()
       models: []
     });
     const aiApi = createAiApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+      requestJson
     });
 
     await aiApi.saveSessionModel({
@@ -74,8 +73,7 @@ describe("createAiApi.saveSessionModel reasoning_effort & max_output_tokens", ()
       mode: "ai"
     });
     const aiApi = createAiApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+      requestJson
     });
     const controller = new AbortController();
 

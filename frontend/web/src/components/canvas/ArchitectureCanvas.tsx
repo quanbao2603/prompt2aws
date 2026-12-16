@@ -13,22 +13,17 @@ import type {
   SampleId,
   ThemePreset
 } from "../../api/types";
-import { buildServiceMetadataIndex } from "../../canvas/containerPresentation";
-import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
-import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
-import type { NodeReparentMove } from "../../canvas/viewportInteraction";
 import type { AlignMode } from "../../canvas/clipboardAlign";
+import { buildServiceMetadataIndex } from "../../canvas/containerPresentation";
+import type { PinElementTarget, QuickConnectDirection } from "../../canvas/pinPatchBuilder";
+import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
 import { layoutResultToReactFlow, type PreviewDiffSets } from "../../canvas/viewModel";
-import type { PinElementTarget } from "../../canvas/pinPatchBuilder";
+import type { NodeReparentMove } from "../../canvas/viewportInteraction";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import {
-  CanvasAnnotationResizeContext,
-  CanvasIconContext,
-  CanvasInlineRenameContext,
-  CanvasResizeContext,
-  CanvasServiceMetadataContext,
-  CanvasThemeContext,
-  type CanvasInlineRenameState
+  CanvasInteractionContext,
+  type CanvasInlineRenameState,
+  type CanvasInteractionState
 } from "./CanvasNodes";
 import { CanvasViewport, type CanvasPreviewOverlay } from "./CanvasViewport";
 
@@ -38,107 +33,111 @@ const WelcomeEmptyState = lazy(() =>
 
 export type { CanvasPreviewOverlay, SelectedElement };
 
-export interface ArchitectureCanvasProps {
-  api: CatalogApiPort;
-  document: ArchitectureDocument | null;
-  layout: LayoutResult | null;
+export interface CanvasCatalogSlice {
+  iconAssetBySlug: Readonly<Record<string, string>>;
+  entries?: CatalogIconEntry[];
+  metadata?: CatalogMetadataResponse | null;
+  mode?: string;
+}
+
+export interface CanvasDisplaySlice {
   theme: ThemePreset;
   resolvedTheme: ResolvedTheme;
-  selected: SelectedElement | null;
-  bottleneckNodeIds: ReadonlySet<string>;
-  recentDocuments?: DocumentSummary[];
-  iconAssetBySlug: Readonly<Record<string, string>>;
-  catalogEntries?: CatalogIconEntry[];
-  catalogMetadata?: CatalogMetadataResponse | null;
-  catalogMode?: string;
   fitSignal: number;
   showMiniMap?: boolean;
   snapToGrid?: boolean;
   busy?: boolean;
   topologyFingerprint?: string;
-  previewDiff?: PreviewDiffSets;
-  previewOverlay?: CanvasPreviewOverlay;
-  viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
-  viewportFocusRef?: React.MutableRefObject<((x: number, y: number) => void) | null>;
+}
+
+export interface CanvasSelectionSlice {
+  selected: SelectedElement | null;
+  bottleneckNodeIds: ReadonlySet<string>;
   onSelect: (sel: SelectedElement | null) => void;
+  onClearBottlenecks?: () => void;
+}
+
+export interface CanvasPreviewSlice {
+  diff?: PreviewDiffSets;
+  overlay?: CanvasPreviewOverlay;
+}
+
+export interface CanvasViewportRefs {
+  centerRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
+  focusRef?: React.MutableRefObject<((x: number, y: number) => void) | null>;
+}
+
+export interface CanvasMutationHandlers {
   onPinElements: (items: PinElementTarget[]) => void;
-  onMoveNodeParent?: (
-    nodeId: string,
-    newParentId: string | null,
-    pinPosition?: { x: number; y: number }
-  ) => void;
+  onMoveNodeParent?: (nodeId: string, newParentId: string | null, pinPosition?: { x: number; y: number }) => void;
   onReparentNodes?: (moves: NodeReparentMove[]) => void;
   onDropCatalogEntry?: (entry: CatalogIconEntry, parentId: string | null, position: { x: number; y: number }) => void;
   onDropFile?: (file: File) => void;
-  onClearBottlenecks?: () => void;
   onDeleteElements: (items: DeleteElementTarget[]) => void;
   onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
   onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
   onCopySelected?: (selectedIds: string[]) => void;
   onPasteClipboard?: () => void;
   onDuplicateSelected?: (selectedIds: string[]) => void;
-  onQuickConnectService?: (
-    sourceNodeId: string,
-    direction: QuickConnectDirection,
-    entry: CatalogIconEntry
-  ) => void;
+  onQuickConnectService?: (sourceNodeId: string, direction: QuickConnectDirection, entry: CatalogIconEntry) => void;
   onConnectNodes?: (sourceNodeId: string, targetNodeId: string) => void;
   onRenameNode?: (nodeId: string, label: string) => void;
   onRenameContainer?: (containerId: string, label: string) => void;
   onRenameEdge?: (edgeId: string, label: string) => void;
   onUpdateAnnotationText?: (annotationId: string, text: string) => void;
+}
+
+export interface CanvasEmptyStateActions {
+  recentDocuments?: DocumentSummary[];
   onSelectDocument?: (docId: string) => void;
   onLoadSample: (sampleId?: SampleId) => void;
   onImportFile: () => void;
   onOpenAiGenerate: () => void;
 }
 
+export interface ArchitectureCanvasProps {
+  api: CatalogApiPort;
+  document: ArchitectureDocument | null;
+  layout: LayoutResult | null;
+  catalog: CanvasCatalogSlice;
+  display: CanvasDisplaySlice;
+  selection: CanvasSelectionSlice;
+  preview?: CanvasPreviewSlice;
+  viewportRefs?: CanvasViewportRefs;
+  mutations: CanvasMutationHandlers;
+  emptyState: CanvasEmptyStateActions;
+}
+
 export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   api,
   document,
   layout,
-  theme,
-  resolvedTheme,
-  selected,
-  bottleneckNodeIds,
-  recentDocuments = [],
-  iconAssetBySlug,
-  catalogEntries = [],
-  catalogMetadata = null,
-  catalogMode = "metadata-only",
-  fitSignal,
-  showMiniMap = false,
-  snapToGrid = false,
-  busy = false,
-  topologyFingerprint,
-  previewDiff,
-  previewOverlay,
-  viewportCenterRef,
-  viewportFocusRef,
-  onSelect,
-  onPinElements,
-  onMoveNodeParent,
-  onReparentNodes,
-  onDropCatalogEntry,
-  onDropFile,
-  onClearBottlenecks,
-  onDeleteElements,
-  onSetEdgeWaypoints,
-  onAlignSelected,
-  onCopySelected,
-  onPasteClipboard,
-  onDuplicateSelected,
-  onQuickConnectService,
-  onConnectNodes,
-  onRenameNode,
-  onRenameContainer,
-  onRenameEdge,
-  onUpdateAnnotationText,
-  onSelectDocument,
-  onLoadSample,
-  onImportFile,
-  onOpenAiGenerate
+  catalog,
+  display,
+  selection,
+  preview,
+  viewportRefs,
+  mutations,
+  emptyState
 }) => {
+  const {
+    iconAssetBySlug,
+    entries: catalogEntries = [],
+    metadata: catalogMetadata = null,
+    mode: catalogMode = "metadata-only"
+  } = catalog;
+  const {
+    theme,
+    resolvedTheme,
+    fitSignal,
+    showMiniMap = false,
+    snapToGrid = false,
+    busy = false,
+    topologyFingerprint
+  } = display;
+  const { selected, bottleneckNodeIds, onSelect, onClearBottlenecks } = selection;
+  const previewDiff = preview?.diff;
+  const previewOverlay = preview?.overlay;
   const previewActive = Boolean(previewOverlay?.active);
 
   const { nodes: rfNodes, edges: rfEdges } = useMemo(
@@ -152,29 +151,17 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
     [document, layout, bottleneckNodeIds, iconAssetBySlug, catalogMetadata, previewDiff]
   );
 
-  const themeCtxValue = useMemo(() => ({ theme, resolvedTheme }), [theme, resolvedTheme]);
-
-  // Memoize resize context provider value to prevent unnecessary child re-renders (`P2-3`).
   const handleResizeContainer = useCallback(
     (id: string, x: number, y: number, w: number, h: number) => {
-      onPinElements([{ type: "container", id, x, y, w, h }]);
+      mutations.onPinElements([{ type: "container", id, x, y, w, h }]);
     },
-    [onPinElements]
+    [mutations.onPinElements]
   );
   const handleResizeAnnotation = useCallback(
     (id: string, x: number, y: number, w: number, h: number) => {
-      onPinElements([{ type: "annotation", id, x, y, w, h }]);
+      mutations.onPinElements([{ type: "annotation", id, x, y, w, h }]);
     },
-    [onPinElements]
-  );
-
-  const resizeCtxValue = useMemo(
-    () => (previewActive ? null : handleResizeContainer),
-    [previewActive, handleResizeContainer]
-  );
-  const annotationResizeCtxValue = useMemo(
-    () => (previewActive ? null : handleResizeAnnotation),
-    [previewActive, handleResizeAnnotation]
+    [mutations.onPinElements]
   );
 
   const serviceMetadataIndex = useMemo(
@@ -183,80 +170,110 @@ export const ArchitectureCanvas: React.FC<ArchitectureCanvasProps> = ({
   );
 
   const inlineRenameCtxValue = useMemo<CanvasInlineRenameState | null>(() => {
-    if (!onRenameNode && !onRenameContainer && !onRenameEdge && !onUpdateAnnotationText) return null;
+    if (
+      !mutations.onRenameNode &&
+      !mutations.onRenameContainer &&
+      !mutations.onRenameEdge &&
+      !mutations.onUpdateAnnotationText
+    ) {
+      return null;
+    }
     return {
       busy,
       disabled: previewActive || busy,
-      onRenameNode: onRenameNode ?? (() => undefined),
-      onRenameContainer: onRenameContainer ?? (() => undefined),
-      onRenameEdge: onRenameEdge ?? (() => undefined),
-      onUpdateAnnotationText
+      onRenameNode: mutations.onRenameNode ?? (() => undefined),
+      onRenameContainer: mutations.onRenameContainer ?? (() => undefined),
+      onRenameEdge: mutations.onRenameEdge ?? (() => undefined),
+      onUpdateAnnotationText: mutations.onUpdateAnnotationText
     };
-  }, [busy, previewActive, onRenameNode, onRenameContainer, onRenameEdge, onUpdateAnnotationText]);
+  }, [
+    busy,
+    previewActive,
+    mutations.onRenameNode,
+    mutations.onRenameContainer,
+    mutations.onRenameEdge,
+    mutations.onUpdateAnnotationText
+  ]);
+
+  const interactionCtxValue = useMemo<CanvasInteractionState>(
+    () => ({
+      iconLoader: catalogMode === "with-assets" ? api : null,
+      theme,
+      resolvedTheme,
+      serviceMetadataIndex,
+      onResizeContainer: previewActive ? null : handleResizeContainer,
+      onResizeAnnotation: previewActive ? null : handleResizeAnnotation,
+      inlineRename: inlineRenameCtxValue,
+      onSetEdgeWaypoints: !previewActive && mutations.onSetEdgeWaypoints ? mutations.onSetEdgeWaypoints : null,
+      openQuickConnectPicker: null
+    }),
+    [
+      catalogMode,
+      api,
+      theme,
+      resolvedTheme,
+      serviceMetadataIndex,
+      previewActive,
+      handleResizeContainer,
+      handleResizeAnnotation,
+      inlineRenameCtxValue,
+      mutations.onSetEdgeWaypoints
+    ]
+  );
+
+  const viewportCatalog = useMemo(
+    () => ({ entries: catalogEntries, metadata: catalogMetadata, mode: catalogMode }),
+    [catalogEntries, catalogMetadata, catalogMode]
+  );
+  const viewportDisplay = useMemo(
+    () => ({
+      fitSignal,
+      showMiniMap,
+      snapToGrid,
+      topologyFingerprint: topologyFingerprint ?? layout?.topology_fingerprint
+    }),
+    [fitSignal, showMiniMap, snapToGrid, topologyFingerprint, layout?.topology_fingerprint]
+  );
+  const viewportSelection = useMemo(
+    () => ({
+      selectedId: selected?.id ?? null,
+      bottleneckCount: bottleneckNodeIds.size,
+      onSelect,
+      onClearBottlenecks
+    }),
+    [selected?.id, bottleneckNodeIds.size, onSelect, onClearBottlenecks]
+  );
 
   if (!document || !layout) {
     return (
       <Suspense fallback={null}>
         <WelcomeEmptyState
-          recentDocuments={recentDocuments}
-          onSelectDocument={onSelectDocument}
-          onLoadSample={onLoadSample}
-          onImportFile={onImportFile}
-          onDropFile={onDropFile}
-          onOpenAiGenerate={onOpenAiGenerate}
+          recentDocuments={emptyState.recentDocuments}
+          onSelectDocument={emptyState.onSelectDocument}
+          onLoadSample={emptyState.onLoadSample}
+          onImportFile={emptyState.onImportFile}
+          onDropFile={mutations.onDropFile}
+          onOpenAiGenerate={emptyState.onOpenAiGenerate}
         />
       </Suspense>
     );
   }
 
   return (
-    <CanvasIconContext.Provider value={catalogMode === "with-assets" ? api : null}>
-      <CanvasThemeContext.Provider value={themeCtxValue}>
-        <CanvasServiceMetadataContext.Provider value={serviceMetadataIndex}>
-          <CanvasResizeContext.Provider value={resizeCtxValue}>
-            <CanvasAnnotationResizeContext.Provider value={annotationResizeCtxValue}>
-            <CanvasInlineRenameContext.Provider value={inlineRenameCtxValue}>
-              <ReactFlowProvider>
-                <CanvasViewport
-                  api={api}
-                  catalogEntries={catalogEntries}
-                  catalogMetadata={catalogMetadata}
-                  catalogMode={catalogMode}
-                  rfNodes={rfNodes}
-                  rfEdges={rfEdges}
-                  theme={theme}
-                  resolvedTheme={resolvedTheme}
-                  fitSignal={fitSignal}
-                  showMiniMap={showMiniMap}
-                  snapToGrid={snapToGrid}
-                  selectedId={selected?.id ?? null}
-                  bottleneckCount={bottleneckNodeIds.size}
-                topologyFingerprint={topologyFingerprint ?? layout.topology_fingerprint}
-                previewOverlay={previewOverlay}
-                viewportCenterRef={viewportCenterRef}
-                viewportFocusRef={viewportFocusRef}
-                onSelect={onSelect}
-                onPinElements={onPinElements}
-                onMoveNodeParent={onMoveNodeParent}
-                onReparentNodes={onReparentNodes}
-                onDropCatalogEntry={onDropCatalogEntry}
-                onDropFile={onDropFile}
-                onClearBottlenecks={onClearBottlenecks}
-                onDeleteElements={onDeleteElements}
-                onSetEdgeWaypoints={onSetEdgeWaypoints}
-                onAlignSelected={onAlignSelected}
-                onCopySelected={onCopySelected}
-                onPasteClipboard={onPasteClipboard}
-                onDuplicateSelected={onDuplicateSelected}
-                onQuickConnectService={onQuickConnectService}
-                onConnectNodes={onConnectNodes}
-              />
-              </ReactFlowProvider>
-            </CanvasInlineRenameContext.Provider>
-            </CanvasAnnotationResizeContext.Provider>
-          </CanvasResizeContext.Provider>
-        </CanvasServiceMetadataContext.Provider>
-      </CanvasThemeContext.Provider>
-    </CanvasIconContext.Provider>
+    <CanvasInteractionContext.Provider value={interactionCtxValue}>
+      <ReactFlowProvider>
+        <CanvasViewport
+          api={api}
+          rfNodes={rfNodes}
+          rfEdges={rfEdges}
+          catalog={viewportCatalog}
+          display={viewportDisplay}
+          selection={viewportSelection}
+          previewOverlay={previewOverlay}
+          viewportRefs={viewportRefs}
+          mutations={mutations}
+        />
+      </ReactFlowProvider>
+    </CanvasInteractionContext.Provider>
   );
 };

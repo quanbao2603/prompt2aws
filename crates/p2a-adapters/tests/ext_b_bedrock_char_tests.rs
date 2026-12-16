@@ -10,8 +10,8 @@ use p2a_adapters::ai::bedrock::{
 };
 use p2a_adapters::{AiHttpConfig, BedrockAdapter};
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiImageAttachment, AiProviderPort, NeverCancelled,
-    PortErrorCategory, SecretKey, SecretStore, SecretString,
+    port_error_codes, AiCompletionRequest, AiExecutionHooks, AiImageAttachment, AiProviderPort,
+    NeverCancelled, PortErrorCategory, SecretKey, SecretReader, SecretString, SecretWriter,
 };
 use p2a_security::{hmac_sha256, InMemorySecretStore, OutboundNetPolicy};
 use serde_json::json;
@@ -203,7 +203,7 @@ async fn bedrock_sigv4_canonical_headers_and_json_secret_store_wire_characteriza
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::bedrock_api_key(),
+        &SecretKey::provider_api_key("bedrock"),
         &SecretString::new(
             json!({
                 "accessKeyId": DUMMY_AK,
@@ -217,8 +217,10 @@ async fn bedrock_sigv4_canonical_headers_and_json_secret_store_wire_characteriza
     let adapter = BedrockAdapter::new(
         "us-west-2",
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
+    .ok()
+    .unwrap_or_else(|| unreachable!())
     .with_endpoint_override(format!("http://{addr}"))
     .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
     .with_http_config(AiHttpConfig {
@@ -227,7 +229,7 @@ async fn bedrock_sigv4_canonical_headers_and_json_secret_store_wire_characteriza
     });
 
     let resp = adapter
-        .complete_structured(base_req(), &NeverCancelled)
+        .complete(base_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());

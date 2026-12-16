@@ -1,13 +1,22 @@
 //! Static diagnostic & schema MCP resources (`p2a://policy`, `p2a://schemas/topology-patch`)
 //! plus unified tool-visibility enforcement for `p2a://` resources (`M-P1-1`, `M-P1-3`).
 
-use p2a_application::{EffectiveMcpPolicy, MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED};
+use std::collections::{BTreeMap, BTreeSet};
+
+use p2a_application::{
+    EffectiveMcpPolicy, ProposalWorkflowFacade, MONTHLY_BUDGET_ADVISORY_MODE,
+    MONTHLY_BUDGET_ENFORCED,
+};
 use p2a_schema::patch::TopologyPatch;
 use schemars::schema_for;
 use serde_json::{json, Value};
 
-use crate::protocol::McpExecutionContext;
+use crate::handlers::proposals;
+use crate::protocol::mcp_apps;
+use crate::protocol::policy_guard::McpPolicyGuard;
+use crate::protocol::rpc_framing::ToolExecError;
 use crate::tools::types::strip_schema_boilerplate;
+use crate::tools::{GetProposalArgs, ToolToolset, TopologySectionArg};
 
 pub const RESOURCE_URI_POLICY: &str = "p2a://policy";
 pub const RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA: &str = "p2a://schemas/topology-patch";
@@ -198,9 +207,9 @@ pub(crate) fn policy_denied_resource_err(uri: &str, mapped_tool: Option<&str>) -
 }
 
 /// Renders read-only `p2a://policy` diagnostics (readable even in fail-closed mode; zero OS paths/secrets).
-pub(crate) fn read_policy_resource(ctx: &McpExecutionContext) -> Value {
-    let policy = ctx.effective_policy();
-    let diag = ctx.shared.policy_diagnostics();
+pub(crate) fn read_policy_resource(policy_guard: &McpPolicyGuard) -> Value {
+    let policy = policy_guard.effective_policy();
+    let diag = policy_guard.policy_diagnostics();
     let has_budget_ceiling = policy.governance_monthly_budget_usd.is_some();
     json!({
         "policy_status": diag.policy_status,
@@ -318,4 +327,118 @@ pub(crate) fn read_topology_patch_schema_resource() -> Value {
             }
         ]
     })
+}
+
+pub(crate) fn build_listed_resources(
+    policy: &EffectiveMcpPolicy,
+    enabled: &BTreeSet<ToolToolset>,
+    apps_active: bool,
+    docs: &[(&str, &str)],
+) -> Vec<Value> {
+    let mut resources = vec![
+        json!({
+            "uri": RESOURCE_URI_POLICY,
+            "name": "Effective Workspace Policy",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uri": "p2a://catalog/summary",
+            "name": "AWS Catalog Summary",
+            "mimeType": "application/json"
+        }),
+    ];
+    if enabled.contains(&ToolToolset::Core)
+        && is_resource_policy_visible(policy, RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA)
+    {
+        resources.push(json!({
+            "uri": RESOURCE_URI_TOPOLOGY_PATCH_SCHEMA,
+            "name": "TopologyPatch JSON Schema & Examples",
+            "mimeType": "application/json"
+        }));
+    }
+    if (enabled.contains(&ToolToolset::Core) || enabled.contains(&ToolToolset::Workbench))
+        && is_resource_policy_visible(policy, "p2a://samples")
+    {
+        resources.push(json!({
+            "uri": "p2a://samples",
+            "name": "Built-in AWS Sample Templates",
+            "mimeType": "application/json"
+        }));
+    }
+    if enabled.contains(&ToolToolset::Ai) && is_resource_policy_visible(policy, "p2a://models") {
+        resources.push(json!({
+            "uri": "p2a://models",
+            "name": "Configured AI Model Profiles & BYOK Readiness",
+            "mimeType": "application/json"
+        }));
+    }
+    const MAX_ACTIVE_SUMMARY_DOCS: usize = 5;
+    if enabled.contains(&ToolToolset::Core) {
+        for (doc_id, title) in docs.iter().take(MAX_ACTIVE_SUMMARY_DOCS) {
+            let doc_uri = format!("p2a://documents/{doc_id}/topology");
+            if is_resource_policy_visible(policy, &doc_uri) {
+                resources.push(json!({
+                    "uri": doc_uri,
+                    "name": format!("{title} (topology summary)"),
+                    "mimeType": "application/json"
+                }));
+            }
+        }
+    }
+    if apps_active {
+        resources.extend(mcp_apps::ui_resource_descriptors());
+    }
+    resources
+}
+
+pub(crate) fn parse_section_query(
+    q: &BTreeMap<String, String>,
+) -> Result<Option<TopologySectionArg>, (i32, String)> {
+    match q.get("section") {
+        Some(s) => Ok(Some(
+            serde_json::from_value(Value::String(s.clone()))
+                .map_err(|e| (-32602, format!("invalid 'section' query parameter: {e}")))?,
+        )),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn resource_json_contents(uri: &str, payload: &Value) -> Value {
+    json!({
+        "contents": [{ "uri": uri, "mimeType": "application/json", "text": payload.to_string() }]
+    })
+}
+
+pub(crate) fn read_proposal_resource(
+    proposal_facade: &ProposalWorkflowFacade<'_>,
+    policy_guard: &McpPolicyGuard,
+    uri: &str,
+    policy: &EffectiveMcpPolicy,
+    enabled: &BTreeSet<ToolToolset>,
+) -> Result<Value, (i32, String)> {
+    let (base_uri, query_str) = uri.split_once('?').unwrap_or((uri, ""));
+    if !enabled.contains(&ToolToolset::Lifecycle) {
+        return Err(disabled_resource_err(uri));
+    }
+    if !is_resource_policy_visible(policy, base_uri) {
+        return Err(policy_denied_resource_err(
+            uri,
+            resource_mapped_tool(base_uri),
+        ));
+    }
+    let rest = base_uri
+        .strip_prefix("p2a://proposals/")
+        .unwrap_or_default();
+    let pid = validate_resource_id(rest)?;
+    let q = parse_query_map(query_str);
+    let args = GetProposalArgs {
+        proposal_id: pid.to_string(),
+        document_id: q.get("document_id").cloned(),
+        page_id: q.get("page_id").cloned(),
+        section: parse_section_query(&q)?,
+        cursor: q.get("cursor").cloned(),
+        limit: q.get("limit").and_then(|v| v.parse::<usize>().ok()),
+    };
+    proposals::get_proposal(proposal_facade, policy_guard, args)
+        .map_err(ToolExecError::into_rpc_pair)
 }

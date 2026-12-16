@@ -1,29 +1,27 @@
-//! Per-session handle (`McpSession`) and per-request execution snapshot (`McpExecutionContext`).
+//! Per-session handle (`McpSession`) and thin per-request execution snapshot (`McpExecutionContext`).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use p2a_application::{
-    AppServices, ApplicationError, EffectiveMcpPolicy, LoopbackRuntimeDescriptor, PolicyWaiver,
+    AppServices, ApplicationError, EffectiveMcpPolicy, LoopbackRuntimeDescriptor,
     WorkspacePolicySpec,
 };
 use p2a_ports::ApprovalActor;
-use p2a_schema::ArchitectureDocument;
 use serde_json::Value;
 
-use crate::protocol::budget::whitelist_audit_details;
-use crate::protocol::era::{MCP_MODERN_PROTOCOL_VERSION, META_PROTOCOL_VERSION_KEY};
-use crate::protocol::policy_cache::PolicyCacheState;
-use crate::protocol::subscriptions::SubscriptionManager;
+use crate::protocol::http_session_store::HttpSessionStore;
+use crate::protocol::policy_guard::McpPolicyGuard;
+use crate::protocol::progress_tracker::McpProgressTracker;
+use crate::protocol::subscriptions::{McpSubscriptionHub, SubscriptionManager};
 use crate::protocol::waivers::TrustedWaiverLoaderFn;
 use crate::protocol::{
-    compute_effective_mcp_policy, logging, mcp_apps, policy_loader, ExportWriteFn,
-    McpSessionConfig, McpSharedState, ProtocolEra, SessionControlState, SessionLifecycleState,
-    ToolExecError, ToolProfile, ToolToolset,
+    ExportWriteFn, McpEntropyHandle, McpSessionConfig, McpSharedState, ProtocolEra,
+    SessionLifecycleState, ToolExecError, ToolProfile, ToolToolset, DEFAULT_MAX_ACTIVE,
 };
 
-/// Lock-free per-request execution snapshot passed to async and `spawn_blocking` workers.
+/// Thin per-request execution snapshot passed to async and `spawn_blocking` workers (`S4-2`).
 #[derive(Clone, Debug)]
 pub struct McpExecutionContext {
     pub(crate) shared: Arc<McpSharedState>,
@@ -36,151 +34,54 @@ impl McpExecutionContext {
         &self.actor
     }
 
-    pub(crate) fn open_document_or_not_found(
-        &self,
-        document_id: &str,
-    ) -> Result<ArchitectureDocument, ToolExecError> {
-        self.shared
-            .services
-            .workspace()
-            .open_document(document_id)
-            .map_err(ToolExecError::from_app_err)?
-            .ok_or_else(|| {
-                ToolExecError::not_found(
-                    "DOC_NOT_FOUND",
-                    format!("document '{document_id}' not found"),
-                )
-            })
+    pub fn services(&self) -> &Arc<AppServices> {
+        self.shared.services()
     }
 
-    pub(crate) fn audit(
-        &self,
-        doc_id: Option<&str>,
-        action: &str,
-        status: &str,
-        details: Value,
-        now: u64,
-    ) -> Result<(), ToolExecError> {
-        let safe_details = whitelist_audit_details(details);
-        self.shared
-            .services
-            .record_audit_event(doc_id, &self.actor, action, status, safe_details, now)
-            .map_err(|e| {
-                ToolExecError::internal(
-                    "AUDIT_FAILED",
-                    format!("failed recording MCP audit event: {e}"),
-                )
-            })
+    pub fn progress(&self) -> &Arc<McpProgressTracker> {
+        self.shared.progress()
     }
 
-    pub(crate) fn is_token_consumed(&self, token_id: &str) -> bool {
-        self.shared
-            .consumed_token_ids
-            .lock()
-            .map(|set| set.contains(token_id))
-            .unwrap_or(false)
+    pub fn subscriptions(&self) -> &Arc<McpSubscriptionHub> {
+        self.shared.subscriptions()
     }
 
-    pub(crate) fn mark_token_consumed(&self, token_id: String) {
-        if let Ok(mut set) = self.shared.consumed_token_ids.lock() {
-            set.insert(token_id);
-        }
+    pub fn policy(&self) -> &Arc<McpPolicyGuard> {
+        self.shared.policy()
     }
 
-    pub(crate) fn resolve_trusted_waivers(
-        &self,
-        doc_revision: u64,
-        requested_ids: Option<&[String]>,
-    ) -> Result<Vec<PolicyWaiver>, ToolExecError> {
-        crate::protocol::waivers::resolve_trusted_waivers_for_ctx(self, doc_revision, requested_ids)
+    pub fn sessions(&self) -> &Arc<HttpSessionStore> {
+        self.shared.sessions()
+    }
+
+    pub fn export_writer(&self) -> &ExportWriteFn {
+        self.shared.export_writer()
+    }
+
+    pub(crate) fn nonce_source(&self) -> &McpEntropyHandle {
+        self.shared.nonce_source()
     }
 
     pub(crate) fn effective_policy(&self) -> EffectiveMcpPolicy {
-        self.shared
-            .control
-            .lock()
-            .map(|c| c.effective_policy.clone())
-            .unwrap_or_else(|_| policy_loader::fail_closed_empty_policy())
-    }
-
-    pub(crate) fn check_export_path(&self, rel_path: &str) -> Result<String, ToolExecError> {
-        let policy = self.effective_policy();
-        policy_loader::check_effective_export_path(&policy, rel_path)
-    }
-
-    pub(crate) fn build_review_handoff(&self, doc_id: Option<&str>, proposal_id: &str) -> Value {
-        let ws = self
-            .shared
-            .workspace_root
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        let desc = self
-            .shared
-            .runtime_descriptor_override
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        policy_loader::build_review_handoff_value(ws.as_deref(), desc.as_ref(), doc_id, proposal_id)
+        self.shared.policy().effective_policy()
     }
 
     pub(crate) fn mcp_apps_active_for_era(&self, era: ProtocolEra, params: &Value) -> bool {
-        let Ok(ctrl) = self.shared.control.lock() else {
-            return false;
-        };
-        if !ctrl.mcp_apps_enabled {
-            return false;
-        }
-        match era {
-            ProtocolEra::Modern20260728 => {
-                mcp_apps::client_advertises_mcp_apps_for_era(era, params)
-            }
-            ProtocolEra::Legacy20250326 | ProtocolEra::Initialize20250618 => {
-                if let Some(overridden) = self.legacy_mcp_apps_override {
-                    overridden
-                } else {
-                    ctrl.lifecycle == SessionLifecycleState::Ready && ctrl.client_supports_mcp_apps
-                }
-            }
-        }
+        self.shared
+            .policy()
+            .mcp_apps_active_for_era(era, params, self.legacy_mcp_apps_override)
     }
 
     pub(crate) fn mcp_apps_active_for_params(&self, params: &Value) -> bool {
-        let is_modern = params
-            .get("_meta")
-            .and_then(|m| m.get(META_PROTOCOL_VERSION_KEY))
-            .and_then(Value::as_str)
-            == Some(MCP_MODERN_PROTOCOL_VERSION);
-        let era = if is_modern {
-            ProtocolEra::Modern20260728
-        } else if self.legacy_mcp_apps_override.is_some() {
-            ProtocolEra::Initialize20250618
-        } else {
-            self.shared
-                .control
-                .lock()
-                .map(|c| c.negotiated_initialize_era)
-                .unwrap_or(ProtocolEra::Legacy20250326)
-        };
-        self.mcp_apps_active_for_era(era, params)
+        self.shared
+            .policy()
+            .mcp_apps_active_for_params(params, self.legacy_mcp_apps_override)
     }
 
     pub(crate) fn antigravity_ui_active_for_era(&self, era: ProtocolEra, params: &Value) -> bool {
-        let Ok(ctrl) = self.shared.control.lock() else {
-            return false;
-        };
-        if !ctrl.mcp_apps_enabled {
-            return false;
-        }
-        match era {
-            ProtocolEra::Modern20260728 => {
-                mcp_apps::client_advertises_antigravity_ui_for_era(era, params)
-            }
-            ProtocolEra::Legacy20250326 | ProtocolEra::Initialize20250618 => {
-                ctrl.lifecycle == SessionLifecycleState::Ready
-                    && ctrl.client_supports_antigravity_ui
-            }
-        }
+        self.shared
+            .policy()
+            .antigravity_ui_active_for_era(era, params)
     }
 }
 
@@ -226,45 +127,28 @@ impl McpSession {
         rt_handle: Option<tokio::runtime::Handle>,
         config: McpSessionConfig,
     ) -> Self {
-        let effective_policy = policy_loader::compute_effective_mcp_policy_or_fail_closed(
-            config.read_only,
-            config.tool_profile,
-            &config.enabled_toolsets,
-            None,
-        );
-        let shared = Arc::new(McpSharedState {
+        Self::with_config_and_http_concurrency(
             services,
             export_writer,
-            trusted_waiver_loader: Mutex::new(None),
-            workspace_root: Mutex::new(None),
-            runtime_descriptor_override: Mutex::new(None),
-            control: Mutex::new(SessionControlState {
-                lifecycle: SessionLifecycleState::Uninitialized,
-                negotiated_initialize_era: ProtocolEra::Legacy20250326,
-                discovery_seen: false,
-                startup_read_only: config.read_only,
-                read_only: effective_policy.read_only,
-                enabled_toolsets: config.enabled_toolsets,
-                tool_profile: config.tool_profile,
-                client_name: "unknown".to_string(),
-                min_log_level: logging::McpLogLevel::Info,
-                workspace_policy: None,
-                effective_policy,
-                mcp_apps_enabled: false,
-                client_supports_mcp_apps: false,
-                client_supports_antigravity_ui: false,
-            }),
-            policy_cache: Mutex::new(PolicyCacheState::default()),
-            cancelled_request_ids: Mutex::new(BTreeSet::new()),
-            cancelled_order: Mutex::new(VecDeque::new()),
-            active_cancellations: Mutex::new(BTreeMap::new()),
-            consumed_token_ids: Mutex::new(BTreeSet::new()),
-            preview_semaphore: Arc::new(tokio::sync::Semaphore::new(
-                crate::handlers::visual_preview::MAX_CONCURRENT_PREVIEW_RENDERS,
-            )),
-            subscriptions: Arc::new(SubscriptionManager::new()),
-            stdio_notify_tx: Mutex::new(None),
-        });
+            rt_handle,
+            config,
+            DEFAULT_MAX_ACTIVE,
+        )
+    }
+
+    pub(crate) fn with_config_and_http_concurrency(
+        services: Arc<AppServices>,
+        export_writer: ExportWriteFn,
+        rt_handle: Option<tokio::runtime::Handle>,
+        config: McpSessionConfig,
+        max_http_concurrent_requests: usize,
+    ) -> Self {
+        let shared = Arc::new(McpSharedState::new(
+            services,
+            export_writer,
+            config,
+            max_http_concurrent_requests,
+        ));
         Self {
             shared,
             rt_handle,
@@ -277,40 +161,29 @@ impl McpSession {
     }
 
     pub fn subscriptions(&self) -> Arc<SubscriptionManager> {
-        Arc::clone(&self.shared.subscriptions)
+        Arc::clone(self.shared.subscriptions())
     }
 
     pub fn effective_policy(&self) -> EffectiveMcpPolicy {
-        self.shared
-            .control
-            .lock()
-            .map(|c| c.effective_policy.clone())
-            .unwrap_or_else(|_| policy_loader::fail_closed_empty_policy())
+        self.shared.policy().effective_policy()
     }
 
     /// Binds workspace root for `.prompt2aws/server-runtime.json` handoffs and hot-reloaded
     /// workspace policy + waiver snapshot resolution (`M-P1-3`).
     pub fn with_workspace_root(self, root: impl Into<PathBuf>) -> Self {
-        let root_path = root.into();
-        if let Ok(mut guard) = self.shared.workspace_root.lock() {
-            *guard = Some(root_path);
-        }
+        self.shared.policy().set_workspace_root(root.into());
         self
     }
 
     /// Opts in (or keeps disabled) MCP Apps (`io.modelcontextprotocol/ui`) advertisement (`M3-4`).
     pub fn with_mcp_apps_enabled(self, enabled: bool) -> Self {
-        if let Ok(mut ctrl) = self.shared.control.lock() {
-            ctrl.mcp_apps_enabled = enabled;
-        }
+        self.shared.policy().set_mcp_apps_enabled(enabled);
         self
     }
 
     /// Sets an in-memory loopback server runtime descriptor override (for `M3-3` embedded HTTP bridge).
     pub fn with_runtime_descriptor(self, descriptor: LoopbackRuntimeDescriptor) -> Self {
-        if let Ok(mut guard) = self.shared.runtime_descriptor_override.lock() {
-            *guard = Some(descriptor);
-        }
+        self.shared.policy().set_runtime_descriptor(descriptor);
         self
     }
 
@@ -319,77 +192,30 @@ impl McpSession {
         self,
         policy: Option<&WorkspacePolicySpec>,
     ) -> Result<Self, ApplicationError> {
-        let mut ctrl = self
-            .shared
-            .control
-            .lock()
-            .map_err(|_| ApplicationError::InvalidInput {
-                code: "LOCK_ERROR",
-                message: "failed locking MCP session control state".to_string(),
-            })?;
-        let eff = compute_effective_mcp_policy(
-            ctrl.startup_read_only,
-            ctrl.tool_profile,
-            &ctrl.enabled_toolsets,
-            policy,
-        )?;
-        ctrl.workspace_policy = policy.cloned();
-        ctrl.effective_policy = eff;
-        ctrl.read_only = ctrl.effective_policy.read_only;
-        drop(ctrl);
-        let ws = self
-            .shared
-            .workspace_root
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        let has_disk_file = ws
-            .as_deref()
-            .is_some_and(|r| r.join(p2a_application::WORKSPACE_POLICY_REL_PATH).is_file());
-        self.shared.record_initial_policy_load(
-            ws.as_deref(),
-            policy.is_some() && has_disk_file,
-            None,
-        );
+        self.shared.policy().apply_workspace_policy(policy)?;
         Ok(self)
     }
 
     /// Attaches a workspace-confined read-only trusted waiver loader (`M1-3`).
     pub fn with_trusted_waiver_loader(self, loader: TrustedWaiverLoaderFn) -> Self {
-        if let Ok(mut guard) = self.shared.trusted_waiver_loader.lock() {
-            *guard = Some(loader);
-        }
+        self.shared.policy().set_trusted_waiver_loader(loader);
         self
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
-        if let Ok(mut ctrl) = self.shared.control.lock() {
-            ctrl.startup_read_only = read_only;
-            ctrl.read_only = read_only;
-            ctrl.recompute_effective_policy();
-        }
+        self.shared.policy().set_read_only(read_only);
     }
 
     pub fn set_toolsets(&mut self, enabled: BTreeSet<ToolToolset>) {
-        if let Ok(mut ctrl) = self.shared.control.lock() {
-            ctrl.enabled_toolsets = enabled;
-            ctrl.recompute_effective_policy();
-        }
+        self.shared.policy().set_toolsets(enabled);
     }
 
     pub fn set_tool_profile(&mut self, profile: ToolProfile) {
-        if let Ok(mut ctrl) = self.shared.control.lock() {
-            ctrl.tool_profile = profile;
-            ctrl.recompute_effective_policy();
-        }
+        self.shared.policy().set_tool_profile(profile);
     }
 
     pub fn lifecycle_state(&self) -> SessionLifecycleState {
-        self.shared
-            .control
-            .lock()
-            .map(|c| c.lifecycle)
-            .unwrap_or(SessionLifecycleState::Closing)
+        self.shared.policy().lifecycle_state()
     }
 
     pub fn is_shutdown(&self) -> bool {
@@ -397,13 +223,9 @@ impl McpSession {
     }
 
     pub fn actor(&self) -> ApprovalActor {
-        let client = self
-            .shared
-            .control
-            .lock()
-            .map(|c| c.client_name.clone())
-            .unwrap_or_else(|_| "unknown".to_string());
-        ApprovalActor::McpAgent { client }
+        ApprovalActor::McpAgent {
+            client: self.shared.policy().client_name(),
+        }
     }
 
     pub(crate) fn resolve_runtime_handle(

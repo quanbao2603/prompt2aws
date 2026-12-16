@@ -1,25 +1,22 @@
-//! Workspace-local Well-Architected waiver CRUD routes (`W-P2-1`).
+//! Workspace-local Well-Architected waiver CRUD routes delegating to `WaiverService` (`W-P2-1`, `S2-7`).
 //!
 //! Security & consistency invariants:
 //! - Strictly `WebUser`-only (enforced by `/api/v1` `security_guard`).
 //! - Persists ONLY to `.prompt2aws/mcp-policy.yaml` -> `governance.default_waivers_file`
-//!   via `ServerState` atomic symlink-safe FS + `WorkspaceLeasePort` (zero parallel DB table).
+//!   via `WaiverService` (`WorkspaceWaiverPort` + `WorkspaceLeasePort`).
 //! - Requires explicit human `confirmed: true`; `approved_by` is non-signature audit metadata only.
-
-use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::{Json, Router};
-use p2a_application::PolicyWaiver;
+use p2a_application::{ConfiguredWaiverCreateRequest, UpdateWaiverRequest};
 use p2a_ports::ApprovalActor;
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
-use crate::middleware::generate_random_nonce;
 use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, ServerState};
 
 #[derive(Debug, Deserialize)]
 pub struct UpsertWaiverRequestDto {
@@ -59,19 +56,8 @@ fn require_confirmation(confirmed: bool) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn rng_nonce() -> Result<String, ApiError> {
-    generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })
-}
-
 /// Mountable `/workspace/waivers*` router (`WebUser`-only behind `/api/v1` `security_guard`).
-pub fn waiver_routes() -> Router<Arc<ServerState>> {
+pub fn waiver_routes() -> Router<ServerState> {
     Router::new()
         .route(
             "/workspace/waivers",
@@ -85,10 +71,10 @@ pub fn waiver_routes() -> Router<Arc<ServerState>> {
 
 /// `GET /api/v1/workspace/waivers` — Lists waivers from `governance.default_waivers_file`.
 pub async fn list_workspace_waivers_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let payload = tokio::task::spawn_blocking(move || {
-        let snap = state.load_workspace_waivers_snapshot()?;
+        let snap = app.load_workspace_waivers_snapshot()?;
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "configured": snap.configured,
@@ -104,20 +90,11 @@ pub async fn list_workspace_waivers_handler(
 
 /// `POST /api/v1/workspace/waivers` — Creates a workspace policy waiver atomically after confirmation.
 pub async fn create_workspace_waiver_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<UpsertWaiverRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_confirmation(req.confirmed)?;
     let now = unix_now_secs();
-    let nonce = rng_nonce()?;
-    let short_nonce: String = nonce.chars().take(10).collect();
-    let waiver_id = req
-        .waiver_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("wvr_{short_nonce}"));
     let approved_by = req
         .approved_by
         .as_deref()
@@ -125,53 +102,32 @@ pub async fn create_workspace_waiver_handler(
         .filter(|s| !s.is_empty())
         .unwrap_or("web_user")
         .to_string();
-    let new_waiver = PolicyWaiver {
-        waiver_id: waiver_id.clone(),
-        finding_id: req.finding_id.trim().to_string(),
-        reason: req.reason.trim().to_string(),
-        owner: req.owner.trim().to_string(),
-        created_at_epoch_secs: now,
-        expires_at_epoch_secs: req.expires_at_epoch_secs,
-        approved_by: approved_by.clone(),
-        source_revision: req.source_revision,
-    };
 
-    let doc_id = req.document_id.clone();
     let payload = tokio::task::spawn_blocking(move || {
-        let mut inserted = new_waiver.clone();
-        let (rel_path, waivers) = state.mutate_workspace_waivers(now, &nonce, |list| {
-            list.push(new_waiver);
-            Ok(())
-        })?;
-        if let Some(saved) = waivers.iter().find(|w| w.waiver_id == waiver_id) {
-            inserted = saved.clone();
-        }
-        state
-            .services
-            .record_audit_event(
-                doc_id.as_deref(),
-                &ApprovalActor::WebUser,
-                "waiver_create",
-                "ok",
-                serde_json::json!({
-                    "waiver_id": inserted.waiver_id,
-                    "finding_id": inserted.finding_id,
-                    "expires_at_epoch_secs": inserted.expires_at_epoch_secs,
-                    "source_revision": inserted.source_revision,
-                    "approved_by_metadata": inserted.approved_by,
-                    "approved_by_is_signature": false,
-                    "waivers_file": rel_path,
-                }),
-                now,
-            )
+        let _ = app.resolve_workspace_policy_spec()?;
+        let out = app
+            .governance_drift()
+            .waivers()
+            .create_configured_waiver(ConfiguredWaiverCreateRequest {
+                waiver_id: req.waiver_id,
+                finding_id: req.finding_id.trim().to_string(),
+                reason: req.reason.trim().to_string(),
+                owner: req.owner.trim().to_string(),
+                approved_by: Some(approved_by),
+                expires_at_epoch_secs: req.expires_at_epoch_secs,
+                source_revision: req.source_revision,
+                document_id: req.document_id,
+                actor: ApprovalActor::WebUser,
+                now_epoch_secs: now,
+            })
             .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "configured": true,
-            "default_waivers_file": rel_path,
+            "default_waivers_file": out.default_waivers_file,
             "file_exists": true,
-            "waiver": inserted,
-            "waivers": waivers,
+            "waiver": out.waiver,
+            "waivers": out.waivers,
         }))
     })
     .await
@@ -181,76 +137,41 @@ pub async fn create_workspace_waiver_handler(
 
 /// `PUT /api/v1/workspace/waivers/{wid}` — Updates an existing workspace waiver atomically.
 pub async fn update_workspace_waiver_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(wid): AxumPath<String>,
     Json(req): Json<UpsertWaiverRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_confirmation(req.confirmed)?;
     let now = unix_now_secs();
-    let nonce = rng_nonce()?;
     let target_id = wid.trim().to_string();
-    let doc_id = req.document_id.clone();
 
     let payload = tokio::task::spawn_blocking(move || {
-        let mut updated_opt = None;
-        let (rel_path, waivers) = state.mutate_workspace_waivers(now, &nonce, |list| {
-            let Some(item) = list.iter_mut().find(|w| w.waiver_id == target_id) else {
-                return Err(ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    "WAIVER_NOT_FOUND",
-                    format!("waiver '{target_id}' not found"),
-                    false,
-                ));
-            };
-            item.finding_id = req.finding_id.trim().to_string();
-            item.reason = req.reason.trim().to_string();
-            item.owner = req.owner.trim().to_string();
-            item.expires_at_epoch_secs = req.expires_at_epoch_secs;
-            item.source_revision = req.source_revision;
-            if let Some(ab) = req
-                .approved_by
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                item.approved_by = ab.to_string();
-            }
-            updated_opt = Some(item.clone());
-            Ok(())
-        })?;
-        let updated = waivers
-            .iter()
-            .find(|w| w.waiver_id == target_id)
-            .cloned()
-            .or(updated_opt);
-        if let Some(ref w) = updated {
-            state
-                .services
-                .record_audit_event(
-                    doc_id.as_deref(),
-                    &ApprovalActor::WebUser,
-                    "waiver_update",
-                    "ok",
-                    serde_json::json!({
-                        "waiver_id": w.waiver_id,
-                        "finding_id": w.finding_id,
-                        "expires_at_epoch_secs": w.expires_at_epoch_secs,
-                        "source_revision": w.source_revision,
-                        "approved_by_metadata": w.approved_by,
-                        "approved_by_is_signature": false,
-                        "waivers_file": rel_path,
-                    }),
-                    now,
-                )
-                .map_err(ApiError::from_app)?;
-        }
+        let _ = app.resolve_workspace_policy_spec()?;
+        let out = app
+            .governance_drift()
+            .waivers()
+            .update_waiver(UpdateWaiverRequest {
+                rel_path: None,
+                require_configured: true,
+                waiver_id: target_id,
+                finding_id: req.finding_id.trim().to_string(),
+                reason: req.reason.trim().to_string(),
+                owner: req.owner.trim().to_string(),
+                approved_by: req.approved_by,
+                expires_at_epoch_secs: req.expires_at_epoch_secs,
+                source_revision: req.source_revision,
+                document_id: req.document_id,
+                actor: ApprovalActor::WebUser,
+                now_epoch_secs: now,
+            })
+            .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "configured": true,
-            "default_waivers_file": rel_path,
+            "default_waivers_file": out.default_waivers_file,
             "file_exists": true,
-            "waiver": updated,
-            "waivers": waivers,
+            "waiver": out.waiver,
+            "waivers": out.waivers,
         }))
     })
     .await
@@ -260,58 +181,33 @@ pub async fn update_workspace_waiver_handler(
 
 /// `DELETE /api/v1/workspace/waivers/{wid}` — Deletes a workspace waiver atomically after confirmation.
 pub async fn delete_workspace_waiver_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(wid): AxumPath<String>,
     Query(q): Query<DeleteWaiverQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_confirmation(q.confirm)?;
     let now = unix_now_secs();
-    let nonce = rng_nonce()?;
     let target_id = wid.trim().to_string();
-    let doc_id = q.document_id.clone();
 
     let payload = tokio::task::spawn_blocking(move || {
-        let mut removed = None;
-        let (rel_path, waivers) = state.mutate_workspace_waivers(now, &nonce, |list| {
-            let Some(pos) = list.iter().position(|w| w.waiver_id == target_id) else {
-                return Err(ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    "WAIVER_NOT_FOUND",
-                    format!("waiver '{target_id}' not found"),
-                    false,
-                ));
-            };
-            removed = Some(list.remove(pos));
-            Ok(())
-        })?;
-        if let Some(ref w) = removed {
-            state
-                .services
-                .record_audit_event(
-                    doc_id.as_deref(),
-                    &ApprovalActor::WebUser,
-                    "waiver_delete",
-                    "ok",
-                    serde_json::json!({
-                        "waiver_id": w.waiver_id,
-                        "finding_id": w.finding_id,
-                        "expires_at_epoch_secs": w.expires_at_epoch_secs,
-                        "source_revision": w.source_revision,
-                        "approved_by_metadata": w.approved_by,
-                        "approved_by_is_signature": false,
-                        "waivers_file": rel_path,
-                    }),
-                    now,
-                )
-                .map_err(ApiError::from_app)?;
-        }
+        let _ = app.resolve_workspace_policy_spec()?;
+        let out = app
+            .governance_drift()
+            .waivers()
+            .remove_configured_waiver(
+                &target_id,
+                q.document_id.as_deref(),
+                &ApprovalActor::WebUser,
+                now,
+            )
+            .map_err(ApiError::from_app)?;
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "configured": true,
-            "default_waivers_file": rel_path,
+            "default_waivers_file": out.default_waivers_file,
             "file_exists": true,
             "deleted_waiver_id": target_id,
-            "waivers": waivers,
+            "waivers": out.waivers,
         }))
     })
     .await

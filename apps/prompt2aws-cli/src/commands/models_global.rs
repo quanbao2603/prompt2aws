@@ -1,7 +1,7 @@
 //! Cross-workspace Global Model Profiles (`~/.prompt2aws/profiles.json`) (`P2-2`).
 //!
 //! Stores strictly non-secret `SessionModelProfile` metadata; workspace SQLite profiles override
-//! global profiles with the same ID. All file writes route through `CliRuntime` / `composition`.
+//! global profiles with the same ID. All file writes route through `CliOutputWriter` / `composition`.
 
 use std::collections::BTreeMap;
 
@@ -10,9 +10,9 @@ use p2a_ports::{ModelStorageMode, ReasoningEffort, SessionModelProfile};
 use serde_json::Value;
 
 use crate::commands::models::AddModelArgs;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess};
 use crate::composition_profiles::{ensure_global_profiles_path, read_global_profiles_json};
 
 #[derive(Debug, Clone)]
@@ -57,15 +57,14 @@ pub fn find_global_profile(profile_id: &str) -> Result<Option<SessionModelProfil
 }
 
 pub fn resolve_model_probe_request(
-    ro: &CliRuntime,
+    ro: &dyn CliWorkspaceReadAccess,
     profile_id: &str,
 ) -> Result<ProbeModelRequest, CliFailure> {
     let trimmed = profile_id.trim();
     let ws_profile = match ro.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => ro
-            .services
-            .models
-            .get_profile(trimmed)
+            .workspace_read_services()
+            .get_model_profile(trimmed)
             .map_err(|err| CliFailure::from_application_error(&err))?,
         CliDbState::NotInitialized => None,
         CliDbState::MigrationRequired { current, expected } => {
@@ -160,7 +159,7 @@ pub fn save_global_model_profile(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| CliFailure::usage("--id is required when adding a global model profile"))?
         .to_string();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let writer = composition::build_output_writer(global)?;
     let mut profiles = load_global_profiles()?;
     let reasoning = args
         .reasoning_effort
@@ -181,7 +180,7 @@ pub fn save_global_model_profile(
     profiles.sort_by(|a, b| a.id.cmp(&b.id));
     let target = ensure_global_profiles_path()?;
     let bytes = serialize_global_profiles(&profiles)?;
-    runtime.write_file_atomic(&target, &bytes)?;
+    writer.write_file_atomic(&target, &bytes)?;
     Ok(entry)
 }
 
@@ -190,7 +189,7 @@ pub fn delete_global_model_profile(
     yes: bool,
     global: &GlobalCliArgs,
 ) -> Result<usize, CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let writer = composition::build_output_writer(global)?;
     let mut profiles = load_global_profiles()?;
     let before = profiles.len();
     profiles.retain(|p| p.id != profile_id);
@@ -205,6 +204,6 @@ pub fn delete_global_model_profile(
     )?;
     let target = ensure_global_profiles_path()?;
     let bytes = serialize_global_profiles(&profiles)?;
-    runtime.write_file_atomic(&target, &bytes)?;
+    writer.write_file_atomic(&target, &bytes)?;
     Ok(profiles.len())
 }

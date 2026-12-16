@@ -8,7 +8,7 @@ use rusqlite::{params, Connection};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
-use super::SqliteRepository;
+use super::{SqliteDbHandle, SqliteRepository};
 
 static BACKUP_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -61,7 +61,7 @@ pub(super) fn vacuum_into_atomic(conn: &Connection, dest: &Path) -> Result<(), P
     Ok(())
 }
 
-impl SqliteRepository {
+impl SqliteDbHandle {
     /// Runs `PRAGMA quick_check` to verify database integrity after recovery (Refactor R4).
     pub fn verify_integrity(&self) -> Result<(), PersistenceError> {
         let status: String = self
@@ -84,7 +84,7 @@ impl SqliteRepository {
 
     /// Creates a transactionally consistent hot backup via `VACUUM INTO` + atomic rename (`CORE-P1-2`).
     pub fn create_backup(&self, backup_path: &Path) -> Result<PathBuf, PersistenceError> {
-        if self.db_path.is_none() {
+        if self.db_path().is_none() {
             return Err(PersistenceError::coded(
                 persistence_error_codes::IO_FAILED,
                 "cannot back up an in-memory SQLite database to disk",
@@ -93,5 +93,17 @@ impl SqliteRepository {
         let guard = self.lock_conn()?;
         vacuum_into_atomic(&guard, backup_path)?;
         Ok(backup_path.to_path_buf())
+    }
+}
+
+impl SqliteRepository {
+    /// Runs `PRAGMA quick_check` to verify database integrity after recovery (Refactor R4).
+    pub fn verify_integrity(&self) -> Result<(), PersistenceError> {
+        self.db.verify_integrity()
+    }
+
+    /// Creates a transactionally consistent hot backup via `VACUUM INTO` + atomic rename (`CORE-P1-2`).
+    pub fn create_backup(&self, backup_path: &Path) -> Result<PathBuf, PersistenceError> {
+        self.db.create_backup(backup_path)
     }
 }

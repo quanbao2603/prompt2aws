@@ -1,12 +1,13 @@
 //! `docs pages` (`list`, `add`, `rename`, `delete`) CLI subcommands (`CLI-2`).
 
 use clap::{Subcommand, ValueEnum};
+use p2a_application::DeletePageWithApprovalRequest;
 use p2a_ports::ApprovalActor;
 use p2a_schema::FlowDirection;
 
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum FlowDirectionArg {
@@ -91,15 +92,14 @@ pub enum PagesCommands {
 pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     match cmd {
         PagesCommands::List { id, json } => {
-            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            let ro = composition::build_read_only_runtime(global)?;
             if matches!(ro.db_state(), CliDbState::NotInitialized) {
                 return Err(CliFailure::runtime(format!(
                     "document '{id}' not found (workspace database not initialized)"
                 )));
             }
             let doc = ro
-                .services
-                .workspace()
+                .workspace_read_services()
                 .open_document(&id)
                 .map_err(|err| CliFailure::from_application_error(&err))?
                 .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -149,11 +149,10 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             json,
         } => {
             let now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+            let runtime = composition::build_writable_runtime(global)?;
             let res = runtime
-                .services
-                .workspace()
+                .services()
+                .page_commands()
                 .add_page(
                     &id,
                     expected_revision,
@@ -173,11 +172,10 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             json,
         } => {
             let now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+            let runtime = composition::build_writable_runtime(global)?;
             let res = runtime
-                .services
-                .workspace()
+                .services()
+                .page_commands()
                 .rename_page(
                     &id,
                     expected_revision,
@@ -196,13 +194,12 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             yes,
             json,
         } => {
-            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            let ro = composition::build_read_only_runtime(global)?;
             if matches!(ro.db_state(), CliDbState::NotInitialized) {
                 return Err(CliFailure::runtime(format!("document '{id}' not found")));
             }
             let current = ro
-                .services
-                .workspace()
+                .workspace_read_services()
                 .open_document(&id)
                 .map_err(|err| CliFailure::from_application_error(&err))?
                 .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -233,19 +230,19 @@ pub fn run_pages(cmd: PagesCommands, global: &GlobalCliArgs) -> Result<(), CliFa
             }
 
             let now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+            let runtime = composition::build_writable_runtime(global)?;
             let res = runtime
-                .services
-                .delete_page_with_approval(
-                    &id,
+                .services()
+                .page_commands()
+                .delete_page_with_approval(DeletePageWithApprovalRequest {
+                    document_id: &id,
                     expected_revision,
-                    &page_id,
-                    &ApprovalActor::CliUser,
-                    element_count > 0,
-                    None,
-                    now,
-                )
+                    page_id: &page_id,
+                    actor: &ApprovalActor::CliUser,
+                    approve_non_empty: element_count > 0,
+                    approval_token: None,
+                    now_epoch_secs: now,
+                })
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             emit_page_mutation_result("deleted", &res, json)
         }

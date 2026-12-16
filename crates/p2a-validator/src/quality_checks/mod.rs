@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
 use p2a_schema::catalog::CuratedServiceRule;
 use p2a_schema::{
-    is_aws_catalog_id, AwsScope, Container, ContainerKind, Node, NodeKind, ValidationIssue,
-    ValidationReport, MAX_AI_PAGE_DESCRIPTION_BYTES,
+    is_aws_catalog_id, AwsScope, Container, ContainerKind, Node, ValidationIssue, ValidationReport,
+    MAX_AI_PAGE_DESCRIPTION_BYTES,
 };
 
 use crate::codes::{quality_targets, validator_codes};
@@ -22,16 +22,17 @@ pub(crate) use iam_hygiene::validate_iam_hygiene;
 pub(crate) fn validate_shared_quality_checks(
     ctx: &PageContext<'_>,
     page_path: &str,
+    registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     check_empty_containers(ctx, page_path, report);
     check_label_targets(ctx, page_path, report);
-    check_duplicate_actor_labels(ctx, page_path, report);
+    check_duplicate_actor_labels(ctx, page_path, registry, report);
     check_description_preservation_limit(ctx, page_path, report);
     external_containers::check_external_nodes_outside_aws_boundary(ctx, page_path, report);
     external_containers::check_mixed_external_containers(ctx, page_path, report);
-    evidence_reads::check_orchestrator_evidence_reads(ctx, page_path, report);
-    evidence_reads::check_misattributed_secret_edges(ctx, page_path, report);
+    evidence_reads::check_orchestrator_evidence_reads(ctx, page_path, registry, report);
+    evidence_reads::check_misattributed_secret_edges(ctx, page_path, registry, report);
 }
 
 pub(super) fn curated_aws_rule_for_node<'r>(
@@ -346,22 +347,15 @@ fn check_label_targets(ctx: &PageContext<'_>, page_path: &str, report: &mut Vali
     }
 }
 
-fn is_actor_node(node: &Node) -> bool {
-    node.kind == NodeKind::Actor
-        || node
-            .catalog_ref
-            .as_ref()
-            .is_some_and(|c| c.entry_id == "resource:general-icons:users" || c.slug == "users")
-}
-
 fn check_duplicate_actor_labels(
     ctx: &PageContext<'_>,
     page_path: &str,
+    registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     let mut groups: BTreeMap<(String, String), Vec<(usize, &str)>> = BTreeMap::new();
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if !is_actor_node(node) {
+        if !registry.is_actor_node(node) {
             continue;
         }
         let norm_label = node.label.trim().to_lowercase();

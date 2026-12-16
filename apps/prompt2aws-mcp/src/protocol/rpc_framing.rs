@@ -306,17 +306,6 @@ pub(crate) fn parse_args<T: serde::de::DeserializeOwned>(val: Value) -> Result<T
     serde_json::from_value(val).map_err(|e| (-32602, format!("invalid tool arguments: {e}")))
 }
 
-pub(crate) fn generate_random_nonce() -> Result<String, ToolExecError> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|err| {
-        ToolExecError::internal(
-            "CSPRNG_ERROR",
-            format!("OS CSPRNG failed while generating approval nonce: {err}"),
-        )
-    })?;
-    Ok(hex::encode(bytes))
-}
-
 pub(crate) fn unix_now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -1,7 +1,6 @@
 //! Binary entrypoint for `prompt2aws-server` (binds strictly to `127.0.0.1` by default).
 
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use p2a_infrastructure::{log_redacted_stderr, AppContainer, AppContainerConfig, P2aConfig};
@@ -37,15 +36,10 @@ async fn main() -> ExitCode {
         }
     };
 
-    let ws_fs = container.workspace_fs.clone();
     let deps = ServerRuntimeDeps {
         services: container.services(),
-        workspace_root: container.workspace_fs.root().to_path_buf(),
-        write_workspace_bytes: Arc::new(move |rel, bytes| {
-            ws_fs
-                .write_bytes_atomic(rel, bytes)
-                .map_err(|e| e.to_string())
-        }),
+        workspace_root: container.workspace_root().to_path_buf(),
+        write_workspace_bytes: container.workspace_bytes_writer(),
         log_stderr: log_redacted_stderr,
     };
     run_server_with_services(args, deps).await

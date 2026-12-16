@@ -1,7 +1,6 @@
 //! Offline deterministic Terraform HCL baseline and offline AWS cost estimation routes.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -14,7 +13,7 @@ use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct WorkbenchIacQuery {
@@ -45,7 +44,7 @@ pub(crate) fn parse_iac_target_format(raw: Option<&str>) -> Result<IacTargetForm
 
 /// `GET /api/v1/documents/{id}/workbench/terraform` — Pure offline deterministic IaC starter preview.
 pub async fn workbench_terraform_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<WorkbenchIacQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -54,11 +53,11 @@ pub async fn workbench_terraform_handler(
         .page_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let bundle = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
-            .workspace()
-            .open_document(&id)
+            .document_queries()
+            .get_document(&id)
             .map_err(ApiError::from_app)?
         else {
             return Err(doc_not_found_error());
@@ -71,7 +70,7 @@ pub async fn workbench_terraform_handler(
             }
         }
         services
-            .iac
+            .governance_drift()
             .generate_iac_bundle(&doc, page_id.as_deref(), format, Default::default())
             .map_err(ApiError::from_app)
     })
@@ -108,7 +107,7 @@ pub struct PricingWhatIfRequestDto {
 
 /// `GET /api/v1/documents/{id}/workbench/pricing` — Page-aware offline AWS cost estimate (never mutates doc).
 pub async fn workbench_pricing_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<WorkbenchPricingQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -117,12 +116,12 @@ pub async fn workbench_pricing_handler(
         page_id: q.page_id,
         what_if_overrides: BTreeMap::new(),
     };
-    run_pricing_what_if(state, id, opts, q.budget, false).await
+    run_pricing_what_if(app, id, opts, q.budget, false).await
 }
 
 /// `POST /api/v1/documents/{id}/workbench/pricing` — RAM-only What-If offline pricing (never mutates doc).
 pub async fn workbench_pricing_what_if_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PricingWhatIfRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -131,31 +130,31 @@ pub async fn workbench_pricing_what_if_handler(
         page_id: req.page_id,
         what_if_overrides: req.overrides,
     };
-    run_pricing_what_if(state, id, opts, req.budget, true).await
+    run_pricing_what_if(app, id, opts, req.budget, true).await
 }
 
 async fn run_pricing_what_if(
-    state: Arc<ServerState>,
+    app: AppFacadeState,
     id: String,
     opts: PricingEstimateOptions,
     request_budget: Option<f64>,
     what_if_mode: bool,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_for_policy = Arc::clone(&state);
+    let services = app.services_arc();
+    let app_for_policy = app.clone();
     let (report, budget_eval) = tokio::task::spawn_blocking(move || {
-        let policy_budget = state_for_policy.resolve_policy_budget_usd()?;
+        let policy_budget = app_for_policy.resolve_policy_budget_usd()?;
         let effective_budget = resolve_effective_monthly_budget_usd(policy_budget, request_budget)
             .map_err(ApiError::from_app)?;
         let Some(doc) = services
-            .workspace()
-            .open_document(&id)
+            .document_queries()
+            .get_document(&id)
             .map_err(ApiError::from_app)?
         else {
             return Err(doc_not_found_error());
         };
         let report = services
-            .pricing
+            .cloud_pricing()
             .estimate_offline_with_options(&doc, &opts)
             .map_err(ApiError::from_app)?;
         let budget_eval = evaluate_budget_against_pricing(&report, effective_budget);

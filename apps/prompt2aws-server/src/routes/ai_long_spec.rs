@@ -1,16 +1,14 @@
 //! Long-spec admission, durable `runtime_runs` persistence, and restart-safe commit helpers
 //! for `prompt2aws-server` (`Wave B7-3` & `B7-C07`).
 
-use std::sync::Arc;
-
 use axum::http::StatusCode;
 use p2a_ai::{MAX_INPUT_BYTES, MAX_INPUT_CHARS};
-use p2a_application::{AiProposalPreview, AppServices, LongSpecMode};
+use p2a_application::{AiProposalPreview, AppServices, LongSpecMode, NewChatTurn};
 use p2a_ports::ApprovalToken;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::server_join_error;
-use crate::state::{PendingChatMetadata, ServerState};
+use crate::state::{AppFacadeState, PendingChatMetadata, ProposalCacheState};
 
 pub(super) fn preview_response_json(
     preview: &AiProposalPreview,
@@ -102,7 +100,8 @@ pub(super) fn persist_preview_if_long_spec(
 ) -> Result<(), ApiError> {
     if is_long_spec_preview(preview) {
         services
-            .runtime_runs
+            .ai_architect()
+            .long_spec_runs()
             .save_long_spec_preview(preview)
             .map_err(ApiError::from_app)?;
     }
@@ -110,7 +109,8 @@ pub(super) fn persist_preview_if_long_spec(
 }
 
 pub(super) async fn resolve_proposal_for_commit(
-    state: &Arc<ServerState>,
+    app: &AppFacadeState,
+    proposal_cache: &ProposalCacheState,
     doc_id: &str,
     proposal_id: &str,
     now: u64,
@@ -123,20 +123,61 @@ pub(super) async fn resolve_proposal_for_commit(
     ),
     ApiError,
 > {
-    if let Some(cached) = state.get_proposal(proposal_id) {
+    if let Some(cached) = proposal_cache.get_proposal(proposal_id) {
         let from_run = is_long_spec_preview(&cached.preview);
         return Ok((cached.preview, cached.token, cached.pending_chat, from_run));
     }
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let pid = proposal_id.to_string();
     let did = doc_id.to_string();
     let preview = tokio::task::spawn_blocking(move || {
         services
-            .runtime_runs
+            .ai_architect()
+            .long_spec_runs()
             .load_long_spec_preview(&pid, &did, now)
             .map_err(ApiError::from_app)
     })
     .await
     .map_err(server_join_error)??;
     Ok((preview, None, None, true))
+}
+
+pub(super) fn summarize_preview_for_chat(preview: &AiProposalPreview) -> String {
+    let raw = match &preview.diff {
+        Some(diff) if !diff.patch_summary.trim().is_empty() => diff.patch_summary.clone(),
+        _ => format!("AI proposal status: {:?}", preview.status),
+    };
+    p2a_application::redact_chat_text(&raw)
+}
+
+pub(super) struct ChatTurnPair<'a> {
+    pub doc_id: &'a str,
+    pub proposal_id: &'a str,
+    pub model_id: Option<&'a str>,
+    pub user_prompt: String,
+    pub user_created_at: u64,
+    pub assistant_summary: String,
+    pub assistant_created_at: u64,
+}
+
+pub(super) fn append_chat_pair_sync(
+    services: &AppServices,
+    pair: ChatTurnPair<'_>,
+) -> Result<(), ApiError> {
+    let turns = [
+        NewChatTurn {
+            role: "user".to_string(),
+            content: pair.user_prompt,
+            created_at: pair.user_created_at,
+        },
+        NewChatTurn {
+            role: "assistant".to_string(),
+            content: pair.assistant_summary,
+            created_at: pair.assistant_created_at,
+        },
+    ];
+    services
+        .ai_architect()
+        .append_chat_turns(pair.doc_id, Some(pair.proposal_id), pair.model_id, &turns)
+        .map_err(ApiError::from_app)
 }

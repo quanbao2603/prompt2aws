@@ -1,11 +1,12 @@
-//! Library-only MCP `2026-07-28` Streamable HTTP bridge for `prompt2aws-server` (`M3-3`, `ADR-020`).
+//! Library-only MCP `2026-07-28` Streamable HTTP bridge for `prompt2aws-server` (`M3-3`, `ADR-020`, `S4-2`).
 //!
 //! Exposes a framework-agnostic async handler for a single `POST /mcp` endpoint without pulling
 //! `axum`, `hyper`, or `tower` into `prompt2aws-mcp` (Gate 1/2 clean).
+//! Delegates HTTP sessions, SSE stream permits, policy, subscriptions, and cancellation to
+//! `McpSharedState`'s 4 narrow subsystems (`HttpSessionStore`, `McpPolicyGuard`,
+//! `McpSubscriptionHub`, `McpProgressTracker`).
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use p2a_application::{
@@ -13,7 +14,6 @@ use p2a_application::{
 };
 use p2a_ports::{ApprovalActor, AtomicCancelFlag};
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
 
 use crate::protocol::dispatch::{extract_progress_token, is_async_work, QueuedWorkItem};
 use crate::protocol::era::{
@@ -21,10 +21,11 @@ use crate::protocol::era::{
     MCP_MODERN_PROTOCOL_VERSION,
 };
 use crate::protocol::http_bridge_exec::{
-    clone_scratch_control, handle_http_subscriptions_listen, run_http_work_with_deadline,
-    spawn_http_sse_work, HttpInflightGuard, InflightCancelMap,
+    handle_http_subscriptions_listen, run_http_work_with_deadline, spawn_http_sse_work,
 };
-use crate::protocol::http_bridge_legacy::LegacyHttpBridgeState;
+use crate::protocol::http_bridge_legacy::{
+    handle_legacy_delete, handle_legacy_get, handle_legacy_post, shutdown_all_legacy,
+};
 pub use crate::protocol::http_bridge_types::{
     McpHttpConfig, McpHttpRejection, McpHttpRequest, McpHttpResponse, McpHttpSseItem,
     McpHttpSseRequest,
@@ -34,25 +35,23 @@ use crate::protocol::http_bridge_validate::{
     cap_http_json_reply, reject, sanitize_http_client_label, validate_http_request_envelope,
     validate_mcp_headers,
 };
+use crate::protocol::http_session_store::HttpSessionStore;
 use crate::protocol::logging::apply_logging_set_level;
+use crate::protocol::policy_guard::McpPolicyGuard;
 use crate::protocol::policy_loader::load_workspace_policy;
+use crate::protocol::progress_tracker::McpProgressTracker;
 use crate::protocol::rpc_framing::{json_rpc_error_value, request_id_key};
 use crate::protocol::{
     ExportWriteFn, McpCancelSignal, McpExecutionContext, McpSession, McpSessionConfig,
-    McpSharedState, SubscriptionManager, MAX_TOTAL_SUBSCRIPTIONS,
+    McpSharedState, McpSubscriptionHub, SubscriptionManager,
 };
 
 /// Stateless `2026-07-28` MCP Streamable HTTP bridge bound to one workspace & `Arc<AppServices>`.
 #[derive(Debug)]
 pub struct McpHttpBridge {
     shared: Arc<McpSharedState>,
-    request_semaphore: Arc<Semaphore>,
-    subscription_semaphore: Arc<Semaphore>,
     deadline: Duration,
-    http_inflight: Arc<Mutex<InflightCancelMap>>,
-    next_uid: AtomicU64,
     enable_mcp_http_legacy: bool,
-    legacy: LegacyHttpBridgeState,
 }
 
 impl McpHttpBridge {
@@ -62,8 +61,8 @@ impl McpHttpBridge {
         export_writer: ExportWriteFn,
         config: McpHttpConfig,
     ) -> Result<Self, ApplicationError> {
-        let policy = load_workspace_policy(&config.workspace_root)?;
-        let mut session = McpSession::with_config(
+        let policy = load_workspace_policy(&services)?;
+        let mut session = McpSession::with_config_and_http_concurrency(
             services,
             export_writer,
             tokio::runtime::Handle::try_current().ok(),
@@ -72,6 +71,7 @@ impl McpHttpBridge {
                 enabled_toolsets: config.enabled_toolsets,
                 tool_profile: config.tool_profile,
             },
+            config.max_concurrent_requests,
         )
         .with_workspace_root(config.workspace_root)
         .with_mcp_apps_enabled(config.enable_mcp_apps)
@@ -80,18 +80,12 @@ impl McpHttpBridge {
             session = session.with_runtime_descriptor(desc);
         }
         let shared = session.shared_state();
-        shared.subscriptions.rearm();
-        let max_req = config.max_concurrent_requests.clamp(1, 32);
+        shared.subscriptions().rearm();
         let deadline = Duration::from_secs(config.deadline_secs.clamp(5, 600));
         Ok(Self {
             shared,
-            request_semaphore: Arc::new(Semaphore::new(max_req)),
-            subscription_semaphore: Arc::new(Semaphore::new(MAX_TOTAL_SUBSCRIPTIONS)),
             deadline,
-            http_inflight: Arc::new(Mutex::new(BTreeMap::new())),
-            next_uid: AtomicU64::new(1),
             enable_mcp_http_legacy: config.enable_mcp_http_legacy,
-            legacy: LegacyHttpBridgeState::new(),
         })
     }
 
@@ -100,30 +94,38 @@ impl McpHttpBridge {
     }
 
     pub fn effective_policy(&self) -> EffectiveMcpPolicy {
-        self.shared.exec_ctx().effective_policy()
+        self.shared.policy().effective_policy()
     }
 
     pub fn subscriptions(&self) -> Arc<SubscriptionManager> {
-        Arc::clone(&self.shared.subscriptions)
+        Arc::clone(self.shared.subscriptions())
+    }
+
+    pub fn subscription_hub(&self) -> &Arc<McpSubscriptionHub> {
+        self.shared.subscriptions()
+    }
+
+    pub fn sessions(&self) -> &Arc<HttpSessionStore> {
+        self.shared.sessions()
+    }
+
+    pub fn policy(&self) -> &Arc<McpPolicyGuard> {
+        self.shared.policy()
+    }
+
+    pub fn progress(&self) -> &Arc<McpProgressTracker> {
+        self.shared.progress()
     }
 
     pub fn set_runtime_descriptor(&self, descriptor: LoopbackRuntimeDescriptor) {
-        if let Ok(mut guard) = self.shared.runtime_descriptor_override.lock() {
-            *guard = Some(descriptor);
-        }
+        self.shared.policy().set_runtime_descriptor(descriptor);
     }
 
     pub async fn shutdown_and_await(&self) {
-        self.legacy.shutdown_all(&self.shared);
+        shutdown_all_legacy(&self.shared);
         self.shared.cancel_all_active();
-        if let Ok(guard) = self.http_inflight.lock() {
-            for list in guard.values() {
-                for (_, sig) in list {
-                    sig.cancel();
-                }
-            }
-        }
-        self.shared.subscriptions.shutdown_and_await().await;
+        self.shared.sessions().cancel_all_inflight();
+        self.shared.subscriptions().shutdown_and_await().await;
     }
 
     /// Handles opt-in legacy `GET /mcp` SSE stream when `--enable-mcp-http-legacy` is enabled.
@@ -139,7 +141,7 @@ impl McpHttpBridge {
                 "GET /mcp requires --enable-mcp-http-legacy",
             ));
         }
-        self.legacy.handle_get(&self.shared, &req, cancel)
+        handle_legacy_get(&self.shared, &req, cancel)
     }
 
     /// Handles opt-in legacy `DELETE /mcp` session termination when `--enable-mcp-http-legacy` is enabled.
@@ -151,8 +153,7 @@ impl McpHttpBridge {
                 "DELETE /mcp requires --enable-mcp-http-legacy",
             ));
         }
-        self.legacy
-            .handle_delete(&self.shared, &self.http_inflight, session_id)
+        handle_legacy_delete(&self.shared, session_id)
     }
 
     /// Processes a single MCP `2026-07-28` `POST /mcp` request (JSON 200, 202 notification, or SSE 200),
@@ -167,19 +168,7 @@ impl McpHttpBridge {
             && (req.mcp_session_id.is_some()
                 || (validated.id.is_some() && validated.method == "initialize"))
         {
-            return self
-                .legacy
-                .handle_post(
-                    &self.shared,
-                    &req,
-                    validated,
-                    &self.request_semaphore,
-                    &self.http_inflight,
-                    &self.next_uid,
-                    self.deadline,
-                    cancel,
-                )
-                .await;
+            return handle_legacy_post(&self.shared, &req, validated, self.deadline, cancel).await;
         }
         validate_mcp_headers(
             &req,
@@ -231,17 +220,7 @@ impl McpHttpBridge {
         let ctx = self.make_http_context(&client_label);
         let cancel_signal = McpCancelSignal::from_flag(cancel);
         if validated.method == "subscriptions/listen" {
-            let sub_permit = self
-                .subscription_semaphore
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| {
-                    reject(
-                        429,
-                        "TOO_MANY_CONCURRENT_SUBSCRIPTIONS",
-                        "MCP HTTP subscription limit reached; close an existing stream and retry",
-                    )
-                })?;
+            let sub_permit = self.shared.sessions().try_acquire_subscription_permit()?;
             return handle_http_subscriptions_listen(
                 &self.shared,
                 ctx,
@@ -254,17 +233,7 @@ impl McpHttpBridge {
             .await;
         }
 
-        let permit = self
-            .request_semaphore
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                reject(
-                    429,
-                    "TOO_MANY_CONCURRENT_REQUESTS",
-                    "MCP HTTP bridge busy; retry shortly",
-                )
-            })?;
+        let permit = self.shared.sessions().try_acquire_request_permit()?;
 
         if validated.method == "logging/setLevel" {
             return Ok(McpHttpResponse::Json(
@@ -272,20 +241,11 @@ impl McpHttpBridge {
             ));
         }
 
-        let uid = self.next_uid.fetch_add(1, Ordering::Relaxed);
         let req_key = request_id_key(&req_id);
-        let inflight_key = (client_label, req_key.clone());
-        if let Ok(mut guard) = self.http_inflight.lock() {
-            guard
-                .entry(inflight_key.clone())
-                .or_default()
-                .push((uid, cancel_signal.clone()));
-        }
-        let inflight_guard = HttpInflightGuard {
-            map: Arc::clone(&self.http_inflight),
-            key: inflight_key,
-            uid,
-        };
+        let (uid, inflight_guard) =
+            self.shared
+                .sessions()
+                .register_inflight(client_label, req_key, cancel_signal.clone());
 
         let work = QueuedWorkItem {
             req_id: req_id.clone(),
@@ -338,14 +298,14 @@ impl McpHttpBridge {
     }
 
     fn handle_http_discover(&self, client_label: &str, req_id: &Value, params: &Value) -> Value {
-        let Some(mut scratch) = clone_scratch_control(&self.shared, client_label) else {
+        let Some(mut scratch) = self.shared.policy().clone_scratch_control(client_label) else {
             return json_rpc_error_value(req_id.clone(), -32603, "internal control lock error");
         };
         handle_server_discover(&mut scratch, req_id, params)
     }
 
     fn handle_http_log_level(&self, req_id: &Value, params: &Value) -> Value {
-        let Some(mut scratch) = clone_scratch_control(&self.shared, "http") else {
+        let Some(mut scratch) = self.shared.policy().clone_scratch_control("http") else {
             return json_rpc_error_value(req_id.clone(), -32603, "internal control lock error");
         };
         match apply_logging_set_level(&mut scratch, params) {

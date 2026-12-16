@@ -4,8 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use p2a_ai::{NoopProgressSink, SemanticHealConfig};
 use p2a_application::ResolvedAiProvider;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort, BoxFuture,
-    CancellationCheck, NetworkState, PortError, ReasoningEffort, TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError, ReasoningEffort,
+    TokenUsage,
 };
 use p2a_schema::{parse_yaml, AiSelection, ArchitectureDocument};
 
@@ -14,7 +15,10 @@ use super::ai_long_spec::{CommonAiArgs, SpecModeArg};
 use super::ask::{build_ask_request, AskArgs};
 use super::progress::run_cancellable_async;
 use super::GlobalCliArgs;
-use crate::composition::{build_cli_runtime, CliDbState, CliRuntimeOptions};
+use crate::composition::{
+    build_compute_runtime, build_writable_runtime, CliDbState, CliReadAccess,
+    CliWorkspaceReadAccess,
+};
 
 const GOLDEN_AWS: &str =
     include_str!("../../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
@@ -108,6 +112,7 @@ impl AiProviderPort for CapturingAiProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 32_768,
             network_state: NetworkState::LocalOnly,
@@ -115,12 +120,16 @@ impl AiProviderPort for CapturingAiProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
+            if hooks.require_streaming {
+                return Err(PortError::not_supported("streaming unsupported"));
+            }
             if let Ok(mut g) = self.seen.lock() {
                 g.push(request.clone());
             }
@@ -245,7 +254,7 @@ fn c1_1_generate_and_edit_propagate_profile_tokens_model_and_title() {
         SemanticHealConfig::default().max_output_tokens
     );
 
-    let rt = build_cli_runtime(CliRuntimeOptions::compute_only(&GlobalCliArgs::default()))
+    let rt = build_compute_runtime(&GlobalCliArgs::default())
         .ok()
         .unwrap_or_else(|| unreachable!());
     let tokio_rt = tokio::runtime::Builder::new_current_thread()
@@ -254,7 +263,7 @@ fn c1_1_generate_and_edit_propagate_profile_tokens_model_and_title() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let gen_preview = tokio_rt
-        .block_on(rt.services.generate_topology_with_progress(
+        .block_on(rt.read_services().generate_topology_with_progress(
             resolved.provider.as_ref(),
             &gen_req,
             &p2a_ports::NeverCancelled,
@@ -278,7 +287,7 @@ fn c1_1_generate_and_edit_propagate_profile_tokens_model_and_title() {
 fn c1_1_ask_precedence_profile_override_default_and_16k_cap() {
     let provider = Arc::new(CapturingAiProvider::for_json("Markdown answer."));
     let doc = sample_doc();
-    let rt = build_cli_runtime(CliRuntimeOptions::compute_only(&GlobalCliArgs::default()))
+    let rt = build_compute_runtime(&GlobalCliArgs::default())
         .ok()
         .unwrap_or_else(|| unreachable!());
     let tokio_rt = tokio::runtime::Builder::new_current_thread()
@@ -328,12 +337,13 @@ fn c1_1_ask_precedence_profile_override_default_and_16k_cap() {
         );
         assert_eq!(req.max_output_tokens, expected_tok);
         let resp = tokio_rt
-            .block_on(rt.services.ask_architecture_question_with_progress(
+            .block_on(rt.read_services().ask_architecture_question_with_progress(
                 resolved.provider.as_ref(),
                 &doc,
                 &req,
                 &p2a_ports::NeverCancelled,
                 &NoopProgressSink,
+                None,
             ))
             .ok()
             .unwrap_or_else(|| unreachable!());
@@ -352,7 +362,7 @@ fn c1_2_distill_deadline_exceeded_exits_130() {
         reply_content: "## System Goal & Scope\nSlow reply.".to_string(),
         auto_wire_patch: false,
     });
-    let rt = build_cli_runtime(CliRuntimeOptions::compute_only(&GlobalCliArgs::default()))
+    let rt = build_compute_runtime(&GlobalCliArgs::default())
         .ok()
         .unwrap_or_else(|| unreachable!());
     let tokio_rt = tokio::runtime::Builder::new_current_thread()
@@ -370,12 +380,13 @@ fn c1_2_distill_deadline_exceeded_exits_130() {
         max_output_tokens: 2048,
     };
     let err = run_cancellable_async(&tokio_rt, Some(25), |cancel| {
-        let services = &rt.services;
+        let rt_ref = &rt;
         let provider_ref = provider.as_ref();
         let req_ref = &req;
         async move {
             let c: &dyn CancellationCheck = cancel.as_ref();
-            services
+            rt_ref
+                .read_services()
                 .distill_spec_with_progress(provider_ref, req_ref, c, &NoopProgressSink)
                 .await
         }
@@ -398,7 +409,7 @@ fn c1_5_workspace_write_runtime_reports_current_db_version_8() {
         workspace: Some(ws.clone()),
         ..Default::default()
     };
-    let runtime = build_cli_runtime(CliRuntimeOptions::workspace_write(&global))
+    let runtime = build_writable_runtime(&global)
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(

@@ -29,9 +29,7 @@ fn setup_mcp(
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let session = McpSession::new(services, writer);
     let svc = session.shared_state();
     let _ = svc;
@@ -119,17 +117,19 @@ fn approve_and_commit_patch(
     assert!(!get_prop_raw.contains("layout_overrides"));
     assert!(!get_prop_raw.contains("AKIAIOSFODNN7EXAMPLE"));
 
-    let decision = services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: proposal_id.clone(),
-        document_id: Some(doc_id.to_string()),
-        decision: McpProposalDecision::MarkApproved {
-            nonce: format!("human-nonce-{req_id}"),
-        },
-        reviewer_actor: ApprovalActor::WebUser,
-        expected_document_revision: Some(expected_rev),
-        expected_state_revision: Some(0),
-        now_epoch_secs: now,
-    })?;
+    let decision = services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: proposal_id.clone(),
+            document_id: Some(doc_id.to_string()),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: format!("human-nonce-{req_id}"),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            expected_document_revision: Some(expected_rev),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now,
+        })?;
     assert!(matches!(
         decision,
         McpProposalDecisionOutcome::MarkedApproved { .. }
@@ -202,7 +202,14 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
             ..Default::default()
         },
     );
-    services.save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)?;
+    services.document_commands().save_document(
+        None,
+        &doc,
+        &ApprovalActor::CliUser,
+        "seed",
+        None,
+        now,
+    )?;
 
     // 2. Patch edge description (including a secret sentinel) -> verify p2a_get_proposal redacts secret
     let fp0 = fingerprint_topology(&doc)?;
@@ -260,8 +267,8 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
 
     // 4. UpdateEdge with description omitted preserves existing description and layout_overrides
     let live_doc1 = services
-        .workspace()
-        .open_document("mcp_edge_desc_doc")?
+        .document_queries()
+        .get_document("mcp_edge_desc_doc")?
         .ok_or("missing doc after commit 1")?;
     assert!(live_doc1.pages[0]
         .layout_overrides
@@ -290,8 +297,8 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
         now + 2,
     )?;
     let live_doc2 = services
-        .workspace()
-        .open_document("mcp_edge_desc_doc")?
+        .document_queries()
+        .get_document("mcp_edge_desc_doc")?
         .ok_or("missing doc after commit 2")?;
     let desc2 = live_doc2.pages[0].topology.edges[0]
         .description
@@ -350,8 +357,8 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
 
     // 5. UpdateEdge with description: null clears description while preserving layout_overrides
     let live_doc2_benign = services
-        .workspace()
-        .open_document("mcp_edge_desc_doc")?
+        .document_queries()
+        .get_document("mcp_edge_desc_doc")?
         .ok_or("missing doc after benign commit")?;
     let fp2 = fingerprint_topology(&live_doc2_benign)?;
     approve_and_commit_patch(
@@ -376,8 +383,8 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
         now + 3,
     )?;
     let live_doc3 = services
-        .workspace()
-        .open_document("mcp_edge_desc_doc")?
+        .document_queries()
+        .get_document("mcp_edge_desc_doc")?
         .ok_or("missing doc after commit 3")?;
     assert_eq!(live_doc3.pages[0].topology.edges[0].description, None);
     assert!(live_doc3.pages[0]
@@ -397,7 +404,7 @@ fn mcp_initialize_and_edge_description_round_trip_redaction_and_frame_budget() -
         e.description = Some("d".repeat(MAX_EDGE_DESCRIPTION_BYTES));
         big_doc.pages[0].topology.edges.push(e);
     }
-    services.save_document(
+    services.document_commands().save_document(
         None,
         &big_doc,
         &ApprovalActor::CliUser,

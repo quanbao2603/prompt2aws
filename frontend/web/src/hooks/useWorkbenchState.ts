@@ -1,12 +1,18 @@
+/**
+ * Top-level workbench state coordinator composing cohesive hooks cleanly
+ * with direct session event subscriptions and pure top-down state flow (`S4-4`).
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
-import type { AiDeltaEvent, AiProgressEvent, SseEnvelope, WorkbenchTab } from "../api/types";
+import type { WorkbenchTab } from "../api/types";
 import type { SelectedElement } from "../components/canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "../components/canvas/CanvasToolDock";
 import { useAiArchitect } from "./useAiArchitect";
 import { useCanvasMutations } from "./useCanvasMutations";
-import { useConflictRecovery, type CaptureConflictFn } from "./useConflictRecovery";
+import { useConflictResolution, useConflictState } from "./useConflictRecovery";
+import { useDocumentActions } from "./useDocumentActions";
 import { useMcpInbox } from "./useMcpInbox";
 import { useSessionModels } from "./useSessionModels";
 import { useTheme } from "./useTheme";
@@ -25,48 +31,46 @@ export function useWorkbenchState(
   const [leftPanel, setLeftPanel] = useState<LeftDockPanel>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [snapToGrid, setSnapToGrid] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [fitSignal, setFitSignal] = useState(0);
 
+  const triggerFit = useCallback(() => setFitSignal((s) => s + 1), []);
   const clearSelection = useCallback(() => setSelected(null), []);
   const selectElement = useCallback((sel: SelectedElement | null) => {
     setSelected(sel);
     if (sel) setInspectorOpen(true);
   }, []);
-  const cbRef = useRef<{
-    clearProposal: () => void;
-    clearMcpPreview: () => void;
-    aiProgress: (ev: AiProgressEvent) => void;
-    aiDelta: (ev: AiDeltaEvent) => void;
-    sseEvent: (ev: SseEnvelope) => void;
-    sseStatus: (ok: boolean) => void;
-    captureConflict: CaptureConflictFn;
-  }>({
-    clearProposal: () => undefined,
-    clearMcpPreview: () => undefined,
-    aiProgress: () => undefined,
-    aiDelta: () => undefined,
-    sseEvent: () => undefined,
-    sseStatus: () => undefined,
-    captureConflict: () => false
-  });
-  const onRevisionConflict = useCallback<CaptureConflictFn>(
-    (err, ctx) => cbRef.current.captureConflict(err, ctx),
-    []
-  );
 
-  const ws = useWorkspaceDocs({
+  const conflictState = useConflictState();
+  const { catalog, session, doc, history: docHistory, refreshAll } = useWorkspaceDocs({
+    api,
+    setBusy,
+    triggerFit,
+    onClearSelection: clearSelection
+  });
+
+  const docActions = useDocumentActions({
     api,
     resolvedTheme,
-    onAiProgressEvent: useCallback((ev: AiProgressEvent) => cbRef.current.aiProgress(ev), []),
-    onAiDeltaEvent: useCallback((ev: AiDeltaEvent) => cbRef.current.aiDelta(ev), []),
-    onSseEvent: useCallback((ev: SseEnvelope) => cbRef.current.sseEvent(ev), []),
-    onSseStatusChange: useCallback((ok: boolean) => cbRef.current.sseStatus(ok), []),
-    onClearProposal: useCallback(() => cbRef.current.clearProposal(), []),
-    onClearSelection: clearSelection,
-    onSwitchTab: setActiveTab,
-    onRevisionConflict
+    docState: doc,
+    setVersions: docHistory.syncVersions,
+    callbacks: {
+      refreshAll,
+      onSwitchTab: setActiveTab,
+      setBusy,
+      showInfo: session.showInfo,
+      showError: session.showError,
+      onRevisionConflict: conflictState.captureConflict
+    }
   });
 
-  const models = useSessionModels(api, ws.showInfo);
+  const syncCatalog = useCallback(
+    () => catalog.handleSyncCatalog(() => refreshAll()),
+    [catalog.handleSyncCatalog, refreshAll]
+  );
+
+  const models = useSessionModels(api, session.showInfo);
   const modelsLoadedRef = useRef(false);
   const setSessionModels = models.setSessionModels;
 
@@ -89,104 +93,157 @@ export function useWorkbenchState(
 
   const ai = useAiArchitect({
     api,
-    activeDocId: ws.activeDocId,
+    activeDocId: doc.activeDocId,
     selected,
     selectedModelKey: models.selectedModelKey,
     sessionModels: models.sessionModels,
-    refreshAll: ws.refreshAll,
-    triggerFit: ws.triggerFit,
+    refreshAll,
+    triggerFit,
     setActiveTab,
-    setBusy: ws.setBusy,
-    showInfo: ws.showInfo,
-    showError: ws.showError,
-    onRevisionConflict
+    setBusy,
+    showInfo: session.showInfo,
+    showError: session.showError,
+    onRevisionConflict: conflictState.captureConflict,
+    subscribeSessionEvents: session.subscribeSessionEvents
   });
-  cbRef.current.clearProposal = ai.clearProposal;
-  cbRef.current.aiProgress = ai.handleSseAiProgress;
-  cbRef.current.aiDelta = ai.handleSseAiDelta;
 
   const mcpInbox = useMcpInbox({
     api,
-    activeDocId: ws.activeDocId,
-    activeRevision: ws.revision,
-    activePageId: ws.activePageId,
-    fallbackLayout: ws.layout,
-    busy: ws.busy,
-    latestDocRef: ws.latestDocRef,
-    deepLinkProposalId: ws.deepLinkProposalId,
-    onClearDeepLinkProposal: ws.clearDeepLinkProposal,
-    onDocumentsReconciled: ws.setDocuments,
-    refreshAll: ws.refreshAll,
-    triggerFit: ws.triggerFit,
+    activeDocId: doc.activeDocId,
+    activeRevision: doc.revision,
+    activePageId: doc.activePageId,
+    fallbackLayout: doc.layout,
+    busy,
+    latestDocRef: doc.latestDocRef,
+    deepLinkProposalId: session.deepLinkProposalId,
+    onClearDeepLinkProposal: session.clearDeepLinkProposal,
+    onDocumentsReconciled: doc.setDocuments,
+    refreshAll,
+    triggerFit,
     setActiveTab,
-    setBusy: ws.setBusy,
-    showInfo: ws.showInfo,
-    showError: ws.showError,
+    setBusy,
+    showInfo: session.showInfo,
+    showError: session.showError,
     onClearOtherPreviews: ai.clearProposal,
-    onRevisionConflict
+    onRevisionConflict: conflictState.captureConflict,
+    subscribeSessionEvents: session.subscribeSessionEvents
   });
-  cbRef.current.clearMcpPreview = mcpInbox.clearMcpPreview;
-  cbRef.current.sseEvent = mcpInbox.handleSseEvent;
-  cbRef.current.sseStatus = mcpInbox.handleSseStatusChange;
 
   const mutations = useCanvasMutations({
     api,
-    activeDocId: ws.activeDocId,
+    activeDocId: doc.activeDocId,
     selected,
     setSelected,
-    latestDocRef: ws.latestDocRef,
+    latestDocRef: doc.latestDocRef,
     viewportCenterRef,
-    enqueueWrite: ws.enqueueWrite,
-    commitDocState: ws.commitDocState,
-    setDocuments: ws.setDocuments,
-    setVersions: ws.setVersions,
-    refreshDocLists: ws.refreshDocLists,
-    loadDocument: ws.loadDocument,
-    setBusy: ws.setBusy,
-    showInfo: ws.showInfo,
-    showError: ws.showError,
-    onRevisionConflict
+    enqueueWrite: doc.enqueueWrite,
+    commitDocState: doc.commitDocState,
+    setDocuments: doc.setDocuments,
+    setVersions: docHistory.syncVersions,
+    refreshDocLists: doc.refreshDocLists,
+    loadDocument: doc.loadDocument,
+    setBusy,
+    showInfo: session.showInfo,
+    showError: session.showError,
+    onRevisionConflict: conflictState.captureConflict
   });
 
   const history = useVersionHistory({
     api,
-    historyCursor: ws.historyCursor,
-    setHistoryCursor: ws.setHistoryCursor,
-    latestDocRef: ws.latestDocRef,
-    enqueueWrite: ws.enqueueWrite,
-    commitDocState: ws.commitDocState,
-    refreshAll: ws.refreshAll,
-    triggerFit: ws.triggerFit,
-    setBusy: ws.setBusy,
-    showInfo: ws.showInfo,
-    showError: ws.showError,
-    onRevisionConflict
+    historyCursor: docHistory.historyCursor,
+    setHistoryCursor: docHistory.setHistoryCursor,
+    latestDocRef: doc.latestDocRef,
+    enqueueWrite: doc.enqueueWrite,
+    commitDocState: doc.commitDocState,
+    refreshAll,
+    triggerFit,
+    setBusy,
+    showInfo: session.showInfo,
+    showError: session.showError,
+    onRevisionConflict: conflictState.captureConflict
   });
 
-  const clearStalePreviews = useCallback(() => { cbRef.current.clearProposal(); cbRef.current.clearMcpPreview(); }, []);
-  const conflictRecovery = useConflictRecovery({ refreshAll: ws.refreshAll, clearStalePreviews, rerunAiProposal: ai.handleRunAiProposal });
-  cbRef.current.captureConflict = conflictRecovery.captureConflict;
+  const clearStalePreviews = useCallback(() => {
+    ai.clearProposal();
+    mcpInbox.clearMcpPreview();
+  }, [ai.clearProposal, mcpInbox.clearMcpPreview]);
 
-  const toggleAiDrawer = useCallback(() => { setActiveTab("canvas"); setLeftPanel((p) => (p === "ai" ? null : "ai")); }, []);
-  const openAiGenerate = useCallback(() => { setActiveTab("canvas"); ai.setAiMode("generate"); setLeftPanel("ai"); }, [ai]);
-  const sendFindingToAi = useCallback((prompt: string, affectedIds: string[]) => {
-    if (affectedIds.length) setBottleneckNodeIds(new Set(affectedIds));
-    setActiveTab("canvas"); ai.prefillPatchPrompt(prompt); setLeftPanel("ai");
+  const conflictRecovery = useConflictResolution(conflictState, {
+    refreshAll,
+    clearStalePreviews,
+    rerunAiProposal: ai.handleRunAiProposal
+  });
+
+  const toggleAiDrawer = useCallback(() => {
+    setActiveTab("canvas");
+    setLeftPanel((p) => (p === "ai" ? null : "ai"));
+  }, []);
+  const openAiGenerate = useCallback(() => {
+    setActiveTab("canvas");
+    ai.setAiMode("generate");
+    setLeftPanel("ai");
   }, [ai]);
+  const sendFindingToAi = useCallback(
+    (prompt: string, affectedIds: string[]) => {
+      if (affectedIds.length) setBottleneckNodeIds(new Set(affectedIds));
+      setActiveTab("canvas");
+      ai.prefillPatchPrompt(prompt);
+      setLeftPanel("ai");
+    },
+    [ai]
+  );
 
-  const previewOverlay = ai.isVisualPreview ? {
-    active: true,
-    summary: ai.proposal?.diff?.patch_summary ?? ai.proposal?.diff?.summary,
-    busy: ws.busy,
-    onApprove: ai.canCommitProposal ? () => void ai.handleApproveCommit() : undefined,
-    onDiscard: ai.clearProposal
-  } : undefined;
+  const previewOverlay = ai.isVisualPreview
+    ? {
+        active: true,
+        summary: ai.proposal?.diff?.patch_summary ?? ai.proposal?.diff?.summary,
+        busy,
+        onApprove: ai.canCommitProposal ? () => void ai.handleApproveCommit() : undefined,
+        onDiscard: ai.clearProposal
+      }
+    : undefined;
 
   return {
-    theme, resolvedTheme, setTheme, activeTab, setActiveTab, selected, setSelected: selectElement, clearSelection,
-    inspectorOpen, setInspectorOpen,
-    bottleneckNodeIds, setBottleneckNodeIds, leftPanel, setLeftPanel, showMiniMap, setShowMiniMap,
-    snapToGrid, setSnapToGrid, ws, models, ai, mcpInbox, mutations, history, conflictRecovery,
-    toggleAiDrawer, openAiGenerate, sendFindingToAi, previewOverlay
+    theme,
+    resolvedTheme,
+    setTheme,
+    activeTab,
+    setActiveTab,
+    selected,
+    setSelected: selectElement,
+    clearSelection,
+    inspectorOpen,
+    setInspectorOpen,
+    bottleneckNodeIds,
+    setBottleneckNodeIds,
+    leftPanel,
+    setLeftPanel,
+    showMiniMap,
+    setShowMiniMap,
+    snapToGrid,
+    setSnapToGrid,
+    tourOpen,
+    setTourOpen,
+    busy,
+    setBusy,
+    fitSignal,
+    triggerFit,
+    catalog,
+    session,
+    doc,
+    docHistory,
+    docActions,
+    refreshAll,
+    syncCatalog,
+    models,
+    ai,
+    mcpInbox,
+    mutations,
+    history,
+    conflictRecovery,
+    toggleAiDrawer,
+    openAiGenerate,
+    sendFindingToAi,
+    previewOverlay
   };
 }

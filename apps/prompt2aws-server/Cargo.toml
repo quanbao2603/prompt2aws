@@ -33,7 +33,6 @@ axum.workspace = true
 base64.workspace = true
 clap.workspace = true
 futures-core.workspace = true
-getrandom.workspace = true
 hex.workspace = true
 p2a-ai.workspace = true
 p2a-application = { workspace = true, features = ["png"] }

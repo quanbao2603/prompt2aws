@@ -16,10 +16,14 @@ pub mod drawio_export;
 pub mod drawio_import;
 pub mod drawio_multipage;
 pub mod error;
+pub mod exporters;
 pub mod mermaid;
+pub mod palette;
 #[cfg(feature = "png")]
 pub mod png;
+pub mod registry;
 pub mod report;
+pub mod sarif;
 pub mod svg;
 pub mod svg_sanitize;
 pub mod theme;
@@ -31,7 +35,16 @@ pub use drawio_export::{export_drawio, DrawioExportOptions};
 pub use drawio_import::{import_drawio, DrawioImportOptions, DEFAULT_MAX_DRAWIO_CELLS};
 pub use drawio_multipage::export_drawio_multipage;
 pub use error::{export_error_codes, ExportError};
+#[cfg(feature = "png")]
+pub use exporters::PngDiagramExporter;
+pub use exporters::{
+    DrawioDiagramExporter, DrawioMultipageDiagramExporter, JsonDiagramExporter,
+    MermaidDiagramExporter, SvgDiagramExporter, YamlDiagramExporter,
+};
 pub use mermaid::{export_mermaid, MermaidExportOptions};
+pub use palette::{
+    annotation_kind_colors, container_colors, drawio_container_stroke, AnnotationKindColors,
+};
 #[cfg(feature = "png")]
 pub use png::{
     export_png, export_png_output, export_png_preview, export_png_preview_from_svg,
@@ -39,9 +52,19 @@ pub use png::{
     DEFAULT_MAX_PNG_SVG_BYTES, DEFAULT_PREVIEW_MAX_PNG_PIXELS, DEFAULT_PREVIEW_MAX_SVG_BYTES,
     MAX_PREVIEW_PNG_SCALE, MIN_PREVIEW_PNG_SCALE,
 };
+pub use registry::{DiagramExporter, ExportContext, ExportFormatId, ExportRegistry};
 pub use report::{
     finalize_png_export_output, AssetProvenance, ExportOutput, ExportWarning, ImportOutput,
     ImportSummary, WarningSeverity, EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED,
+};
+pub use sarif::{
+    build_batch_sarif_report, build_sarif_report, build_sarif_report_with_budget, doc_artifact_uri,
+    sanitize_relative_artifact_uri, sarif_level, sarif_result_kind, SarifArtifactLocation,
+    SarifBatchItem, SarifBatchReview, SarifBudgetSummary, SarifDefaultConfiguration, SarifDriver,
+    SarifLevel, SarifLocation, SarifLogicalLocation, SarifPhysicalLocation, SarifReport,
+    SarifResult, SarifResultKind, SarifResultProperties, SarifReviewInput, SarifRule,
+    SarifRuleProperties, SarifRun, SarifSuppression, SarifSuppressionProperties, SarifText,
+    SarifTool, SARIF_BATCH_READ_ERROR_RULE_ID, SARIF_SCHEMA_URI, SARIF_TOOL_NAME, SARIF_VERSION,
 };
 pub use svg::{export_svg, SvgExportOptions};
 pub use theme::Theme;

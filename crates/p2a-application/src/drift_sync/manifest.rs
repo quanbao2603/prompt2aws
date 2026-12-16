@@ -1,16 +1,15 @@
 //! Manifest digest capture, live disk verification, and redacted audit warnings for `drift_sync` (`ADR-017`).
 
-use p2a_ports::{AuditEventRecord, PortErrorCategory, WorkspaceIacFilePort, MAX_IAC_FILE_BYTES};
+use p2a_ports::{AuditEventRecord, PortErrorCategory, WorkspaceIacReader, MAX_IAC_FILE_BYTES};
 use serde_json::Value;
 
 use super::{sha256_prefixed, DriftSyncDeps};
-use crate::workspace_service::next_audit_event_id;
 use crate::ApplicationError;
 
 /// Captures `prior_manifest` SHA-256 digests (or `existed: false`) for every target path
 /// before `write_iac_files_atomic` touches the filesystem.
 pub(crate) fn capture_prior_manifest(
-    iac: &dyn WorkspaceIacFilePort,
+    iac: &dyn WorkspaceIacReader,
     staged_files: &[(String, String)],
 ) -> Result<Vec<Value>, ApplicationError> {
     let mut prior = Vec::with_capacity(staged_files.len());
@@ -38,7 +37,7 @@ pub(crate) fn capture_prior_manifest(
 
 /// Verifies live workspace files match every entry in `bundle_manifest_json.files`.
 pub(crate) fn verify_disk_matches_files(
-    iac: &dyn WorkspaceIacFilePort,
+    iac: &dyn WorkspaceIacReader,
     entries: &[Value],
 ) -> (bool, Vec<String>) {
     if entries.is_empty() {
@@ -62,7 +61,7 @@ pub(crate) fn verify_disk_matches_files(
 }
 
 /// Verifies live workspace files match every entry in `bundle_manifest_json.prior_manifest`.
-pub(crate) fn verify_disk_matches_prior(iac: &dyn WorkspaceIacFilePort, entries: &[Value]) -> bool {
+pub(crate) fn verify_disk_matches_prior(iac: &dyn WorkspaceIacReader, entries: &[Value]) -> bool {
     if entries.is_empty() {
         return false;
     }
@@ -104,7 +103,7 @@ pub(crate) struct DriftAuditWarning<'a> {
 
 /// Best-effort redacted audit warning emitted when drift sync requires manual recovery.
 pub(crate) fn record_drift_audit_warning(deps: &DriftSyncDeps<'_>, warn: DriftAuditWarning<'_>) {
-    let Ok(event_id) = next_audit_event_id(warn.action, deps.entropy) else {
+    let Ok(event_id) = deps.audit_seq.next_event_id(warn.action, deps.entropy) else {
         return;
     };
     let _ = deps.audit.record_event(&AuditEventRecord {

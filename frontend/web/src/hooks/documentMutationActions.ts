@@ -5,7 +5,7 @@
 
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import type { DocumentApiPort, LocalCanvasApiPort } from "../api/client";
+import type { AiApiPort, CatalogApiPort, DocumentApiPort, DocumentReadApiPort, DriftSyncApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   DocumentSummary,
@@ -18,35 +18,18 @@ import type {
 } from "../api/types";
 import type { CaptureConflictFn, ConflictContext } from "./useConflictRecovery";
 import type { RunAiProposalInput } from "./useAiArchitect";
-import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
+import type { CommitDocFn, CommitDocOptions, LatestDocSnapshot } from "./useActiveDocumentState";
+
+export type DocumentActionsApiPort = DocumentApiPort & Pick<DriftSyncApiPort, "importIacPreview">;
 
 export interface DocMutationCtx {
-  api: LocalCanvasApiPort;
+  api: DocumentActionsApiPort;
   activeDocId: string;
   documents: DocumentSummary[];
   latestDocRef: MutableRefObject<LatestDocSnapshot>;
-  syncLatestDocState: (
-    docId: string,
-    doc: ArchitectureDocument | null,
-    rev: number,
-    topoFp: string,
-    fullFp: string,
-    nextLayout: LayoutResult | null
-  ) => void;
-  commitDocState: (
-    docId: string,
-    doc: ArchitectureDocument,
-    rev: number,
-    topoFp: string,
-    fullFp: string,
-    nextLayout: LayoutResult | null,
-    opts?: CommitDocOptions
-  ) => void;
+  commitDocState: CommitDocFn;
   setDocuments: Dispatch<SetStateAction<DocumentSummary[]>>;
   setVersions: Dispatch<SetStateAction<VersionSummary[]>>;
-  setActiveDoc: Dispatch<SetStateAction<ArchitectureDocument | null>>;
-  setRevision: Dispatch<SetStateAction<number>>;
-  setTopoFp: Dispatch<SetStateAction<string>>;
   loadDocument: (docId: string) => Promise<void>;
   refreshDocLists: (docId: string) => Promise<void>;
   refreshAll: (preferredDocId?: string) => Promise<void>;
@@ -56,7 +39,9 @@ export interface DocMutationCtx {
 }
 
 export async function execResetExample(
-  ctx: Pick<DocMutationCtx, "api" | "commitDocState" | "refreshDocLists" | "showInfo">,
+  ctx: Pick<DocMutationCtx, "commitDocState" | "refreshDocLists" | "showInfo"> & {
+    api: Pick<DocumentReadApiPort, "resetSample">;
+  },
   docId: string
 ) {
   const res = await ctx.api.resetSample(docId);
@@ -64,7 +49,7 @@ export async function execResetExample(
 }
 
 export async function execSyncCatalog(
-  api: LocalCanvasApiPort, setCatalogMode: Dispatch<SetStateAction<string>>,
+  api: Pick<CatalogApiPort, "syncCatalog">, setCatalogMode: Dispatch<SetStateAction<string>>,
   setCatalogRevision: Dispatch<SetStateAction<number>>, refreshAll: (preferredDocId?: string) => Promise<void>, showInfo: (msg: string) => void
 ) {
   const res = await api.syncCatalog();
@@ -74,16 +59,13 @@ export async function execSyncCatalog(
 }
 
 export async function execApproveDiscoveredDoc(
-  api: LocalCanvasApiPort, doc: ArchitectureDocument, documents: DocumentSummary[],
+  api: Pick<DocumentApiPort, "saveDocument">, doc: ArchitectureDocument, documents: DocumentSummary[],
   refreshAll: (preferredDocId?: string) => Promise<void>, onSwitchTab: (tab: WorkbenchTab) => void, showInfo: (msg: string) => void
 ) {
   const existing = documents.find((d) => d.id === doc.meta.id);
-  const docToSave: ArchitectureDocument = existing
-    ? { ...doc, document_revision: existing.document_revision + 1 }
-    : doc;
   const saved = existing
-    ? await api.saveDocument(docToSave, existing.document_revision, "Approved AWS discovery preview", { approveDestructive: true })
-    : await api.saveDocument(docToSave, null, "Approved AWS discovery preview");
+    ? await api.saveDocument(doc, existing.document_revision, "Approved AWS discovery preview", { approveDestructive: true })
+    : await api.saveDocument(doc, null, "Approved AWS discovery preview");
   await refreshAll(saved.document.id);
   onSwitchTab("canvas");
   showInfo(`Saved "${saved.document.title}" (r${saved.document.document_revision}).`);
@@ -120,20 +102,34 @@ export async function execCreateSample(ctx: DocMutationCtx, sampleId: SampleId, 
   );
 }
 
-export async function execRenameDocument(ctx: DocMutationCtx, docId: string, trimmed: string) {
+export async function execRenameDocument(
+  ctx: Pick<
+    DocMutationCtx,
+    "latestDocRef" | "setDocuments" | "commitDocState" | "setVersions" | "showInfo"
+  > & { api: Pick<DocumentApiPort, "getDocument" | "saveDocument" | "listVersions"> },
+  docId: string,
+  trimmed: string
+) {
   const cur = ctx.latestDocRef.current;
   const isCurrent = cur.docId === docId && cur.doc !== null;
   const sourceDoc = isCurrent && cur.doc ? cur.doc : await ctx.api.getDocument(docId);
   if (sourceDoc.meta.title.trim() === trimmed) return;
   const expectedRev = isCurrent ? cur.revision : sourceDoc.document_revision;
-  const updatedDoc: ArchitectureDocument = { ...sourceDoc, document_revision: expectedRev + 1, meta: { ...sourceDoc.meta, title: trimmed } };
+  const updatedDoc: ArchitectureDocument = { ...sourceDoc, meta: { ...sourceDoc.meta, title: trimmed } };
   const saved = await ctx.api.saveDocument(updatedDoc, expectedRev, `Renamed canvas to "${trimmed}"`);
   ctx.setDocuments((prev) => prev.map((d) => (d.id === saved.document.id ? saved.document : d)));
   if (isCurrent) {
     const committedDoc = { ...updatedDoc, document_revision: saved.document.document_revision };
-    ctx.syncLatestDocState(docId, committedDoc, saved.document.document_revision, saved.document.topology_fingerprint, saved.document.full_fingerprint, null);
-    ctx.setActiveDoc(committedDoc); ctx.setRevision(saved.document.document_revision);
-    ctx.setTopoFp(saved.document.topology_fingerprint); ctx.setVersions(await ctx.api.listVersions(docId));
+    ctx.commitDocState(
+      docId,
+      committedDoc,
+      saved.document.document_revision,
+      saved.document.topology_fingerprint,
+      saved.document.full_fingerprint,
+      cur.layout,
+      { summary: saved.document }
+    );
+    ctx.setVersions(await ctx.api.listVersions(docId));
   }
   ctx.showInfo(`Renamed canvas to "${saved.document.title}".`);
 }
@@ -277,7 +273,7 @@ export const execUndoDocument = (args: CursorMoveArgs) => execCursorMove(args, "
 export const execRedoDocument = (args: CursorMoveArgs) => execCursorMove(args, "redo");
 
 export async function execSwitchPage(args: {
-  api: DocumentApiPort; curDocId: string; pageId: string; onClearSelection: () => void;
+  api: Pick<DocumentReadApiPort, "getLayout">; curDocId: string; pageId: string; onClearSelection: () => void;
   commitDocState: DocMutationCtx["commitDocState"]; setBusy: (busy: boolean) => void; showError: (err: unknown) => void;
 }) {
   const { api, curDocId, pageId, onClearSelection, commitDocState, setBusy, showError } = args;
@@ -290,7 +286,7 @@ export async function execSwitchPage(args: {
 }
 
 export async function execApproveAutofix(args: {
-  api: LocalCanvasApiPort; preview: FindingAutoFixPreview; activeDocId: string; revision: number; topoFp: string;
+  api: AiApiPort; preview: FindingAutoFixPreview; activeDocId: string; revision: number; topoFp: string;
   clearAutofix: () => void; refreshAll: (preferredDocId?: string) => Promise<void>;
   setBusy: (busy: boolean) => void; showInfo: (msg: string) => void; showError: (err: unknown) => void; captureConflict: CaptureConflictFn;
 }) {

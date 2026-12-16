@@ -323,32 +323,26 @@ fn compute_step_cost(
     step_cost
 }
 
+#[derive(Clone, Copy)]
+enum SoftCostChannel {
+    Near,
+    Header,
+    Unrelated,
+}
+
+struct RectCostStamp<'a> {
+    rects: &'a [IntRect],
+    inclusive: bool,
+    cost: i32,
+    channel: SoftCostChannel,
+}
+
 fn populate_soft_cost_map(
     grid: GridSpec,
     ctx: &EdgeObstacleContext,
     gen_id: u32,
     s: &mut AStarScratch,
 ) {
-    stamp_rect_cost(
-        grid,
-        &ctx.near_rects,
-        true,
-        COST_NEAR_OBSTACLE,
-        gen_id,
-        &mut s.near_mark_gen,
-        &mut s.soft_cost_gen,
-        &mut s.cell_soft_cost,
-    );
-    stamp_rect_cost(
-        grid,
-        &ctx.header_rects,
-        false,
-        COST_CONTAINER_HEADER,
-        gen_id,
-        &mut s.header_mark_gen,
-        &mut s.soft_cost_gen,
-        &mut s.cell_soft_cost,
-    );
     let interior_penalty = if ctx.is_long_reverse_flow {
         COST_UNRELATED_CONTAINER_BACKWARD_INTERIOR
     } else if ctx.is_reverse_flow {
@@ -356,38 +350,47 @@ fn populate_soft_cost_map(
     } else {
         0
     };
-    if interior_penalty > 0 && !ctx.unrelated_container_rects.is_empty() {
-        stamp_rect_cost(
-            grid,
-            &ctx.unrelated_container_rects,
-            false,
-            interior_penalty,
-            gen_id,
-            &mut s.unrelated_mark_gen,
-            &mut s.soft_cost_gen,
-            &mut s.cell_soft_cost,
-        );
+    let passes = [
+        RectCostStamp {
+            rects: &ctx.near_rects,
+            inclusive: true,
+            cost: COST_NEAR_OBSTACLE,
+            channel: SoftCostChannel::Near,
+        },
+        RectCostStamp {
+            rects: &ctx.header_rects,
+            inclusive: false,
+            cost: COST_CONTAINER_HEADER,
+            channel: SoftCostChannel::Header,
+        },
+        RectCostStamp {
+            rects: &ctx.unrelated_container_rects,
+            inclusive: false,
+            cost: interior_penalty,
+            channel: SoftCostChannel::Unrelated,
+        },
+    ];
+    for pass in passes {
+        if pass.cost > 0 && !pass.rects.is_empty() {
+            stamp_rect_cost(grid, gen_id, &pass, s);
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stamp_rect_cost(
-    grid: GridSpec,
-    rects: &[IntRect],
-    inclusive: bool,
-    cost: i32,
-    gen_id: u32,
-    seen_gen: &mut [u32],
-    soft_gen: &mut [u32],
-    cell_soft: &mut [i32],
-) {
+fn stamp_rect_cost(grid: GridSpec, gen_id: u32, stamp: &RectCostStamp<'_>, s: &mut AStarScratch) {
+    let seen_gen = match stamp.channel {
+        SoftCostChannel::Near => &mut s.near_mark_gen,
+        SoftCostChannel::Header => &mut s.header_mark_gen,
+        SoftCostChannel::Unrelated => &mut s.unrelated_mark_gen,
+    };
+    let (soft_gen, cell_soft) = (&mut s.soft_cost_gen, &mut s.cell_soft_cost);
     let gw = grid.w as usize;
-    for r in rects {
+    for r in stamp.rects {
         let gx0 = ((r.x - grid.ox) / grid.step).clamp(0, grid.w - 1);
         let gx1 = ((r.right() - grid.ox) / grid.step + 1).clamp(0, grid.w - 1);
         let gy0 = ((r.y - grid.oy) / grid.step).clamp(0, grid.h - 1);
         let gy1 = ((r.bottom() - grid.oy) / grid.step + 1).clamp(0, grid.h - 1);
-        let (y_min, y_max, x_min, x_max) = if inclusive {
+        let (y_min, y_max, x_min, x_max) = if stamp.inclusive {
             (r.y, r.bottom(), r.x, r.right())
         } else {
             (r.y + 1, r.bottom() - 1, r.x + 1, r.right() - 1)
@@ -412,7 +415,7 @@ fn stamp_rect_cost(
                         0
                     };
                     soft_gen[idx] = gen_id;
-                    cell_soft[idx] = base + cost;
+                    cell_soft[idx] = base + stamp.cost;
                 }
             }
         }

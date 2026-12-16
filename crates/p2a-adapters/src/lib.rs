@@ -4,17 +4,29 @@
 //! wire formats, enforce SSRF/timeout/size-limit/retryability contracts, and redact secrets.
 
 pub mod ai;
+pub mod catalog_sync;
+pub mod clock;
 pub mod cloud;
 pub mod iac_sandbox;
+pub mod shared;
 
 pub use ai::{
-    classify_http_status, AiHttpConfig, GeminiAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
-    DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_MAX_RETRIES, DEFAULT_TOTAL_TIMEOUT_SECS,
-    MAX_PROVIDER_RESPONSE_BYTES,
+    classify_http_status, AiHttpConfig, DefaultAiProviderFactory, DefaultAiProviderProbe,
+    GeminiAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter, DEFAULT_CONNECT_TIMEOUT_SECS,
+    DEFAULT_MAX_RETRIES, DEFAULT_TOTAL_TIMEOUT_SECS, MAX_PROVIDER_RESPONSE_BYTES,
 };
+pub use catalog_sync::{
+    default_icon_cache_dir, load_catalog_from_dir, load_catalog_with_assets_from_dir,
+    sync_official_aws_icons, sync_official_aws_icons_cancellable, write_staged_catalog,
+    CatalogArchiveSyncAdapter, FsIconAssetResolver, IconSyncSummary, OfficialCatalogSyncAdapter,
+    SvgAssetMap, GENERATED_CATALOG_FILENAME,
+};
+pub use clock::OsClock;
 pub use cloud::{
-    aws_live_capabilities, ministack_capabilities, MiniStackDiscoveryAdapter,
-    MockCloudDiscoveryAdapter, MockCloudLogsAdapter,
+    aws_live_capabilities, build_cloud_discovery_by_target_with_profile,
+    build_optional_aws_cloud_ports, ministack_capabilities, DefaultCloudDiscoveryFactory,
+    MiniStackDiscoveryAdapter, MockCloudDiscoveryAdapter, MockCloudLogsAdapter,
+    OptionalAwsCloudPorts, OsAwsProfileDiscovery,
 };
 pub use iac_sandbox::SandboxedIacCliValidator;
 

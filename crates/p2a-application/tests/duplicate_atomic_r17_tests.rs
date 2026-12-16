@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use p2a_application::{
-    ApplicationError, CatalogService, DefaultApprovalPolicy, DuplicateElementsRequest,
-    DuplicatePinRect, DuplicateSnapshotPayload, WorkspaceDocumentService,
+    ApplicationError, ApplyTopologyCommandRequest, CanvasEditService, CatalogService,
+    DefaultApprovalPolicy, DocumentLifecycleService, DuplicateElementsRequest, DuplicatePinRect,
+    DuplicateSnapshotPayload, SaveDocumentRequest,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
-    NeverCancelled, PortError, VersionRepository,
+    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentReadPort, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort,
+    EntropySourcePort, HistoryCursorPort, NeverCancelled, PortError, VersionSnapshotPort,
 };
 use p2a_schema::layout::{
     ContainerLayoutOverride, EdgeLayoutOverride, NodeLayoutOverride, Point2D,
@@ -65,14 +66,7 @@ impl InMemoryRepo {
     fn audit_events(&self) -> Vec<AuditEventRecord> {
         self.audits.lock().map(|g| g.clone()).unwrap_or_default()
     }
-}
-
-impl DocumentRepository for InMemoryRepo {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        let g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
-        Ok(g.get(id).cloned())
-    }
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -101,18 +95,34 @@ impl DocumentRepository for InMemoryRepo {
             updated_at_epoch_secs,
         })
     }
-    fn commit_document_change_atomic(
+}
+
+impl DocumentReadPort for InMemoryRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        let g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
+        Ok(g.get(id).cloned())
+    }
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryRepo {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported("run_cas not configured"));
+        }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut g = self
                 .versions
@@ -138,9 +148,6 @@ impl DocumentRepository for InMemoryRepo {
         }
         Ok(summary)
     }
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut g = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
         let Some(existing) = g.get(id) else {
@@ -151,19 +158,6 @@ impl DocumentRepository for InMemoryRepo {
         }
         g.remove(id);
         Ok(())
-    }
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if run_cas.is_some() {
-            return Err(PortError::not_supported("run_cas not configured"));
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
     }
     fn delete_document_with_receipt_atomic(
         &self,
@@ -179,6 +173,20 @@ impl DocumentRepository for InMemoryRepo {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryRepo {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
     fn apply_history_cursor_transition_atomic(
         &self,
         doc: &ArchitectureDocument,
@@ -187,13 +195,13 @@ impl DocumentRepository for InMemoryRepo {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryRepo {
+impl VersionSnapshotPort for InMemoryRepo {
     fn create_version(
         &self,
         _doc: &ArchitectureDocument,
@@ -221,27 +229,6 @@ impl VersionRepository for InMemoryRepo {
         _version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
         Ok(None)
-    }
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-    fn restore_version(
-        &self,
-        _expected_revision: u64,
-        _document_id: &str,
-        _version_id: &str,
-        _actor: &str,
-        _now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        Err(PortError::not_supported("unused"))
     }
 }
 
@@ -444,21 +431,23 @@ fn duplicate_elements_atomic_preserves_100pct_canonical_fields_pins_and_single_r
     let repo = InMemoryRepo::new();
     let entropy = SeqEntropy(std::sync::atomic::AtomicU8::new(1));
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let lifecycle =
+        DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let ws = CanvasEditService::new(lifecycle.clone());
     let catalog = embedded_catalog()?;
     let guard = verifier();
     let doc = rich_doc()?;
 
-    ws.save_document(
-        None,
-        &doc,
-        &catalog,
-        &ApprovalActor::CanvasUser,
-        "init rich doc",
-        None,
-        &guard,
-        1_700_000_000,
-    )?;
+    lifecycle.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::CanvasUser,
+        summary: "init rich doc",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_700_000_000,
+    })?;
     let initial_versions = repo.version_count(&doc.meta.id);
     let initial_audits = repo.audit_events().len();
 
@@ -598,21 +587,23 @@ fn cross_page_snapshot_paste_clears_uncopied_parent_with_fidelity_warning_and_ro
     let repo = InMemoryRepo::new();
     let entropy = SeqEntropy(std::sync::atomic::AtomicU8::new(1));
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let lifecycle =
+        DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let ws = CanvasEditService::new(lifecycle.clone());
     let catalog = embedded_catalog()?;
     let guard = verifier();
     let doc = rich_doc()?;
 
-    ws.save_document(
-        None,
-        &doc,
-        &catalog,
-        &ApprovalActor::CanvasUser,
-        "init",
-        None,
-        &guard,
-        1_700_000_000,
-    )?;
+    lifecycle.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::CanvasUser,
+        summary: "init",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_700_000_000,
+    })?;
 
     let c_orig = doc.pages[0]
         .topology
@@ -788,7 +779,9 @@ fn update_edge_duplicate_returns_authoritative_app_duplicate_edge(
     let repo = InMemoryRepo::new();
     let entropy = SeqEntropy(std::sync::atomic::AtomicU8::new(1));
     let policy = DefaultApprovalPolicy;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let lifecycle =
+        DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let ws = CanvasEditService::new(lifecycle.clone());
     let catalog = embedded_catalog()?;
     let guard = verifier();
     let mut doc = rich_doc()?;
@@ -805,16 +798,16 @@ fn update_edge_duplicate_returns_authoritative_app_duplicate_edge(
         simulation_action: None,
     });
 
-    ws.save_document(
-        None,
-        &doc,
-        &catalog,
-        &ApprovalActor::CanvasUser,
-        "init",
-        None,
-        &guard,
-        1_700_000_000,
-    )?;
+    lifecycle.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::CanvasUser,
+        summary: "init",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_700_000_000,
+    })?;
     let topo_fp = fingerprint_topology(&doc)?;
     let patch = TopologyPatch {
         patch_kind: "topology".to_string(),
@@ -838,16 +831,16 @@ fn update_edge_duplicate_returns_authoritative_app_duplicate_edge(
             },
         }],
     };
-    let err = ws.apply_topology_command(
-        &doc.meta.id,
-        0,
-        &patch,
-        &catalog,
-        &ApprovalActor::CanvasUser,
-        None,
-        &guard,
-        1_700_000_010,
-    );
+    let err = ws.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 0,
+        patch: &patch,
+        catalog: &catalog,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_700_000_010,
+    });
     assert!(matches!(
         err,
         Err(ApplicationError::Conflict {

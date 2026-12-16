@@ -81,7 +81,20 @@ const MOCK_LAYOUT: LayoutResult = {
 };
 
 function createStubClient(hasInitialDoc = false): LocalCanvasApiClient {
-  const client = new LocalCanvasApiClient("http://127.0.0.1:47831", "test-token");
+  const client = new LocalCanvasApiClient({
+    json: {
+      requestJson: vi.fn().mockRejectedValue(new Error("Unexpected unmocked requestJson in App.test.tsx"))
+    },
+    binary: {
+      requestArrayBuffer: vi.fn().mockRejectedValue(new Error("Unexpected unmocked requestArrayBuffer in App.test.tsx"))
+    },
+    events: {
+      subscribeEvents: vi.fn(() => () => undefined)
+    },
+    icons: {
+      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
+    }
+  });
   vi.spyOn(client, "subscribeEvents").mockReturnValue(() => undefined);
   vi.spyOn(client, "getHealth").mockResolvedValue({
     api_version: "1",
@@ -566,7 +579,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() =>
       expect(saveSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          document_revision: 2,
+          document_revision: 1,
           meta: expect.objectContaining({ id: "aws_sample", title: "Core VPC Platform" })
         }),
         1,
@@ -775,8 +788,9 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    // Select node "alb" via Outline sidebar so selection state is active in App.tsx.
-    fireEvent.click(screen.getByTestId("dock-outline"));
+    // Select node "alb" via Panels menu -> Outline so selection state is active in App.tsx.
+    fireEvent.click(screen.getByTestId("dock-panel"));
+    fireEvent.click(screen.getByTestId("panel-menu-outline"));
     fireEvent.click(await screen.findByRole("button", { name: /Application LB/i }));
 
     fireEvent.click(screen.getByTestId("dock-ai"));
@@ -914,11 +928,11 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(aside.className).toContain("w-[356px]");
 
     // Switching to Light updates data-theme token attribute to "light".
-    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
+    fireEvent.click(screen.getByTestId("dock-tools"));
     fireEvent.click(await screen.findByRole("radio", { name: /^Light$/i }));
     expect(aside.closest("[data-theme]")?.getAttribute("data-theme")).toBe("light");
     fireEvent.click(screen.getByRole("radio", { name: /^System$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
+    fireEvent.click(screen.getByTestId("dock-tools"));
 
     // Clicking a starter prompt card fills the prompt and Ctrl+Enter submits.
     fireEvent.click(screen.getByRole("button", { name: /Add Redis Cache/i }));
@@ -1104,7 +1118,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(cfImg.className).not.toContain("invert");
 
     // Switch to Light mode -> neither Users nor CloudFront inverts.
-    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
+    fireEvent.click(screen.getByTestId("dock-tools"));
     fireEvent.click(screen.getByRole("radio", { name: /^Light$/i }));
     await waitFor(() => expect(usersImg.getAttribute("data-icon-inverted")).toBeNull());
     expect(usersImg.className).not.toContain("invert");
@@ -1861,10 +1875,11 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    // Switch to Page 2, inspect Outline, select worker_p2, edit label in PropertiesPanel.
+    // Switch to Page 2, inspect Panels -> Outline, select worker_p2, edit label in PropertiesPanel.
     fireEvent.click(await screen.findByTestId("page-tab-page_2"));
-    await waitFor(() => expect(screen.queryByTestId("dock-outline")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("dock-outline"));
+    await waitFor(() => expect(screen.queryByTestId("dock-panel")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("dock-panel"));
+    fireEvent.click(screen.getByTestId("panel-menu-outline"));
 
     const outlineDrawer = await screen.findByLabelText("AWS Catalog and Outline Drawer");
     expect(await within(outlineDrawer).findByText("Page2 Worker")).toBeTruthy();
@@ -2295,8 +2310,9 @@ describe("App Workbench UI (Sprint 1)", () => {
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
 
-    // Select edge from OutlinePanel -> lazy EdgePropertiesForm opens.
-    fireEvent.click(screen.getByTestId("dock-outline"));
+    // Select edge from Panels -> OutlinePanel -> lazy EdgePropertiesForm opens.
+    fireEvent.click(screen.getByTestId("dock-panel"));
+    fireEvent.click(screen.getByTestId("panel-menu-outline"));
     fireEvent.click(await screen.findByTestId("outline-edge-e_alb_ecs"));
 
     const inspector = await screen.findByLabelText("Properties Inspector Drawer");
@@ -3404,8 +3420,9 @@ describe("App Workbench UI (Sprint 1)", () => {
     fireEvent.click((await screen.findAllByText("AWS Sample Architecture"))[0]);
     expect(await screen.findByTestId("architecture-canvas")).toBeTruthy();
 
-    // Auto-Layout dock button must render its own node-connector icon distinct from AI Architect sparkles.
+    // Auto-Layout inside Canvas Tools menu must render its own node-connector icon distinct from AI Architect sparkles.
     const aiIconPath = screen.getByTestId("dock-ai").querySelector("path")?.getAttribute("d");
+    fireEvent.click(screen.getByTestId("dock-tools"));
     const autoLayoutIconPath = screen.getByTestId("dock-auto-layout").querySelector("path")?.getAttribute("d");
     expect(aiIconPath).toBeTruthy();
     expect(autoLayoutIconPath).toBeTruthy();

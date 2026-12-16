@@ -98,31 +98,9 @@ fn capability_entry_supports_mcp_app(entry: Option<&Value>) -> bool {
     }
 }
 
-/// Maps inspection/proposal tools to their read-only MCP App UI resource URI.
+/// Maps inspection/proposal tools to their read-only MCP App UI resource URI from `MCP_TOOL_REGISTRY`.
 pub fn ui_resource_uri_for_tool(tool_name: &str) -> Option<&'static str> {
-    match tool_name {
-        "p2a_get_topology" | "p2a_render_preview_image" | "p2a_render_layout_summary" => {
-            Some(UI_URI_DIAGRAM_VIEWER)
-        }
-        "p2a_get_proposal"
-        | "p2a_propose_topology_patch"
-        | "p2a_propose_ai_edit"
-        | "p2a_propose_page_change"
-        | "p2a_generate_architecture_preview"
-        | "p2a_preview_finding_autofix"
-        | "p2a_compare_workspace_drift"
-        | "p2a_propose_diagram_to_iac"
-        | "p2a_propose_iac_to_diagram"
-        | "p2a_request_restore_version"
-        | "p2a_request_delete_document"
-        | "p2a_import_iac_preview"
-        | "p2a_import_cloudformation_preview"
-        | "p2a_import_drawio_preview"
-        | "p2a_import_document_preview"
-        | "p2a_discover_preview"
-        | "p2a_compare_sources" => Some(UI_URI_PROPOSAL_DIFF),
-        _ => None,
-    }
+    crate::tools::find_tool_entry(tool_name).and_then(|entry| entry.ui_resource_uri)
 }
 
 /// Returns `_meta` (`ui` and optional `com.google.antigravity/ui` `aux_pane`) for UI-linked tools.

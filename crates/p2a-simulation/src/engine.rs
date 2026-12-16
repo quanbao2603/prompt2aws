@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use p2a_catalog::CatalogRegistry;
 use p2a_ports::CancellationCheck;
 use p2a_schema::model::NodeSimProfile;
 use p2a_schema::profiles::{SimulationRun, SimulationRunStatus};
@@ -10,6 +11,7 @@ use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocume
 
 use crate::error::SimulationError;
 use crate::metrics::{finalize_simulation_run, SimulationOutcome, SimulationProvenance};
+use crate::profiles::{baseline_catalog, SimulationProfileRegistry};
 use crate::routing::{build_simulation_graph, SimulationGraph};
 use crate::runner_support::{compute_run_id, resolve_page, validate_config, SimEvent, XorShift64};
 use crate::{SimulationConfig, MAX_HOP_DEPTH, MAX_TRACE_SAMPLES};
@@ -28,10 +30,42 @@ struct SimulationRunner<'a> {
     outcome: SimulationOutcome,
 }
 
-/// Runs a deterministic, bounded discrete-event simulation on `doc` without mutating it.
+/// Runs a deterministic, bounded discrete-event simulation using the baseline embedded [`CatalogRegistry`].
 pub fn simulate_architecture(
     doc: &ArchitectureDocument,
     config: &SimulationConfig,
+    cancel: &dyn CancellationCheck,
+) -> Result<SimulationRun, SimulationError> {
+    let catalog = baseline_catalog()?;
+    simulate_architecture_with_catalog(doc, config, catalog, cancel)
+}
+
+/// Runs a deterministic, bounded discrete-event simulation driven by an injected [`CatalogRegistry`] (`S3-1`).
+pub fn simulate_architecture_with_catalog(
+    doc: &ArchitectureDocument,
+    config: &SimulationConfig,
+    catalog: &CatalogRegistry,
+    cancel: &dyn CancellationCheck,
+) -> Result<SimulationRun, SimulationError> {
+    let profiles = SimulationProfileRegistry::from_catalog(catalog);
+    simulate_architecture_inner(doc, config, &profiles, Some(catalog), cancel)
+}
+
+/// Runs a deterministic, bounded discrete-event simulation using a custom [`SimulationProfileRegistry`] (`S3-3`).
+pub fn simulate_architecture_with_registry(
+    doc: &ArchitectureDocument,
+    config: &SimulationConfig,
+    profiles: &SimulationProfileRegistry,
+    cancel: &dyn CancellationCheck,
+) -> Result<SimulationRun, SimulationError> {
+    simulate_architecture_inner(doc, config, profiles, None, cancel)
+}
+
+fn simulate_architecture_inner(
+    doc: &ArchitectureDocument,
+    config: &SimulationConfig,
+    profiles: &SimulationProfileRegistry,
+    catalog: Option<&CatalogRegistry>,
     cancel: &dyn CancellationCheck,
 ) -> Result<SimulationRun, SimulationError> {
     validate_config(config)?;
@@ -43,7 +77,13 @@ pub fn simulate_architecture(
     })?;
     let run_id = compute_run_id(&canonical.meta.id, &topo_fp, config);
 
-    let graph = build_simulation_graph(&canonical, page, config.include_control_flow);
+    let graph = build_simulation_graph(
+        &canonical,
+        page,
+        config.include_control_flow,
+        profiles,
+        catalog,
+    );
     let mut runner = SimulationRunner::new(&graph, config);
     runner.seed_initial_requests();
     runner.run_until_done(cancel);
@@ -370,7 +410,14 @@ mod tests {
         let doc = parse_yaml("schema_version: 1\nmeta: { id: 'd', title: 'D' }\npages: [{ id: 'p', name: 'P', topology: { nodes: [{ id: 'n', kind: 'service', label: 'N', simulation: { enabled: true, latency_ms: 0.5, concurrency_limit: 5, cold_start_enabled: false } }] } }]")?;
         let can = canonicalize_document(&doc);
         let cfg = SimulationConfig::default();
-        let graph = build_simulation_graph(&can, &can.pages[0], cfg.include_control_flow);
+        let profiles = SimulationProfileRegistry::new();
+        let graph = build_simulation_graph(
+            &can,
+            &can.pages[0],
+            cfg.include_control_flow,
+            &profiles,
+            None,
+        );
         let mut runner = SimulationRunner::new(&graph, &cfg);
         runner.seed_initial_requests();
         runner.run_until_done(&NeverCancelled);

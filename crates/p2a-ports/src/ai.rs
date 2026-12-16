@@ -1,5 +1,7 @@
 //! Pure `AiProviderPort` contract (zero HTTP, OS, or Tokio runtime dependencies).
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,11 +24,15 @@ pub struct AiProviderCapabilities {
     pub supports_structured_json: bool,
     pub supports_vision: bool,
     pub supports_tool_calls: bool,
+    pub supports_streaming: bool,
     pub max_context_bytes: usize,
     pub max_output_tokens: u32,
     pub network_state: NetworkState,
     pub data_residency: String,
 }
+
+/// Canonical `provider_options` key specifying AWS region for AWS-backed providers (`bedrock`).
+pub const AI_PROVIDER_OPTION_AWS_REGION: &str = "aws_region";
 
 /// Allowed MIME types for Vision / Image-to-Architecture uploads.
 pub const ALLOWED_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
@@ -189,39 +195,44 @@ pub trait AiDeltaSink: Send + Sync {
     fn on_delta(&self, delta: &str);
 }
 
-/// Single-purpose outbound port for structured LLM completions.
-pub trait AiProviderPort: Send + Sync {
-    fn provider_id(&self) -> &str;
-    fn capabilities(&self) -> AiProviderCapabilities;
+/// Execution telemetry and optional streaming hooks supplied to `AiProviderPort::complete` (`ADR-023`).
+#[derive(Clone, Default)]
+pub struct AiExecutionHooks {
+    pub observer: Option<Arc<dyn AiRetryObserver>>,
+    pub delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    pub require_streaming: bool,
+}
 
-    fn complete_structured<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>>;
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        _observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured(request, cancel)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        let _ = delta_sink;
-        self.complete_structured_with_observer(request, cancel, observer)
+impl fmt::Debug for AiExecutionHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiExecutionHooks")
+            .field("has_observer", &self.observer.is_some())
+            .field("has_delta_sink", &self.delta_sink.is_some())
+            .field("require_streaming", &self.require_streaming)
+            .finish()
     }
 }
 
-/// Bounded connectivity probe request for an AI provider (`P1-3`).
+/// Single-purpose outbound port for structured LLM completions (`ADR-023`).
+pub trait AiProviderPort: Send + Sync {
+    /// Returns the canonical provider slug (e.g. `"openai"`, `"gemini"`).
+    fn provider_id(&self) -> &str;
+
+    /// Returns static capability flags for this provider + active model.
+    fn capabilities(&self) -> AiProviderCapabilities;
+
+    /// Executes a structured completion with optional retry observer and streaming delta sink.
+    /// Implementors that do not support streaming MUST return `PortError::not_supported` when
+    /// `hooks.require_streaming` is `true` instead of silently ignoring `hooks.delta_sink`.
+    fn complete<'a>(
+        &'a self,
+        request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
+        cancel: &'a dyn CancellationCheck,
+    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>>;
+}
+
+/// Bounded connectivity probe request for an AI provider (`P1-3`, `ADR-023`).
 ///
 /// Intentionally does not implement `Serialize`/`Deserialize` because it may hold
 /// an ephemeral zeroizing `api_key_override` (`AGENTS.md` §7.3).
@@ -229,11 +240,10 @@ pub trait AiProviderPort: Send + Sync {
 pub struct AiProbeRequest {
     pub provider: String,
     pub model: Option<String>,
-    pub ollama_endpoint: Option<String>,
-    pub custom_base_url: Option<String>,
-    pub aws_region: Option<String>,
+    pub endpoint_override: Option<String>,
+    pub provider_options: BTreeMap<String, String>,
     pub api_key_override: Option<SecretString>,
-    /// When `true`, falls back to the wired `SecretStore` if `api_key_override` is `None`.
+    /// When `true`, falls back to the wired `SecretReader` if `api_key_override` is `None`.
     pub allow_default_secret_store: bool,
 }
 
@@ -257,7 +267,7 @@ pub trait AiProviderProbePort: Send + Sync {
     ) -> BoxFuture<'a, Result<AiProbeResponse, PortError>>;
 }
 
-/// Request specifying an AI provider adapter to build via `AiProviderFactoryPort` (`P1-3`).
+/// Request specifying an AI provider adapter to build via `AiProviderFactoryPort` (`P1-3`, `ADR-023`).
 ///
 /// Intentionally does not implement `Serialize`/`Deserialize` because it may carry
 /// an ephemeral zeroizing `api_key_override` (`AGENTS.md` §7.3).
@@ -265,24 +275,27 @@ pub trait AiProviderProbePort: Send + Sync {
 pub struct AiProviderBuildRequest {
     pub provider: String,
     pub model: Option<String>,
-    pub ollama_endpoint: Option<String>,
-    pub custom_base_url: Option<String>,
-    pub aws_region: Option<String>,
+    pub endpoint_override: Option<String>,
+    pub provider_options: BTreeMap<String, String>,
     pub api_key_override: Option<SecretString>,
-    /// When `true`, falls back to the wired `SecretStore` if `api_key_override` is `None`.
+    /// When `true`, falls back to the wired `SecretReader` if `api_key_override` is `None`.
     pub allow_default_secret_store: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub max_output_tokens: Option<u32>,
 }
 
 /// Single-purpose factory port building `Arc<dyn AiProviderPort>` without exposing concrete
-/// outbound adapter types to `p2a-application` or inbound apps (`P1-3`).
+/// outbound adapter types to `p2a-application` or inbound apps (`P1-3`, `ADR-023`).
 pub trait AiProviderFactoryPort: Send + Sync {
+    /// Builds a ready-to-call AI provider instance for `req`.
     fn build_provider(
         &self,
         req: &AiProviderBuildRequest,
     ) -> Result<Arc<dyn AiProviderPort>, PortError>;
+}
 
+/// Single-purpose port normalizing and SSRF-validating custom AI endpoint URLs (`ADR-023`).
+pub trait EndpointUrlValidatorPort: Send + Sync {
     /// Normalizes and validates an outbound endpoint URL for `protocol` under the active
     /// SSRF policy without exposing outer network-policy types to pure crates.
     fn normalize_and_validate_endpoint(

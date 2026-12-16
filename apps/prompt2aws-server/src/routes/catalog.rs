@@ -1,7 +1,5 @@
 //! AWS service/icon catalog search, official icon sync, and sanitized SVG icon asset routes.
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -11,15 +9,15 @@ use p2a_ports::PortErrorCategory;
 
 use crate::dto::{ApiError, CatalogSearchQuery, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 pub async fn catalog_search_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Query(query): Query<CatalogSearchQuery>,
 ) -> Json<serde_json::Value> {
     let limit = query.limit.unwrap_or(28).clamp(1, 1000);
-    let catalog = state.services.catalog.snapshot();
-    let hits = state.services.catalog.search_or_browse(&query.q, limit);
+    let catalog = app.catalog().snapshot();
+    let hits = app.catalog().search_or_browse(&query.q, limit);
     Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "asset_mode": catalog.asset_mode().as_str(),
@@ -34,9 +32,9 @@ pub async fn catalog_search_handler(
 /// metadata (`description`, `short_label`, `semantic_tags`), quick-connect slugs, and built-in
 /// container presets (`P0-8`, `P3-1`).
 pub async fn catalog_metadata_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Json<serde_json::Value> {
-    let meta = state.services.catalog.metadata();
+    let meta = app.catalog().metadata();
     Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "container_allowed_parents": meta.container_allowed_parents,
@@ -47,9 +45,10 @@ pub async fn catalog_metadata_handler(
 }
 
 pub async fn catalog_sync_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let summary =
@@ -68,7 +67,7 @@ pub async fn catalog_sync_handler(
                 other => ApiError::from_app(other),
             })?;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "catalog_synced",
         serde_json::json!({
             "asset_mode": summary.asset_mode,
@@ -84,10 +83,10 @@ pub async fn catalog_sync_handler(
 }
 
 pub async fn catalog_icon_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(asset_path): AxumPath<String>,
 ) -> Response {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let resolved =
         tokio::task::spawn_blocking(move || services.catalog.resolve_icon_svg(&asset_path)).await;
 

@@ -26,12 +26,15 @@ pub(super) fn apply_boundary_rules(
     let mut containers = collect_effective_containers(base_page, patch);
 
     if ctx.mode.allows_boundary_creation() {
-        super::evidence::create_evidence_backed_boundaries(
+        let env = super::evidence::BoundaryEvidenceEnv {
             base_page,
-            patch,
             catalog,
             ctx,
             redactor,
+        };
+        super::evidence::create_evidence_backed_boundaries(
+            &env,
+            patch,
             report,
             &mut containers,
             &mut hygiene_created,

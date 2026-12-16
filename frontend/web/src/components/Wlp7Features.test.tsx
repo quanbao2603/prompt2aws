@@ -9,7 +9,8 @@ import type {
   VersionDiffResponseDto
 } from "../api/types";
 import { App } from "../App";
-import { buildFindingAiPatchPrompt, FindingsWorkbenchView } from "./governance/FindingsView";
+import { FindingsWorkbenchView } from "./governance/FindingsView";
+import { buildFindingAiPatchPrompt } from "./governance/promptPreset";
 import { buildVersionPreviewDiff, VersionHistoryModal } from "./VersionHistoryModal";
 
 class MockResizeObserver {

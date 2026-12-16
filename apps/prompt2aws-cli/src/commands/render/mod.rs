@@ -15,12 +15,12 @@ use p2a_schema::ArchitectureDocument;
 use crate::commands::input::{parse_document_bytes, InputTarget, InputTargetArgs};
 use crate::commands::output::load_document_with_global;
 use crate::commands::watch::{
-    run_doc_watch_with_ctrl_c, run_watch_with_ctrl_c, DEFAULT_WATCH_DEBOUNCE_MS,
+    run_doc_watch_with_ctrl_c, run_watch_with_ctrl_c, WatchLoopOptions, DEFAULT_WATCH_DEBOUNCE_MS,
     DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_DEBOUNCE_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_DEBOUNCE_MS,
     MIN_WATCH_INTERVAL_MS,
 };
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliOutputWriter, CliReadAccess};
 
 pub use formats::{CliExportFormat, EdgeRoutingArg, ThemePresetArg};
 use output::{
@@ -108,12 +108,17 @@ pub struct RenderArgs {
 }
 
 pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let approved_svg = match args.debug_svg.as_deref() {
-        Some(path) => {
-            Some(runtime.prepare_output_file(path, args.yes, false, "write debug SVG")?)
+    let runtime = composition::build_compute_runtime(global)?;
+    let writer = args
+        .debug_svg
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
+    let approved_svg = match (writer.as_ref(), args.debug_svg.as_deref()) {
+        (Some(w), Some(path)) => {
+            Some(w.prepare_output_file(path, args.yes, false, "write debug SVG")?)
         }
-        None => None,
+        _ => None,
     };
     let input_target = args.target.resolve()?;
     let doc = load_document_with_global(input_target, global)?;
@@ -127,7 +132,7 @@ pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     request.validator_options.include_best_practices = true;
 
     let rendered = runtime
-        .services
+        .read_services()
         .render_architecture(&doc, &request, &NeverCancelled)
         .map_err(|err| map_layout_app_error(err, global.suppress_stderr_text()))?;
 
@@ -136,12 +141,12 @@ pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         runtime.is_quiet(),
     );
 
-    if let Some(svg_path) = approved_svg.as_deref() {
+    if let (Some(w), Some(svg_path)) = (writer.as_ref(), approved_svg.as_deref()) {
         let first = rendered.layouts.first().ok_or_else(|| {
             CliFailure::runtime("document produced zero pages for debug SVG output")
         })?;
         let svg_text = render_debug_svg(first);
-        runtime.write_file_atomic(svg_path, svg_text.as_bytes())?;
+        w.write_file_atomic(svg_path, svg_text.as_bytes())?;
     }
 
     let hard_violations: usize = rendered
@@ -159,60 +164,34 @@ pub fn run_layout(args: LayoutArgs, global: &GlobalCliArgs) -> Result<(), CliFai
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct RenderTargets<'a> {
+    writer: Option<&'a CliOutputWriter>,
+    outs: &'a [PathBuf],
+    dir: Option<&'a Path>,
+    manifest: Option<&'a Path>,
+}
+
 fn render_loaded_document(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
-    approved_outs: &[PathBuf],
-    approved_dir: Option<&Path>,
-    approved_manifest: Option<&Path>,
+    targets: RenderTargets<'_>,
     suppress_stderr: bool,
 ) -> Result<(), CliFailure> {
-    if args.format.len() == 1 {
-        let fmt = args.format[0];
-        let out_path = approved_outs.first().map(PathBuf::as_path);
-        let meta = if let Some(dir) = approved_dir {
-            run_all_pages_export(runtime, doc, args, fmt, dir)?
-        } else if let Some((bundle_format, page_format, ext)) = fmt.as_zip_bundle() {
-            run_zip_bundle_export(
-                runtime,
-                doc,
-                args,
-                out_path,
-                bundle_format,
-                page_format,
-                ext,
-            )?
-        } else if let Some(canonical_fmt) = fmt.as_canonical_doc() {
-            run_canonical_doc_export(
-                runtime,
-                doc,
-                args,
-                fmt,
-                out_path,
-                canonical_fmt,
-                suppress_stderr,
-            )?
-        } else {
-            run_single_page_export(runtime, doc, args, fmt, out_path, suppress_stderr)?
-        };
-        if let Some(manifest_path) = approved_manifest {
-            write_render_manifest(runtime, doc, args, &meta, manifest_path)?;
-        }
-        return Ok(());
-    }
-
     let mut last_meta = None;
     for (idx, &fmt) in args.format.iter().enumerate() {
-        let out_path = approved_outs.get(idx).map(PathBuf::as_path);
-        let meta = if let Some(dir) = approved_dir {
-            run_all_pages_export(runtime, doc, args, fmt, dir)?
+        let out_target = targets
+            .writer
+            .zip(targets.outs.get(idx).map(PathBuf::as_path));
+        let meta = if let (Some(w), Some(dir)) = (targets.writer, targets.dir) {
+            run_all_pages_export(runtime, w, doc, args, fmt, dir)?
         } else if let Some((bundle_format, page_format, ext)) = fmt.as_zip_bundle() {
             run_zip_bundle_export(
                 runtime,
                 doc,
                 args,
-                out_path,
+                out_target,
                 bundle_format,
                 page_format,
                 ext,
@@ -223,17 +202,19 @@ fn render_loaded_document(
                 doc,
                 args,
                 fmt,
-                out_path,
+                out_target,
                 canonical_fmt,
                 suppress_stderr,
             )?
         } else {
-            run_single_page_export(runtime, doc, args, fmt, out_path, suppress_stderr)?
+            run_single_page_export(runtime, doc, args, fmt, out_target, suppress_stderr)?
         };
         last_meta = Some(meta);
     }
-    if let (Some(manifest_path), Some(meta)) = (approved_manifest, last_meta.as_ref()) {
-        write_render_manifest(runtime, doc, args, meta, manifest_path)?;
+    if let (Some(w), Some(manifest_path), Some(meta)) =
+        (targets.writer, targets.manifest, last_meta.as_ref())
+    {
+        write_render_manifest(w, doc, args, meta, manifest_path)?;
     }
     Ok(())
 }
@@ -306,12 +287,17 @@ pub fn run_render(
         ));
     }
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
+    let writer = ((!args.all_pages && args.out.is_some())
+        || args.out_dir.is_some()
+        || args.manifest.is_some())
+    .then(|| composition::build_output_writer(global))
+    .transpose()?;
     let mut approved_outs = Vec::new();
     if !args.all_pages {
-        if let Some(base_out) = args.out.as_deref() {
+        if let (Some(w), Some(base_out)) = (writer.as_ref(), args.out.as_deref()) {
             if args.format.len() == 1 {
-                approved_outs.push(runtime.prepare_output_file(
+                approved_outs.push(w.prepare_output_file(
                     base_out,
                     args.yes,
                     false,
@@ -320,7 +306,7 @@ pub fn run_render(
             } else {
                 for &fmt in &args.format {
                     let derived = derive_multi_format_out_path(base_out, fmt);
-                    approved_outs.push(runtime.prepare_output_file(
+                    approved_outs.push(w.prepare_output_file(
                         &derived,
                         args.yes,
                         false,
@@ -330,23 +316,20 @@ pub fn run_render(
             }
         }
     }
-    let approved_dir = match args.out_dir.as_deref() {
-        Some(dir) => Some(runtime.prepare_output_dir(
-            dir,
-            args.yes,
-            false,
-            "write multi-page export directory",
-        )?),
-        None => None,
+    let approved_dir = match (writer.as_ref(), args.out_dir.as_deref()) {
+        (Some(w), Some(dir)) => {
+            Some(w.prepare_output_dir(dir, args.yes, false, "write multi-page export directory")?)
+        }
+        _ => None,
     };
-    let approved_manifest = match args.manifest.as_deref() {
-        Some(path) => Some(runtime.prepare_output_file(
+    let approved_manifest = match (writer.as_ref(), args.manifest.as_deref()) {
+        (Some(w), Some(path)) => Some(w.prepare_output_file(
             path,
             args.yes,
             false,
             "write render provenance manifest",
         )?),
-        None => None,
+        _ => None,
     };
     if let Some(man_p) = approved_manifest.as_deref() {
         if approved_outs.iter().any(|p| p == man_p) {
@@ -356,29 +339,29 @@ pub fn run_render(
         }
     }
 
+    let targets = RenderTargets {
+        writer: writer.as_ref(),
+        outs: &approved_outs,
+        dir: approved_dir.as_deref(),
+        manifest: approved_manifest.as_deref(),
+    };
     let suppress_stderr = global.suppress_stderr_text();
     if args.watch {
         match resolved_target {
             ResolvedRenderTarget::Input(InputTarget::File(path)) => {
                 let watch_path = path.to_path_buf();
                 return run_watch_with_ctrl_c(
-                    &watch_path,
-                    args.interval_ms,
-                    args.debounce_ms,
-                    false,
-                    suppress_stderr,
+                    WatchLoopOptions {
+                        path: &watch_path,
+                        interval_ms: args.interval_ms,
+                        debounce_ms: args.debounce_ms,
+                        is_validate_mode: false,
+                        suppress_stderr_text: suppress_stderr,
+                    },
                     tokio_rt,
                     |bytes| {
                         let doc = parse_document_bytes(bytes, Some(&watch_path))?;
-                        render_loaded_document(
-                            &runtime,
-                            &doc,
-                            &args,
-                            &approved_outs,
-                            approved_dir.as_deref(),
-                            approved_manifest.as_deref(),
-                            suppress_stderr,
-                        )
+                        render_loaded_document(&runtime, &doc, &args, targets, suppress_stderr)
                     },
                 );
             }
@@ -390,17 +373,7 @@ pub fn run_render(
                     false,
                     suppress_stderr,
                     tokio_rt,
-                    |doc| {
-                        render_loaded_document(
-                            &runtime,
-                            doc,
-                            &args,
-                            &approved_outs,
-                            approved_dir.as_deref(),
-                            approved_manifest.as_deref(),
-                            suppress_stderr,
-                        )
-                    },
+                    |doc| render_loaded_document(&runtime, doc, &args, targets, suppress_stderr),
                 );
             }
             _ => unreachable_watch_guard()?,
@@ -413,15 +386,7 @@ pub fn run_render(
         }
         ResolvedRenderTarget::Proposal(pid) => load_proposal_preview_document(pid, global)?,
     };
-    render_loaded_document(
-        &runtime,
-        &doc,
-        &args,
-        &approved_outs,
-        approved_dir.as_deref(),
-        approved_manifest.as_deref(),
-        suppress_stderr,
-    )
+    render_loaded_document(&runtime, &doc, &args, targets, suppress_stderr)
 }
 
 fn unreachable_watch_guard() -> Result<(), CliFailure> {

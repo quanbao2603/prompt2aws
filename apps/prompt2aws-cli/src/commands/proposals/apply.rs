@@ -8,16 +8,9 @@ use p2a_ports::ApprovalActor;
 
 use super::{check_read_existing_db_ready, ApproveProposalArgs, RejectProposalArgs};
 use crate::commands::format_utils::format_utc_iso_and_ttl;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
-
-fn generate_csprng_nonce() -> Result<String, CliFailure> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CliFailure::runtime(format!("OS CSPRNG failed generating nonce: {err}")))?;
-    Ok(hex::encode(bytes))
-}
+use crate::composition::{self, CliWorkspaceReadAccess as _};
 
 fn confirm_proposal_prompt(
     summary: &ProposalInspectionSummary,
@@ -53,7 +46,7 @@ pub(super) fn run_approve(
     args: ApproveProposalArgs,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_read_existing_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!(
             "proposal '{}' not found (workspace database not initialized)",
@@ -62,7 +55,7 @@ pub(super) fn run_approve(
     }
     let now = unix_now_secs();
     let summary = ro
-        .services
+        .workspace_read_services()
         .get_proposal_summary(&args.proposal_id, args.doc.as_deref(), now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
@@ -73,8 +66,12 @@ pub(super) fn run_approve(
     };
     confirm_proposal_prompt(&summary, verb, args.yes, now, global.suppress_stderr_text())?;
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let nonce = generate_csprng_nonce()?;
+    let runtime = composition::build_writable_runtime(global)?;
+    let nonce = runtime
+        .services()
+        .auth_model()
+        .random_nonce_hex()
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     let decision = if args.mark_only {
         McpProposalDecision::MarkApproved { nonce }
     } else {
@@ -85,7 +82,8 @@ pub(super) fn run_approve(
     };
 
     let outcome = runtime
-        .services
+        .services()
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: args.proposal_id.clone(),
             document_id: args.doc.clone(),
@@ -146,7 +144,7 @@ pub(super) fn run_reject(
     args: RejectProposalArgs,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_read_existing_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!(
             "proposal '{}' not found (workspace database not initialized)",
@@ -155,7 +153,7 @@ pub(super) fn run_reject(
     }
     let now = unix_now_secs();
     let summary = ro
-        .services
+        .workspace_read_services()
         .get_proposal_summary(&args.proposal_id, args.doc.as_deref(), now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
@@ -167,9 +165,10 @@ pub(super) fn run_reject(
         global.suppress_stderr_text(),
     )?;
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let outcome = runtime
-        .services
+        .services()
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: args.proposal_id.clone(),
             document_id: args.doc,

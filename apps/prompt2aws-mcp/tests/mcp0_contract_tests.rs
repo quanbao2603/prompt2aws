@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::process::Command;
-use std::sync::Arc;
 
 use p2a_application::SampleDocumentService;
 use p2a_infrastructure::AppContainer;
@@ -62,7 +61,7 @@ fn setup_custom_session(label: &str, config: McpSessionConfig) -> (McpSession, s
             .unwrap_or_else(|| unreachable!());
         doc.meta.id = format!("doc_{suffix}");
         doc.meta.title = format!("Doc {suffix}");
-        let _ = services.save_document(
+        let _ = services.document_commands().save_document(
             None,
             &doc,
             &ApprovalActor::CliUser,
@@ -71,9 +70,7 @@ fn setup_custom_session(label: &str, config: McpSessionConfig) -> (McpSession, s
             1_700_000_000,
         );
     }
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let session = McpSession::with_config(services, writer, None, config);
     (session, dir)
 }

@@ -1,7 +1,7 @@
 //! Bounded deterministic architecture simulation use-case service (`P0-6`, `P1-3`).
 //!
 //! Validates the document against the live `CatalogService` snapshot before invoking
-//! `p2a_simulation::simulate_architecture` with cooperative cancellation and full provenance.
+//! `p2a_simulation::simulate_architecture_with_catalog` with cooperative cancellation and full provenance.
 //! Pure core (zero OS, network, or runtime dependencies).
 
 use std::sync::Arc;
@@ -9,7 +9,9 @@ use std::sync::Arc;
 use p2a_ports::CancellationCheck;
 use p2a_schema::profiles::SimulationRun;
 use p2a_schema::{fingerprint_topology, ArchitectureDocument, ValidationReport};
-use p2a_simulation::{simulate_architecture, SimulationConfig, SIMULATION_ENGINE_VERSION};
+use p2a_simulation::{
+    simulate_architecture_with_catalog, SimulationConfig, SIMULATION_ENGINE_VERSION,
+};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +64,7 @@ impl SimulationService {
         }
 
         let topo_fp = fingerprint_topology(doc)?;
-        let run = simulate_architecture(doc, config, cancel)?;
+        let run = simulate_architecture_with_catalog(doc, config, &snap, cancel)?;
 
         Ok(SimulationOutcome {
             provenance: SimulationProvenance {

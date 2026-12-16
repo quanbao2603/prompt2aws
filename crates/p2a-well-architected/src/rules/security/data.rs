@@ -2,6 +2,8 @@
 
 use p2a_security_core::Redactor;
 
+use crate::autofix::{security_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
     WellArchitectedPillar,
@@ -35,14 +37,25 @@ impl WellArchitectedRule for EncryptionAtRestRule {
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
         ctx.all_nodes
             .iter()
-            .any(|(_, n)| is_stateful_storage_or_db(n))
+            .any(|(_, n)| is_stateful_storage_or_db(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(security_fixes::fix_encryption_at_rest(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for (_, n) in ctx
             .all_nodes
             .iter()
-            .filter(|(_, n)| is_stateful_storage_or_db(n))
+            .filter(|(_, n)| is_stateful_storage_or_db(n, ctx.catalog))
         {
             match meta_bool(
                 &n.metadata,
@@ -192,11 +205,28 @@ impl WellArchitectedRule for TlsInTransitRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_public_entry(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_public_entry(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(security_fixes::fix_tls_in_transit(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_public_entry(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_public_entry(n, ctx.catalog))
+        {
             if meta_bool(&n.metadata, &["tls_enabled", "https_only"]) == Some(false) {
                 out.push(
                     SingleElementFinding {

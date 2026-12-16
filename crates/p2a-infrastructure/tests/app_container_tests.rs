@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_adapters::catalog_sync::{
+    load_catalog_from_dir, write_staged_catalog, FsIconAssetResolver, OfficialCatalogSyncAdapter,
+};
 use p2a_application::{
     CommitHumanApprovedProposalRequest, CreateFromSampleRequest, DecideMcpProposalRequest,
     ImportYamlOrJsonRequest, McpProposalDecision, McpProposalDecisionOutcome, ProbeModelRequest,
@@ -16,12 +19,10 @@ use p2a_catalog::{
     compute_catalog_content_hash, CatalogAssetMode, CatalogRegistry, SyncedCatalogOutput,
     GENERATED_CATALOG_SCHEMA_VERSION,
 };
-use p2a_infrastructure::{
-    load_catalog_from_dir, write_staged_catalog, AppContainer, FsIconAssetResolver,
-    OfficialCatalogSyncAdapter,
-};
+use p2a_infrastructure::AppContainer;
 use p2a_ports::{
-    ApprovalActor, CatalogSyncPort, IconAssetResolverPort, NeverCancelled, RuntimeRunRecord,
+    AiExecutionHooks, ApprovalActor, CatalogCacheReader, IconAssetResolverPort, NeverCancelled,
+    RuntimeRunRecord,
 };
 use p2a_schema::catalog::{
     CatalogCategory, CatalogCounts, CatalogIconEntry, CatalogSource, GeneratedCatalog,
@@ -93,10 +94,9 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     let container = AppContainer::in_memory()?;
     let services = container.services();
 
-    // 1. SampleDocumentService creates, resets, copies, and imports YAML cleanly.
-    let ws = services.workspace();
-    let created = services.samples.create_from_sample(
-        &ws,
+    // 1. SampleDocumentService / DocumentCommands creates, copies, and imports YAML cleanly.
+    let docs = services.document_commands();
+    let created = docs.create_from_sample(
         CreateFromSampleRequest {
             sample_id: "ha_three_tier".to_string(),
             document_id: None,
@@ -108,8 +108,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     assert!(created.is_example);
     assert_eq!(created.document.meta.id, "sample_ha_three_tier");
 
-    let copied = services.samples.save_document_copy(
-        &ws,
+    let copied = docs.save_document_copy(
         &created.document.meta.id,
         None,
         &ApprovalActor::WebUser,
@@ -118,8 +117,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     assert!(!copied.is_example);
     assert!(copied.document.meta.id.starts_with("my_ha_three_tier_"));
 
-    let imported = services.samples.import_yaml_or_json(
-        Some(&ws),
+    let imported = docs.import_yaml_or_json(
         ImportYamlOrJsonRequest {
             content: p2a_application::sample_templates::SAMPLE_EVENT_DRIVEN.to_string(),
             format: Some("yaml".to_string()),
@@ -239,7 +237,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
         Some("sk-session-key"),
         Some(Some("https://openrouter.ai/api/v1")),
     )?;
-    assert!(byok_after.providers.openai_compatible);
+    assert!(byok_after.providers.is_ready("openai_compatible"));
     assert_eq!(
         byok_after.openai_compatible_base_url.as_deref(),
         Some("https://openrouter.ai/api/v1/chat/completions")
@@ -268,7 +266,7 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
         .catalog
         .swap_registry(Arc::new(CatalogRegistry::from_embedded()?));
 
-    // 5. RuntimeRunService enforces human-in-the-loop MCP approval + HMAC + CAS + replay protection.
+    // 5. ProposalWorkflowFacade enforces human-in-the-loop MCP approval + HMAC + CAS + replay protection.
     let base_doc = created.document.clone();
     let base_fp = fingerprint_topology(&base_doc)?;
     let mut proposed_doc = base_doc.clone();
@@ -278,8 +276,9 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     let mcp_actor = ApprovalActor::McpAgent {
         client: "test-mcp-client".to_string(),
     };
+    let proposals = services.proposal_workflow();
     // Keep signature on initial binding; status is pending_approval so MCP MUST NOT self-commit.
-    let created_proposal = services.runtime_runs.create_signed_typed_mcp_proposal(
+    let created_proposal = proposals.create_signed_typed_mcp_proposal(
         p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "mcp_prop_1".to_string(),
             document_id: base_doc.meta.id.clone(),
@@ -299,36 +298,32 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
 
     // Self-approval attempt on `pending_approval` MUST fail!
     let self_approve =
-        services
-            .runtime_runs
-            .commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
-                document_id: base_doc.meta.id.clone(),
-                proposal_id: "mcp_prop_1".to_string(),
-                expected_document_revision: base_doc.document_revision,
-                actor: mcp_actor.clone(),
-                approval_token_id: created_proposal.artifact["approval_binding"]["token_id"]
-                    .as_str()
-                    .map(str::to_string),
-                now_epoch_secs: 1_700_000_060,
-            });
+        proposals.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
+            document_id: base_doc.meta.id.clone(),
+            proposal_id: "mcp_prop_1".to_string(),
+            expected_document_revision: base_doc.document_revision,
+            actor: mcp_actor.clone(),
+            approval_token_id: created_proposal.artifact["approval_binding"]["token_id"]
+                .as_str()
+                .map(str::to_string),
+            now_epoch_secs: 1_700_000_060,
+        });
     assert!(
         self_approve.is_err(),
         "MCP agent MUST NOT commit a proposal in pending_approval status"
     );
 
     // Human reviewer marks proposal approved via Local Web UI.
-    let decided = services
-        .runtime_runs
-        .decide_mcp_proposal(DecideMcpProposalRequest {
-            document_id: base_doc.meta.id.clone(),
-            proposal_id: "mcp_prop_1".to_string(),
-            decision: McpProposalDecision::MarkApproved {
-                nonce: "human_approval_nonce_1".to_string(),
-            },
-            reviewer_actor: ApprovalActor::WebUser,
-            expected_document_revision: Some(base_doc.document_revision),
-            now_epoch_secs: 1_700_000_070,
-        })?;
+    let decided = proposals.decide_mcp_proposal(DecideMcpProposalRequest {
+        document_id: base_doc.meta.id.clone(),
+        proposal_id: "mcp_prop_1".to_string(),
+        decision: McpProposalDecision::MarkApproved {
+            nonce: "human_approval_nonce_1".to_string(),
+        },
+        reviewer_actor: ApprovalActor::WebUser,
+        expected_document_revision: Some(base_doc.document_revision),
+        now_epoch_secs: 1_700_000_070,
+    })?;
     let approved_tok_id = match decided {
         McpProposalDecisionOutcome::MarkedApproved {
             approval_token_id, ..
@@ -337,16 +332,15 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     };
 
     // Now MCP commit succeeds cleanly, saves document FIRST, and marks run committed.
-    let committed = services.runtime_runs.commit_human_approved_proposal(
-        CommitHumanApprovedProposalRequest {
+    let committed =
+        proposals.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
             document_id: base_doc.meta.id.clone(),
             proposal_id: "mcp_prop_1".to_string(),
             expected_document_revision: base_doc.document_revision,
             actor: mcp_actor.clone(),
             approval_token_id: Some(approved_tok_id.clone()),
             now_epoch_secs: 1_700_000_080,
-        },
-    )?;
+        })?;
     assert_eq!(
         committed.document.document_revision,
         base_doc.document_revision + 1
@@ -357,39 +351,49 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
     );
 
     // Replay commit attempt MUST be rejected!
-    let replay =
-        services
-            .runtime_runs
-            .commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
-                document_id: base_doc.meta.id.clone(),
-                proposal_id: "mcp_prop_1".to_string(),
-                expected_document_revision: base_doc.document_revision,
-                actor: mcp_actor,
-                approval_token_id: Some(approved_tok_id),
-                now_epoch_secs: 1_700_000_085,
-            });
+    let replay = proposals.commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
+        document_id: base_doc.meta.id.clone(),
+        proposal_id: "mcp_prop_1".to_string(),
+        expected_document_revision: base_doc.document_revision,
+        actor: mcp_actor,
+        approval_token_id: Some(approved_tok_id),
+        now_epoch_secs: 1_700_000_085,
+    });
     assert!(replay.is_err(), "replayed MCP commit MUST be rejected");
 
-    // 6. WorkspaceDocumentService create_version & delete_document.
-    let extra_ver = ws.create_version(
-        &committed.document,
-        Some(&committed.version.version_id),
+    // 6. DocumentCommands checkpoint version & approval-gated delete_document.
+    let mut checkpoint_doc = committed.document.clone();
+    checkpoint_doc.meta.title = "3-Tier HA Web App (Checkpoint)".to_string();
+    let (checkpoint_sum, extra_ver) = docs.save_document(
+        Some(committed.document.document_revision),
+        &checkpoint_doc,
         &ApprovalActor::WebUser,
         "Manual checkpoint",
+        None,
         1_700_000_090,
     )?;
     assert_eq!(
         extra_ver.document_revision,
-        committed.document.document_revision
+        committed.document.document_revision + 1
     );
 
-    ws.delete_document(
-        committed.document.document_revision,
-        &committed.document.meta.id,
+    let del_challenge = docs.request_delete_document_approval(
+        &checkpoint_doc.meta.id,
+        checkpoint_sum.document_revision,
+        ApprovalActor::WebUser,
+        1_700_000_094,
+    )?;
+    docs.delete_document_approved(
+        checkpoint_sum.document_revision,
+        &checkpoint_doc.meta.id,
         &ApprovalActor::WebUser,
+        Some(&del_challenge.approval_token),
         1_700_000_095,
     )?;
-    assert!(ws.open_document(&committed.document.meta.id)?.is_none());
+    assert!(services
+        .document_queries()
+        .get_document(&checkpoint_doc.meta.id)?
+        .is_none());
 
     Ok(())
 }
@@ -398,10 +402,10 @@ async fn app_container_in_memory_executes_all_application_services_end_to_end() 
 fn runtime_run_service_rejects_invalid_proposed_doc_without_burning_proposal() -> TestResult {
     let container = AppContainer::in_memory()?;
     let services = container.services();
-    let ws = services.workspace();
+    let docs = services.document_commands();
+    let proposals = services.proposal_workflow();
 
-    let created = services.samples.create_from_sample(
-        &ws,
+    let created = docs.create_from_sample(
         CreateFromSampleRequest {
             sample_id: "blank".to_string(),
             document_id: Some("doc_invalid_prop".to_string()),
@@ -430,7 +434,7 @@ pages:
 "#,
     )?;
 
-    services.runtime_runs.save_run(&RuntimeRunRecord {
+    proposals.save_run(&RuntimeRunRecord {
         run_id: "mcp_bad_doc".to_string(),
         document_id: "doc_invalid_prop".to_string(),
         kind: MCP_PROPOSAL_RUN_KIND.to_string(),
@@ -443,29 +447,24 @@ pages:
         expires_at_epoch_secs: Some(1_700_000_900),
     })?;
 
-    let err = services
-        .runtime_runs
-        .decide_mcp_proposal(DecideMcpProposalRequest {
-            document_id: "doc_invalid_prop".to_string(),
-            proposal_id: "mcp_bad_doc".to_string(),
-            decision: McpProposalDecision::ApproveAndCommit {
-                approval_token: None,
-                fallback_nonce: Some("nonce_bad_doc".to_string()),
-            },
-            reviewer_actor: ApprovalActor::WebUser,
-            expected_document_revision: Some(created.document.document_revision),
-            now_epoch_secs: 1_700_000_110,
-        });
+    let err = proposals.decide_mcp_proposal(DecideMcpProposalRequest {
+        document_id: "doc_invalid_prop".to_string(),
+        proposal_id: "mcp_bad_doc".to_string(),
+        decision: McpProposalDecision::ApproveAndCommit {
+            approval_token: None,
+            fallback_nonce: Some("nonce_bad_doc".to_string()),
+        },
+        reviewer_actor: ApprovalActor::WebUser,
+        expected_document_revision: Some(created.document.document_revision),
+        now_epoch_secs: 1_700_000_110,
+    });
     assert!(
         err.is_err(),
         "re-validation MUST block approving an invalid proposed_doc"
     );
 
     // Run status must remain pending_approval (NOT burned to committed).
-    let persisted = services
-        .runtime_runs
-        .get_run("mcp_bad_doc")?
-        .ok_or("run missing")?;
+    let persisted = proposals.get_run("mcp_bad_doc")?.ok_or("run missing")?;
     assert_eq!(persisted.status, "pending_approval");
     Ok(())
 }
@@ -589,17 +588,22 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+            if hooks.require_streaming {
+                return Box::pin(async { Err(PortError::not_supported("streaming unsupported")) });
+            }
             let bp = serde_json::json!({
                 "project_summary": "3-tier platform",
                 "pages": [
@@ -677,7 +681,9 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
         spec_mode: LongSpecMode::MultiPage,
         ..Default::default()
     };
-    let fut = services.generate_topology_with_progress(
+    let ai = services.ai_architect();
+    let long_spec = ai.long_spec_runs();
+    let fut = ai.generate_topology_with_progress(
         &provider,
         &gen_req,
         &NeverCancelled,
@@ -692,9 +698,9 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
     let preview = preview_res?;
     assert_eq!(preview.page_layouts.len(), 3);
 
-    services.runtime_runs.save_long_spec_preview(&preview)?;
-    let token = services.issue_signed_ai_token(&preview, ApprovalActor::WebUser)?;
-    let (committed, _ver) = services.runtime_runs.commit_long_spec_preview(
+    long_spec.save_long_spec_preview(&preview)?;
+    let token = ai.issue_signed_ai_token(&preview, ApprovalActor::WebUser)?;
+    let (committed, _ver) = long_spec.commit_long_spec_preview(
         "b72-sqlite-doc",
         &preview.provenance.proposal_id,
         &CommitProposalRequest {
@@ -709,14 +715,14 @@ fn b72_sqlite_persists_long_spec_preview_and_commits_three_pages_atomically() ->
     assert_eq!(committed.document.document_revision, 1);
 
     let reloaded = services
-        .workspace()
-        .open_document("b72-sqlite-doc")?
+        .document_queries()
+        .get_document("b72-sqlite-doc")?
         .ok_or("reloaded doc missing")?;
     assert_eq!(reloaded.pages.len(), 3);
     assert_eq!(reloaded.document_revision, 1);
 
     // Replay of committed run must fail cleanly.
-    let replay = services.runtime_runs.commit_long_spec_preview(
+    let replay = long_spec.commit_long_spec_preview(
         "b72-sqlite-doc",
         &preview.provenance.proposal_id,
         &CommitProposalRequest {

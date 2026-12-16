@@ -4,9 +4,10 @@ use std::fmt::Write as _;
 use p2a_schema::{ArchitecturePage, Node};
 use serde_json::Value;
 
-use super::serverless_observability::{node_str_arg, node_val_arg};
 use super::{escape_hcl, hcl_ident, json_to_hcl_literal, MainTfEmitter};
+use crate::descriptors::AwsResourceKey;
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{has_alarm_trigger_evidence, node_str_arg_raw, node_val_arg};
 use crate::types::IacWarning;
 
 impl MainTfEmitter {
@@ -26,26 +27,26 @@ impl MainTfEmitter {
             "schedule_expression",
             "targets",
         ]);
-        let name = node_str_arg(node, &["name", "rule_name"])
+        let name = node_str_arg_raw(node, &["name", "rule_name"])
             .map(|s| format!("\"{}\"", escape_hcl(&redact_untrusted_text(&s))))
             .unwrap_or_else(|| format!("\"${{var.project_name}}-{ident}\""));
         let _ = writeln!(self.main_tf, "  name = {name}");
 
-        if let Some(desc) = node_str_arg(node, &["description"]) {
+        if let Some(desc) = node_str_arg_raw(node, &["description"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  description = \"{}\"",
                 escape_hcl(&redact_untrusted_text(&desc))
             );
         }
-        if let Some(bus) = node_str_arg(node, &["event_bus_name", "EventBusName"]) {
+        if let Some(bus) = node_str_arg_raw(node, &["event_bus_name", "EventBusName"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  event_bus_name = \"{}\"",
                 escape_hcl(&redact_untrusted_text(&bus))
             );
         }
-        let sched = node_str_arg(node, &["schedule_expression", "ScheduleExpression"]);
+        let sched = node_str_arg_raw(node, &["schedule_expression", "ScheduleExpression"]);
         if let Some(ref s) = sched {
             let _ = writeln!(
                 self.main_tf,
@@ -98,6 +99,8 @@ impl MainTfEmitter {
         rule_node: &Node,
         companion_hcl: &mut String,
     ) {
+        let rule_tf = AwsResourceKey::EventRule.tf_type();
+        let target_tf = AwsResourceKey::EventTarget.tf_type();
         let meta_targets = rule_node.metadata.get("targets").and_then(Value::as_array);
         let mut emitted_any = false;
         for edge in &page.topology.edges {
@@ -127,13 +130,13 @@ impl MainTfEmitter {
                 .unwrap_or(&target_ident);
             let _ = writeln!(
                 companion_hcl,
-                "resource \"aws_cloudwatch_event_target\" \"{res_ident}\" {{\n  rule      = aws_cloudwatch_event_rule.{rule_ident}.name\n  target_id = \"{}\"\n  arn       = {target_addr}.arn",
+                "resource \"{target_tf}\" \"{res_ident}\" {{\n  rule      = {rule_tf}.{rule_ident}.name\n  target_id = \"{}\"\n  arn       = {target_addr}.arn",
                 escape_hcl(target_id)
             );
             emit_target_retry_and_dlq(companion_hcl, rule_node, matched_meta);
             let _ = writeln!(companion_hcl, "}}\n");
             self.mapped_resources
-                .push(format!("aws_cloudwatch_event_target.{res_ident}"));
+                .push(format!("{target_tf}.{res_ident}"));
             emitted_any = true;
         }
         if !emitted_any {
@@ -155,13 +158,13 @@ impl MainTfEmitter {
                     let res_ident = format!("{rule_ident}_{tid}");
                     let _ = writeln!(
                         companion_hcl,
-                        "resource \"aws_cloudwatch_event_target\" \"{res_ident}\" {{\n  rule      = aws_cloudwatch_event_rule.{rule_ident}.name\n  target_id = \"{tid}\"\n  arn       = \"{}\"",
+                        "resource \"{target_tf}\" \"{res_ident}\" {{\n  rule      = {rule_tf}.{rule_ident}.name\n  target_id = \"{tid}\"\n  arn       = \"{}\"",
                         escape_hcl(&redact_untrusted_text(arn))
                     );
                     emit_target_retry_and_dlq(companion_hcl, rule_node, Some(item));
                     let _ = writeln!(companion_hcl, "}}\n");
                     self.mapped_resources
-                        .push(format!("aws_cloudwatch_event_target.{res_ident}"));
+                        .push(format!("{target_tf}.{res_ident}"));
                 }
             }
         }
@@ -205,7 +208,7 @@ fn emit_target_retry_and_dlq(out: &mut String, rule_node: &Node, target_meta: Op
         .and_then(|d| d.get("arn").or_else(|| d.get("Arn")))
         .and_then(Value::as_str)
         .map(str::to_string)
-        .or_else(|| node_str_arg(rule_node, &["dlq_arn", "dead_letter_arn"]));
+        .or_else(|| node_str_arg_raw(rule_node, &["dlq_arn", "dead_letter_arn"]));
     if let Some(arn) = dlq_arn {
         let _ = writeln!(
             out,
@@ -213,33 +216,4 @@ fn emit_target_retry_and_dlq(out: &mut String, rule_node: &Node, target_meta: Op
             escape_hcl(&redact_untrusted_text(&arn))
         );
     }
-}
-
-fn has_alarm_trigger_evidence(page: &ArchitecturePage, rule_node: &Node) -> bool {
-    let text = format!(
-        "{} {}",
-        rule_node.label.to_ascii_lowercase(),
-        rule_node
-            .subtitle
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    );
-    if text.contains("alarm") {
-        return true;
-    }
-    page.topology.edges.iter().any(|e| {
-        e.to == rule_node.id
-            && (e
-                .label
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .contains("alarm")
-                || e.description
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .contains("alarm"))
-    })
 }

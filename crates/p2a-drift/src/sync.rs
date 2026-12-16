@@ -87,16 +87,18 @@ pub fn propose_diagram_to_iac_patch(
     let mut hcl_preview = String::new();
 
     for (key, res) in &after_map {
-        let tf_type = if res.resource_type.starts_with("aws_") {
-            res.resource_type.clone()
+        let inferred_tf_type = if res.resource_type.starts_with("aws_") {
+            Some(res.resource_type.clone())
         } else {
-            format!(
-                "aws_{}",
-                res.resource_type
-                    .replace("amazon-", "")
-                    .replace("aws-", "")
-                    .replace('-', "_")
-            )
+            p2a_iac::infer_terraform_resource_by_slug(&res.resource_type).map(str::to_string)
+        };
+        let Some(tf_type) = inferred_tf_type else {
+            let safe_type = res.resource_type.replace(['\r', '\n'], " ");
+            hcl_preview.push_str(&format!(
+                "# UNMAPPED ({}): resource type '{}' has no canonical Terraform aws_* mapping; skipped\n",
+                res.element_id, safe_type
+            ));
+            continue;
         };
         let tf_addr = res
             .terraform_address
@@ -195,6 +197,7 @@ pub fn propose_source_to_diagram_patch(
     diagram_doc: &ArchitectureDocument,
     source_doc: &ArchitectureDocument,
     drift: &DriftReport,
+    actor: PatchActor,
 ) -> Result<SourceToDiagramProposal, DriftError> {
     let diag_canon = canonicalize_document(diagram_doc);
     let base_fp = fingerprint_topology(&diag_canon).map_err(|e| DriftError::FingerprintFailed {
@@ -290,7 +293,7 @@ pub fn propose_source_to_diagram_patch(
             stale_candidates_preserved.len()
         ),
         source: PatchSource {
-            actor: PatchActor::Cli,
+            actor,
             provider: Some("p2a-drift".to_string()),
             request_id: proposal_id.clone(),
         },

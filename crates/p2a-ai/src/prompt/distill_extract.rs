@@ -8,7 +8,7 @@ use p2a_schema::catalog::CatalogIconEntry;
 use p2a_schema::model::CatalogEntryKind;
 
 use super::distill::MAX_DISTILL_DETECTED_SERVICES;
-use crate::long_spec::{
+use crate::spec::{
     match_bilingual_aws_services, normalize_for_matching, tokenize_unicode_words, SpecAnalysis,
 };
 

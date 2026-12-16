@@ -1,11 +1,20 @@
 import React, { Suspense, lazy } from "react";
 
 import type { CatalogApiPort } from "../api/client";
-import type { ResolvedTheme } from "../api/types";
-import type { useAiArchitect } from "../hooks/useAiArchitect";
-import type { useCanvasMutations } from "../hooks/useCanvasMutations";
-import type { useSessionModels } from "../hooks/useSessionModels";
-import type { useWorkspaceDocs } from "../hooks/useWorkspaceDocs";
+import type {
+  ArchitectureDocument,
+  CatalogIconEntry,
+  CatalogMetadataResponse,
+  LayoutResult,
+  ResolvedTheme
+} from "../api/types";
+import type {
+  AiDrawerChatState,
+  AiDrawerModelConfig,
+  AiDrawerModeState,
+  AiDrawerPrefillState,
+  AiDrawerProposalState
+} from "./ai/AiAssistantDrawer";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "./canvas/CanvasToolDock";
 
@@ -16,15 +25,40 @@ const AiAssistantDrawer = lazy(() =>
   import("./ai/AiAssistantDrawer").then((m) => ({ default: m.AiAssistantDrawer }))
 );
 
-interface LeftPanelDrawerProps {
+export interface LeftPanelDocSlice {
+  activeDocId: string;
+  activeDoc: ArchitectureDocument | null;
+  layout: LayoutResult | null;
+  activePageId: string;
+  busy: boolean;
+}
+
+export interface LeftPanelCatalogSlice {
+  catalogEntries: CatalogIconEntry[];
+  catalogMetadata: CatalogMetadataResponse | null;
+  catalogMode: string;
+  catalogRevision: number;
+  onSyncCatalog: () => Promise<void>;
+}
+
+export interface LeftPanelAiSlice {
+  busy: boolean;
+  modeState: AiDrawerModeState;
+  modelConfig: AiDrawerModelConfig;
+  proposalState: AiDrawerProposalState;
+  chatState: AiDrawerChatState;
+  prefill?: AiDrawerPrefillState;
+}
+
+export interface LeftPanelDrawerProps {
   api: CatalogApiPort;
   leftPanel: Exclude<LeftDockPanel, null>;
   resolvedTheme: ResolvedTheme;
   selected: SelectedElement | null;
-  ws: ReturnType<typeof useWorkspaceDocs>;
-  ai: ReturnType<typeof useAiArchitect>;
-  models: ReturnType<typeof useSessionModels>;
-  mutations: ReturnType<typeof useCanvasMutations>;
+  doc: LeftPanelDocSlice;
+  catalog: LeftPanelCatalogSlice;
+  aiSlice: LeftPanelAiSlice;
+  onAddCatalogService: (entry: CatalogIconEntry) => void;
   onSelect: (sel: SelectedElement) => void;
   onFocusPoint?: (x: number, y: number) => void;
   onTabChange: (panel: "catalog" | "outline") => void;
@@ -36,10 +70,10 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
   leftPanel,
   resolvedTheme,
   selected,
-  ws,
-  ai,
-  models,
-  mutations,
+  doc,
+  catalog,
+  aiSlice,
+  onAddCatalogService,
   onSelect,
   onFocusPoint,
   onTabChange,
@@ -54,57 +88,34 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
     <Suspense fallback={null}>
       {leftPanel === "ai" ? (
         <AiAssistantDrawer
-          hasActiveDoc={Boolean(ws.activeDocId)}
-          mode={ai.aiMode}
-          sessionModels={models.sessionModels}
-          selectedModelKey={models.selectedModelKey}
-          hiddenBuiltins={models.hiddenBuiltins}
-          proposal={ai.proposal}
-          visualPreviewActive={ai.visualPreviewActive}
-          activePreviewPageId={ai.activePreviewPageId}
-          selected={selected}
-          progressEvents={ai.aiProgressEvents}
-          chatHistory={ai.chatHistory}
-          busy={ai.aiBusy || ws.busy}
-          onModeChange={ai.setAiMode}
-          onSelectModelKey={models.setSelectedModelKey}
-          onHiddenBuiltinsChange={models.setHiddenBuiltins}
-          onSaveModel={models.handleSaveSessionModel}
-          onDeleteModel={models.handleDeleteSessionModel}
-          onTestModel={models.handleTestSessionModel}
-          onSelectPreviewPage={ai.setActivePreviewPageId}
-          onToggleVisualPreview={ai.setVisualPreviewActive}
-          onRunProposal={(opts) => ai.handleRunAiProposal(opts)}
-          onDistillSpec={ai.handleDistillSpec}
-          onCancelRequest={ai.cancelActiveRequest}
-          onAppendChatEntry={ai.appendChatEntry}
-          onClearHistory={() => void ai.clearHistory()}
-          onApproveCommit={() => void ai.handleApproveCommit()}
-          onDiscardProposal={ai.clearProposal}
+          docContext={{ hasActiveDoc: Boolean(doc.activeDocId), selected, busy: aiSlice.busy || doc.busy }}
+          modeState={aiSlice.modeState}
+          modelConfig={aiSlice.modelConfig}
+          proposalState={aiSlice.proposalState}
+          chatState={aiSlice.chatState}
+          prefill={aiSlice.prefill}
           onClose={onClose}
-          prefillPrompt={ai.prefillPrompt}
-          onPrefillConsumed={ai.clearPrefillPrompt}
         />
       ) : (
         <CatalogSidebar
           api={api}
-          document={ws.activeDoc}
-          layout={ws.layout}
-          activePageId={ws.activePageId}
+          document={doc.activeDoc}
+          layout={doc.layout}
+          activePageId={doc.activePageId}
           selected={selected}
-          busy={ws.busy}
+          busy={doc.busy}
           resolvedTheme={resolvedTheme}
-          catalogEntries={ws.catalogEntries}
-          catalogMetadata={ws.catalogMetadata}
-          catalogMode={ws.catalogMode}
-          catalogRevision={ws.catalogRevision}
+          catalogEntries={catalog.catalogEntries}
+          catalogMetadata={catalog.catalogMetadata}
+          catalogMode={catalog.catalogMode}
+          catalogRevision={catalog.catalogRevision}
           activeTab={leftPanel}
           onTabChange={onTabChange}
           onClose={onClose}
-          onAddCatalogService={mutations.handleAddCatalogService}
+          onAddCatalogService={onAddCatalogService}
           onSelect={onSelect}
           onFocusPoint={onFocusPoint}
-          onSyncCatalog={ws.handleSyncCatalog}
+          onSyncCatalog={catalog.onSyncCatalog}
         />
       )}
     </Suspense>

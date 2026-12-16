@@ -2,30 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use p2a_schema::Node;
-
-use super::is_dynamodb;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_apigw_node, is_waf_node, meta_bool, meta_str, node_iac_type, node_slug, rule_def,
-    SingleElementFinding,
+    is_alb_or_nlb, is_apigw_node, is_dynamodb, is_kms_key, is_waf_node, meta_bool, meta_str,
+    rule_def, SingleElementFinding,
 };
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
-
-fn is_alb_or_nlb(n: &Node) -> bool {
-    let s = node_slug(n);
-    s.contains("load-balancing") || s.contains("alb") || s == "elb"
-}
-
-fn is_kms_key(n: &Node) -> bool {
-    if matches!(node_iac_type(n), Some("aws_kms_key" | "AWS::KMS::Key")) {
-        return true;
-    }
-    let s = node_slug(n);
-    s == "kms" || s == "aws-kms" || s.contains("key-management-service")
-}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DynamoDbPitrRule;
@@ -48,10 +32,16 @@ impl WellArchitectedRule for DynamoDbPitrRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_dynamodb(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_dynamodb(n, ctx.catalog))
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_dynamodb(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_dynamodb(n, ctx.catalog))
+        {
             let pitr = meta_bool(
                 &n.metadata,
                 &["pitr_enabled", "point_in_time_recovery", "backup_enabled"],
@@ -121,7 +111,7 @@ impl WellArchitectedRule for EdgeWafAttachmentRule {
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
         ctx.all_nodes
             .iter()
-            .any(|(_, n)| is_apigw_node(n) || is_alb_or_nlb(n))
+            .any(|(_, n)| is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
@@ -129,14 +119,14 @@ impl WellArchitectedRule for EdgeWafAttachmentRule {
                 .topology
                 .nodes
                 .iter()
-                .filter(|n| is_waf_node(n))
+                .filter(|n| is_waf_node(n, ctx.catalog))
                 .map(|n| n.id.as_str())
                 .collect();
             for n in page
                 .topology
                 .nodes
                 .iter()
-                .filter(|n| is_apigw_node(n) || is_alb_or_nlb(n))
+                .filter(|n| is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
             {
                 let waf_enabled = meta_bool(&n.metadata, &["waf_enabled"]);
                 let has_acl = meta_str(&n.metadata, &["waf_web_acl_id", "web_acl_id"])
@@ -209,10 +199,16 @@ impl WellArchitectedRule for KmsKeyRotationRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_kms_key(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_kms_key(n, ctx.catalog))
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_kms_key(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_kms_key(n, ctx.catalog))
+        {
             let rot = meta_bool(
                 &n.metadata,
                 &[

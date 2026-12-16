@@ -2,6 +2,8 @@
 
 use p2a_schema::{ArchitectureDocument, Node};
 
+use crate::autofix::{edge_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -9,7 +11,9 @@ use crate::rules::helpers::{
     doc_policy_f64, doc_policy_u64, is_apigw_node, is_ecs_node, is_eks_node, meta_bool, meta_f64,
     meta_u64, node_iac_type, resolved_node_az_count, rule_def, SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 pub(crate) fn current_apigw_rate_limit(node: &Node) -> Option<f64> {
     meta_f64(&node.metadata, &["throttling_rate_limit", "rate_limit"])
@@ -86,11 +90,33 @@ impl WellArchitectedRule for ApiGatewayThrottlingRule {
     }
 
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_apigw_node(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_apigw_node(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node
+            .is_some_and(|n| edge_fixes::can_fix_apigw_throttling(ctx.doc, ctx.finding, n))
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(edge_fixes::fix_apigw_throttling(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_apigw_node(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_apigw_node(n, ctx.catalog))
+        {
             let enabled = meta_bool(&n.metadata, &["throttling_enabled"]);
             let rate = current_apigw_rate_limit(n);
             let burst = current_apigw_burst_limit(n);
@@ -192,11 +218,17 @@ impl WellArchitectedRule for EcsMultiAzRule {
     }
 
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_ecs_node(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_ecs_node(n, ctx.catalog))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (page_id, n) in ctx.all_nodes.iter().filter(|(_, n)| is_ecs_node(n)) {
+        for (page_id, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_ecs_node(n, ctx.catalog))
+        {
             let az_count = resolved_node_az_count(ctx, page_id, n);
             let desired = meta_u64(&n.metadata, &["desired_count", "instance_count"]);
             let is_ecs_service = matches!(
@@ -278,11 +310,17 @@ impl WellArchitectedRule for EksMultiAzRule {
     }
 
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_eks_node(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_eks_node(n, ctx.catalog))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (page_id, n) in ctx.all_nodes.iter().filter(|(_, n)| is_eks_node(n)) {
+        for (page_id, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_eks_node(n, ctx.catalog))
+        {
             match resolved_node_az_count(ctx, page_id, n) {
                 Some(c) if c >= 2 => {}
                 Some(c) => out.push(

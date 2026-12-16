@@ -7,10 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use p2a_application::{
-    intersect_mcp_policy, EffectiveMcpPolicy, McpPolicyRequest, WorkspacePolicySpec,
-    MAX_WORKSPACE_POLICY_BYTES, WORKSPACE_POLICY_REL_PATH,
-};
+use p2a_application::{intersect_mcp_policy_with_catalog, EffectiveMcpPolicy, McpPolicyRequest};
 
 use crate::commands::format_utils::shell_quote_argv;
 pub use crate::commands::mcp_config_clients::McpClientPreset;
@@ -20,10 +17,10 @@ use crate::commands::mcp_config_clients::{
 };
 use crate::commands::mcp_config_verify::{
     auto_discover_mcp_binary, build_stdio_args, build_verify_report, resolve_http_endpoint,
-    HttpVerifyInfo, ResolvedMcpPaths,
+    HttpVerifyInfo, McpLaunchOptions, McpVerifyRequest, ResolvedMcpPaths,
 };
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition_ws_fs::read_workspace_rel_bounded;
+use crate::composition::{self, CliReadAccess as _};
 
 /// MCP transport mode (`stdio` child process or `http` Streamable HTTP `POST /mcp`) (`C-P1-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -203,22 +200,17 @@ fn resolve_mcp_paths(global: &GlobalCliArgs, cwd: &Path) -> Result<ResolvedMcpPa
 }
 
 fn resolve_effective_policy(
-    cwd: &Path,
     workspace_dir: &Path,
     read_only: bool,
     toolsets: Option<&str>,
     profile: Option<McpProfileArg>,
 ) -> Result<(String, EffectiveMcpPolicy, Option<String>), CliFailure> {
-    let policy_spec = read_workspace_rel_bounded(
-        cwd,
-        workspace_dir,
-        WORKSPACE_POLICY_REL_PATH,
-        MAX_WORKSPACE_POLICY_BYTES,
-        "workspace policy",
-    )?
-    .map(|raw| WorkspacePolicySpec::parse_yaml(&raw))
-    .transpose()
-    .map_err(|err| CliFailure::from_application_error(&err))?;
+    let catalog = prompt2aws_mcp::shared_policy_tool_catalog();
+    let inspect_rt = composition::build_workspace_inspect_runtime(workspace_dir)?;
+    let policy_spec = inspect_rt
+        .read_services()
+        .load_workspace_policy(Some(catalog))
+        .map_err(|err| CliFailure::from_application_error(&err))?;
 
     let effective_profile = profile
         .map(|p| p.as_str().to_string())
@@ -236,7 +228,7 @@ fn resolve_effective_policy(
         toolsets: req_ts_set.clone(),
         denied_tools: BTreeSet::new(),
     };
-    let effective = intersect_mcp_policy(&policy_req, policy_spec.as_ref())
+    let effective = intersect_mcp_policy_with_catalog(&policy_req, policy_spec.as_ref(), catalog)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
     let effective_toolsets_arg = match normalized_req_ts {
@@ -286,17 +278,17 @@ pub fn build_mcp_config_json(
 ) -> Result<serde_json::Value, CliFailure> {
     let paths = resolve_mcp_paths(global, cwd)?;
     let (eff_profile, eff_policy, eff_toolsets) =
-        resolve_effective_policy(cwd, &paths.workspace_dir, read_only, toolsets, profile)?;
+        resolve_effective_policy(&paths.workspace_dir, read_only, toolsets, profile)?;
     let command = resolve_binary_command(binary_path, cwd)?;
-    let mcp_args = build_stdio_args(
-        &paths,
-        &eff_profile,
-        &eff_policy,
-        eff_toolsets.as_deref(),
-        false,
-        None,
-        None,
-    );
+    let mcp_args = build_stdio_args(&McpLaunchOptions {
+        paths: &paths,
+        profile: &eff_profile,
+        effective: &eff_policy,
+        toolsets_flag: eff_toolsets.as_deref(),
+        enable_mcp_apps: false,
+        max_active: None,
+        deadline_secs: None,
+    });
     Ok(build_stdio_client_payload(client, &command, mcp_args))
 }
 
@@ -305,25 +297,26 @@ pub fn run_mcp_config(args: McpConfigArgs, global: &GlobalCliArgs) -> Result<(),
         .map_err(|err| CliFailure::runtime(format!("failed resolving working directory: {err}")))?;
     let paths = resolve_mcp_paths(global, &cwd)?;
     let (eff_profile, eff_policy, eff_toolsets) = resolve_effective_policy(
-        &cwd,
         &paths.workspace_dir,
         args.read_only,
         args.toolsets.as_deref(),
         args.profile,
     )?;
 
+    let launch_opts = McpLaunchOptions {
+        paths: &paths,
+        profile: &eff_profile,
+        effective: &eff_policy,
+        toolsets_flag: eff_toolsets.as_deref(),
+        enable_mcp_apps: args.enable_mcp_apps,
+        max_active: args.max_active,
+        deadline_secs: args.deadline_secs,
+    };
+
     let (payload, command, http_info) = match args.transport {
         McpTransportArg::Stdio => {
             let cmd = resolve_binary_command(args.binary_path.as_deref(), &cwd)?;
-            let mcp_args = build_stdio_args(
-                &paths,
-                &eff_profile,
-                &eff_policy,
-                eff_toolsets.as_deref(),
-                args.enable_mcp_apps,
-                args.max_active,
-                args.deadline_secs,
-            );
+            let mcp_args = build_stdio_args(&launch_opts);
             (
                 build_stdio_client_payload(args.client, &cmd, mcp_args),
                 cmd,
@@ -331,19 +324,9 @@ pub fn run_mcp_config(args: McpConfigArgs, global: &GlobalCliArgs) -> Result<(),
             )
         }
         McpTransportArg::Http => {
-            let (url, port, port_source) = resolve_http_endpoint(&cwd, &paths.workspace_dir);
+            let (url, port, port_source) = resolve_http_endpoint(&paths.workspace_dir);
             let payload = build_http_client_payload(args.client, &url)?;
-            let launch_argv = build_http_server_launch_argv(
-                &paths.workspace_dir,
-                &paths.db_path,
-                paths.catalog_dir.as_deref(),
-                &eff_profile,
-                &eff_policy,
-                eff_toolsets.as_deref(),
-                args.enable_mcp_apps,
-                args.max_active,
-                args.deadline_secs,
-            );
+            let launch_argv = build_http_server_launch_argv(&launch_opts);
             let cmd = args
                 .binary_path
                 .as_deref()
@@ -378,20 +361,18 @@ pub fn run_mcp_config(args: McpConfigArgs, global: &GlobalCliArgs) -> Result<(),
     }
 
     if args.verify {
-        let (ok, report) = build_verify_report(
-            args.client.as_str(),
-            args.transport.as_str(),
-            &command,
-            args.binary_path.is_some(),
-            &paths.workspace_dir,
-            &paths.db_path,
-            paths.catalog_dir.as_ref(),
-            &cwd,
-            &eff_profile,
-            &eff_policy,
-            http_info.as_ref(),
-            payload,
-        )?;
+        let (ok, report) = build_verify_report(McpVerifyRequest {
+            client_id: args.client.as_str(),
+            transport: args.transport.as_str(),
+            command: &command,
+            explicit_binary_path: args.binary_path.is_some(),
+            paths: &paths,
+            cwd: &cwd,
+            profile: &eff_profile,
+            effective_policy: &eff_policy,
+            http_info: http_info.as_ref(),
+            config_payload: payload,
+        })?;
         let pretty = serde_json::to_string_pretty(&report)
             .map_err(|err| CliFailure::runtime(format!("failed serializing verify JSON: {err}")))?;
         println!("{pretty}");

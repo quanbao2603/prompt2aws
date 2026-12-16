@@ -1,7 +1,5 @@
 //! RAM-only session BYOK and custom AI model profile management + connectivity probe routes.
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::Json;
 use p2a_application::{ProbeModelRequest, SaveModelProfileRequest};
@@ -11,14 +9,14 @@ use crate::dto::{
     SessionModelProfileDto, SessionModelTestRequestDto, API_CONTRACT_VERSION,
 };
 use crate::routes::{server_join_error, unix_now_millis, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 /// `GET /api/v1/session/byok` — Returns ONLY boolean provider readiness & optional non-secret base URL.
 pub async fn get_byok_status_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let status = tokio::task::spawn_blocking(move || services.models.byok_status())
+    let services = app.services_arc();
+    let status = tokio::task::spawn_blocking(move || services.auth_model().byok_status())
         .await
         .map_err(server_join_error)?;
     Ok(Json(serde_json::json!({
@@ -34,14 +32,14 @@ pub async fn get_byok_status_handler(
 /// `POST /api/v1/session/byok` — Stores or clears a volatile RAM-only BYOK key (and optional base URL)
 /// for this server session.
 pub async fn set_byok_session_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<SessionByokRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let status = tokio::task::spawn_blocking(move || {
         let base_url_opt = req.base_url.as_ref().map(|opt| opt.as_deref());
         services
-            .models
+            .auth_model()
             .upsert_byok_key(&req.provider, req.api_key.as_deref(), base_url_opt)
     })
     .await
@@ -60,15 +58,16 @@ pub async fn set_byok_session_handler(
 /// `DELETE /api/v1/session/byok/{provider}` — Clears a volatile RAM-only BYOK key (and
 /// `openai_compatible` base URL) immediately without touching OS Keyring.
 pub async fn delete_byok_session_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(provider): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let deleted_provider = provider.trim().to_ascii_lowercase();
-    let status = tokio::task::spawn_blocking(move || services.models.delete_byok_key(&provider))
-        .await
-        .map_err(server_join_error)?
-        .map_err(ApiError::from_app)?;
+    let status =
+        tokio::task::spawn_blocking(move || services.auth_model().delete_byok_key(&provider))
+            .await
+            .map_err(server_join_error)?
+            .map_err(ApiError::from_app)?;
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "deleted_provider": deleted_provider,
@@ -83,14 +82,13 @@ pub async fn delete_byok_session_handler(
 /// `POST /api/v1/session/byok/test` — Runs a bounded, redacted connectivity probe against the
 /// selected AI provider (`mock | ollama | openai | gemini | bedrock | openai_compatible`).
 pub async fn test_byok_session_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<SessionByokTestRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let cancel_guard = CancelOnDrop::new();
-    let probe = state
-        .services
-        .models
-        .probe_provider(
+    let probe = app
+        .ai_architect()
+        .probe_model(
             ProbeModelRequest {
                 profile_id: None,
                 protocol_or_provider: req.provider,
@@ -117,12 +115,12 @@ pub async fn test_byok_session_handler(
 
 /// `GET /api/v1/session/models` — Lists persistent custom AI model profiles (NEVER returns API keys).
 pub async fn list_session_models_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let models: Vec<SessionModelProfileDto> = tokio::task::spawn_blocking(move || {
         services
-            .models
+            .auth_model()
             .list_profiles()
             .unwrap_or_default()
             .into_iter()
@@ -139,13 +137,13 @@ pub async fn list_session_models_handler(
 
 /// `POST /api/v1/session/models` — Validates, normalizes, and upserts a persistent custom AI model profile.
 pub async fn save_session_model_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<SaveSessionModelRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let now_ms = unix_now_millis();
     let (model, models) = tokio::task::spawn_blocking(move || {
-        services.models.save_profile(
+        services.auth_model().save_profile(
             SaveModelProfileRequest {
                 id: req.id,
                 provider_preset: req.provider_preset,
@@ -175,14 +173,14 @@ pub async fn save_session_model_handler(
 
 /// `DELETE /api/v1/session/models/{id}` — Deletes a custom model profile AND wipes its stored secret.
 pub async fn delete_session_model_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let delete_id = id.clone();
     let models: Vec<SessionModelProfileDto> = tokio::task::spawn_blocking(move || {
         services
-            .models
+            .auth_model()
             .delete_profile(&delete_id)
             .map(|items| items.into_iter().map(Into::into).collect())
     })
@@ -200,14 +198,13 @@ pub async fn delete_session_model_handler(
 /// `POST /api/v1/session/models/test` — Runs a bounded, redacted connectivity test using either
 /// inline unsaved credentials or a saved `profile_id`'s RAM secret without mutating stored profiles.
 pub async fn test_session_model_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<SessionModelTestRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let cancel_guard = CancelOnDrop::new();
-    let probe = state
-        .services
-        .models
-        .probe_provider(
+    let probe = app
+        .ai_architect()
+        .probe_model(
             ProbeModelRequest {
                 profile_id: req.profile_id,
                 protocol_or_provider: req.protocol,

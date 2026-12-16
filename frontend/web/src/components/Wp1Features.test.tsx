@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GovernanceApiPort, LocalCanvasApiPort, WorkbenchApiPort } from "../api/client";
+import type { DocumentApiPort, GovernanceApiPort, WorkbenchApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   ArchitectureReviewBundle,
@@ -17,7 +17,7 @@ import {
   resolveContainerDisplayName
 } from "../canvas/viewportInteraction";
 import { AwsAnnotationNode } from "./canvas/AwsAnnotationNode";
-import { CanvasAnnotationResizeContext } from "./canvas/canvasContext";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "./canvas/canvasContext";
 import { WelcomeEmptyState } from "./canvas/WelcomeEmptyState";
 import { FindingsWorkbenchView } from "./governance/FindingsView";
 import { OutlinePanel } from "./OutlinePanel";
@@ -122,7 +122,7 @@ describe("W-P1 frontend unit & component tests", () => {
   it("AwsAnnotationNode exposes NodeResizer when selected + callback and resolves attachLabel", () => {
     const onResize = vi.fn();
     const { rerender } = render(
-      <CanvasAnnotationResizeContext.Provider value={onResize}>
+      <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, onResizeAnnotation: onResize }}>
         <AwsAnnotationNode
           id="ann_1"
           type="awsAnnotation"
@@ -137,7 +137,7 @@ describe("W-P1 frontend unit & component tests", () => {
           selected
           data={{ kind: "note", text: "Check WAF", lines: ["Check WAF"], pinned: false, width: 150, height: 60, attach_to: "alb", attachLabel: "Public ALB" }}
         />
-      </CanvasAnnotationResizeContext.Provider>
+      </CanvasInteractionContext.Provider>
     );
 
     expect(screen.getByTestId("annotation-attach-ann_1").textContent).toContain("Public ALB");
@@ -145,7 +145,7 @@ describe("W-P1 frontend unit & component tests", () => {
     expect(onResize).toHaveBeenCalledWith("ann_1", 120, 80, 220, 110);
 
     rerender(
-      <CanvasAnnotationResizeContext.Provider value={onResize}>
+      <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, onResizeAnnotation: onResize }}>
         <AwsAnnotationNode
           id="ann_1"
           type="awsAnnotation"
@@ -160,7 +160,7 @@ describe("W-P1 frontend unit & component tests", () => {
           selected={false}
           data={{ kind: "note", text: "Check WAF", lines: ["Check WAF"], pinned: false, width: 150, height: 60 }}
         />
-      </CanvasAnnotationResizeContext.Provider>
+      </CanvasInteractionContext.Provider>
     );
     expect(screen.queryByTestId("mock-node-resizer-trigger")).toBeNull();
   });
@@ -254,10 +254,25 @@ describe("W-P1 frontend unit & component tests", () => {
         monthly_budget_enforced: false
       }
     };
-    const api = {
-      getReview: vi.fn().mockResolvedValue({ bundle }),
-      validateIac: vi.fn().mockResolvedValue({ report: { valid: false, resource_addresses: [], diagnostics: [{ severity: "error", code: "HCL_ERR_1", message: "Missing CIDR block" }] } })
-    } as unknown as GovernanceApiPort;
+    const api: GovernanceApiPort = {
+      getReview: vi.fn().mockResolvedValue({ document_id: "doc_wp1", document_revision: 4, bundle }),
+      previewFindingAutofix: vi.fn(),
+      validateIac: vi.fn().mockResolvedValue({
+        document_id: "doc_wp1",
+        files_validated: 1,
+        report: { valid: false, mode: "offline", files_hashes: {}, block_count: 0, resource_addresses: [], diagnostics: [{ severity: "error", file: "main.tf", line: 1, code: "HCL_ERR_1", message: "Missing CIDR block" }] }
+      }),
+      compareDrift: vi.fn(),
+      listWorkspaceIacFiles: vi.fn(),
+      compareDriftPath: vi.fn(),
+      applyDriftSync: vi.fn(),
+      previewDriftToDiagram: vi.fn(),
+      listWorkspaceWaivers: vi.fn().mockResolvedValue({ configured: false, default_waivers_file: null, file_exists: false, waivers: [] }),
+      createWorkspaceWaiver: vi.fn(),
+      updateWorkspaceWaiver: vi.fn(),
+      deleteWorkspaceWaiver: vi.fn(),
+      importIacPreview: vi.fn()
+    };
 
     render(
       <FindingsWorkbenchView
@@ -294,10 +309,20 @@ describe("W-P1 frontend unit & component tests", () => {
       budget_evaluation: { effective_monthly_budget_usd: 100, estimated_monthly_usd: 25, estimate_status: "complete", budget_evaluation: "under_limit", monthly_budget_estimate_enforced: true, monthly_budget_enforced: false }
     };
     const applyPatch = vi.fn().mockResolvedValue({ document: DOC_WP1, topology_fingerprint: "sha256:t2", full_fingerprint: "sha256:f2" });
-    const api = {
+    const api: WorkbenchApiPort & Pick<DocumentApiPort, "applyTopologyPatch"> = {
+      getTerraformBundle: vi.fn(),
+      getIacBundle: vi.fn(),
+      downloadIacBundleZip: vi.fn(),
       getPricingReport: vi.fn().mockResolvedValue(report),
+      estimatePricingWhatIf: vi.fn(),
+      runSimulation: vi.fn(),
+      getDiscoveryTargets: vi.fn(),
+      runDiscoveryPreview: vi.fn(),
+      listMcpProposals: vi.fn(),
+      previewMcpProposal: vi.fn(),
+      decideMcpProposal: vi.fn(),
       applyTopologyPatch: applyPatch
-    } as unknown as WorkbenchApiPort & Partial<Pick<LocalCanvasApiPort, "applyTopologyPatch">>;
+    };
 
     render(<PricingWorkbenchView api={api} docId="doc_wp1" activePageId="page_main" document={DOC_WP1} />);
     await waitFor(() => expect(screen.getByTestId("pricing-qty-alb")).toBeTruthy());
@@ -328,7 +353,19 @@ describe("W-P1 frontend unit & component tests", () => {
       ],
       errors: []
     };
-    const api = { runSimulation: vi.fn().mockResolvedValue(run) } as unknown as WorkbenchApiPort;
+    const api: WorkbenchApiPort = {
+      getTerraformBundle: vi.fn(),
+      getIacBundle: vi.fn(),
+      downloadIacBundleZip: vi.fn(),
+      getPricingReport: vi.fn(),
+      estimatePricingWhatIf: vi.fn(),
+      runSimulation: vi.fn().mockResolvedValue(run),
+      getDiscoveryTargets: vi.fn(),
+      runDiscoveryPreview: vi.fn(),
+      listMcpProposals: vi.fn(),
+      previewMcpProposal: vi.fn(),
+      decideMcpProposal: vi.fn()
+    };
     render(
       <SimulationWorkbenchView
         api={api}

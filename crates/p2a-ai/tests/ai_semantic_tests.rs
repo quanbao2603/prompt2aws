@@ -7,15 +7,15 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use p2a_ai::{
-    extract_and_parse_wire_patch, run_semantic_healing, run_semantic_healing_with_progress,
-    summarize_topology_patch, AiProgressEvent, AiProgressStage, FnProgressSink, HealRoundOutcome,
-    SemanticHealConfig, SemanticHealStatus,
+    extract_and_parse_wire_patch, run_semantic_healing_request, summarize_topology_patch,
+    AiProgressEvent, AiProgressStage, FnProgressSink, HealRoundOutcome, NoopProgressSink,
+    SemanticHealConfig, SemanticHealRequest, SemanticHealStatus,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiImageAttachment,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState,
+    NeverCancelled, PortError, TokenUsage,
 };
 use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::{fingerprint_topology, parse_yaml, AiSelection};
@@ -76,6 +76,7 @@ impl AiProviderPort for ScriptedProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 128 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -83,11 +84,15 @@ impl AiProviderPort for ScriptedProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        if hooks.require_streaming {
+            return Box::pin(async { Err(PortError::not_supported("streaming not supported")) });
+        }
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
@@ -221,17 +226,18 @@ fn self_healing_fixes_aws_scope_violation_on_round_two_and_preserves_pinned_over
     };
 
     // Include a fake AWS key in prompt to verify prompt redaction before provider call.
-    let outcome = block_on_ready(run_semantic_healing(
-        &provider,
-        &registry,
-        &doc,
-        "page_main",
-        "Add an S3 audit bucket using key AKIAIOSFODNN7EXAMPLE",
-        AiSelection::default(),
-        "req-1",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add an S3 audit bucket using key AKIAIOSFODNN7EXAMPLE",
+        selection: AiSelection::default(),
+        request_id: "req-1",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -303,17 +309,18 @@ fn self_healing_stops_at_max_rounds_and_never_returns_proposed_doc_on_persistent
         ..Default::default()
     };
 
-    let outcome = block_on_ready(run_semantic_healing(
-        &provider,
-        &registry,
-        &doc,
-        "page_main",
-        "Add broken nodes",
-        AiSelection::default(),
-        "req-fail",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add broken nodes",
+        selection: AiSelection::default(),
+        request_id: "req-fail",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -337,15 +344,17 @@ fn egress_policy_blocks_online_provider_and_sanitizes_prompt_injection_labels() 
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 128_000,
                 max_output_tokens: 4_096,
                 data_residency: "cloud-us".to_string(),
                 network_state: NetworkState::OnlineRequired,
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             _request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async { Err(PortError::not_supported("should never be called")) })
@@ -368,17 +377,18 @@ fn egress_policy_blocks_online_provider_and_sanitizes_prompt_injection_labels() 
         egress_policy: p2a_ai::AiEgressPolicy::offline_only(),
         ..Default::default()
     };
-    let blocked = block_on_ready(run_semantic_healing(
-        &OnlineFakeProvider,
-        &registry,
-        &doc,
-        "page_main",
-        "Add queue",
-        AiSelection::default(),
-        "req-offline",
-        &offline_cfg,
-        &NeverCancelled,
-    ))
+    let blocked = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &OnlineFakeProvider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add queue",
+        selection: AiSelection::default(),
+        request_id: "req-offline",
+        config: &offline_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .unwrap_or_else(|| unreachable!());
     assert_eq!(
         blocked.err().map(|e| e.code()),
@@ -396,17 +406,18 @@ fn egress_policy_blocks_online_provider_and_sanitizes_prompt_injection_labels() 
         },
         ..Default::default()
     };
-    let budget_err = block_on_ready(run_semantic_healing(
-        &provider,
-        &registry,
-        &doc,
-        "page_main",
-        "Add queue",
-        AiSelection::default(),
-        "req-budget",
-        &tiny_budget,
-        &NeverCancelled,
-    ))
+    let budget_err = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add queue",
+        selection: AiSelection::default(),
+        request_id: "req-budget",
+        config: &tiny_budget,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .unwrap_or_else(|| unreachable!());
     assert_eq!(
         budget_err.err().map(|e| e.code()),
@@ -723,18 +734,18 @@ fn multi_tier_generate_prompt_selection_vision_and_progress_sink_work() {
         max_heal_rounds: 3,
         ..Default::default()
     };
-    let outcome = block_on_ready(run_semantic_healing_with_progress(
-        &provider,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Generate HA web stack",
-        AiSelection::default(),
-        "req-prog-1",
-        &cfg,
-        &NeverCancelled,
-        &sink,
-    ))
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Generate HA web stack",
+        selection: AiSelection::default(),
+        request_id: "req-prog-1",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &sink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(outcome.status, SemanticHealStatus::ReadyForApproval);
@@ -1049,18 +1060,18 @@ fn vision_disconnected_group_triggers_bounded_heal_and_never_loops() {
         }
     });
     let provider_a = ScriptedProvider::new(vec![disconnected_patch.clone(), connected_patch]);
-    let outcome_a = block_on_ready(run_semantic_healing_with_progress(
-        &provider_a,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct this AWS diagram",
-        AiSelection::default(),
-        "vis-heal-a",
-        &cfg,
-        &NeverCancelled,
-        &sink_a,
-    ))
+    let outcome_a = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_a,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct this AWS diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-heal-a",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &sink_a,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -1095,17 +1106,18 @@ fn vision_disconnected_group_triggers_bounded_heal_and_never_loops() {
     // return ReadyForApproval with non-blocking Severity::Warning(AI_VISION_DISCONNECTED_GROUP).
     let provider_b =
         ScriptedProvider::new(vec![disconnected_patch.clone(), disconnected_patch.clone()]);
-    let outcome_b = block_on_ready(run_semantic_healing(
-        &provider_b,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct this AWS diagram",
-        AiSelection::default(),
-        "vis-heal-b",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome_b = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_b,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct this AWS diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-heal-b",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -1378,6 +1390,7 @@ fn vision_two_pass_edge_audit_applies_surgical_patch_and_falls_back_gracefully()
                 supports_structured_json: true,
                 supports_vision: true,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 8192,
                 network_state: NetworkState::LocalOnly,
@@ -1385,9 +1398,10 @@ fn vision_two_pass_edge_audit_applies_surgical_patch_and_falls_back_gracefully()
             }
         }
 
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -1481,18 +1495,18 @@ fn vision_two_pass_edge_audit_applies_surgical_patch_and_falls_back_gracefully()
             g.push(ev);
         }
     });
-    let outcome_fix = block_on_ready(run_semantic_healing_with_progress(
-        &provider_fix,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-p2-fix",
-        &cfg,
-        &NeverCancelled,
-        &sink,
-    ))
+    let outcome_fix = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_fix,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-p2-fix",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &sink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -1566,17 +1580,18 @@ fn vision_two_pass_edge_audit_applies_surgical_patch_and_falls_back_gracefully()
         seen_user_prompts: Mutex::new(Vec::new()),
         call_count: Mutex::new(0),
     };
-    let outcome_fb = block_on_ready(run_semantic_healing(
-        &provider_bad_p2,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-p2-fallback",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome_fb = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_bad_p2,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-p2-fallback",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -1693,6 +1708,7 @@ fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
                 supports_structured_json: true,
                 supports_vision: true,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 8192,
                 network_state: NetworkState::LocalOnly,
@@ -1700,9 +1716,10 @@ fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
             }
         }
 
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -1759,17 +1776,18 @@ fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
         flag: &flag_a,
         calls: Mutex::new(0),
     };
-    let res_a = block_on_ready(run_semantic_healing(
-        &provider_a,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-cancel-a",
-        &cfg,
-        &flag_a,
-    ))
+    let res_a = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_a,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-cancel-a",
+        config: &cfg,
+        cancel: &flag_a,
+        progress: &NoopProgressSink,
+    }))
     .unwrap_or_else(|| unreachable!());
     assert_eq!(res_a.err(), Some(AiError::Cancelled));
     assert_eq!(
@@ -1785,17 +1803,18 @@ fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
         flag: &flag_b,
         calls: Mutex::new(0),
     };
-    let res_b = block_on_ready(run_semantic_healing(
-        &provider_b,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-cancel-b",
-        &cfg,
-        &flag_b,
-    ))
+    let res_b = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_b,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-cancel-b",
+        config: &cfg,
+        cancel: &flag_b,
+        progress: &NoopProgressSink,
+    }))
     .unwrap_or_else(|| unreachable!());
     assert_eq!(res_b.err(), Some(AiError::Cancelled));
     assert_eq!(
@@ -1817,18 +1836,18 @@ fn vision_pass2_cancellation_aborts_immediately_and_never_falls_back() {
             saw_failed.store(true, Ordering::SeqCst);
         }
     });
-    let res_c = block_on_ready(run_semantic_healing_with_progress(
-        &provider_c,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-cancel-c",
-        &cfg,
-        &flag_c,
-        &sink_c,
-    ))
+    let res_c = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_c,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-cancel-c",
+        config: &cfg,
+        cancel: &flag_c,
+        progress: &sink_c,
+    }))
     .unwrap_or_else(|| unreachable!());
     assert_eq!(res_c.err(), Some(AiError::Cancelled));
     assert_eq!(
@@ -1913,6 +1932,7 @@ fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
                 supports_structured_json: true,
                 supports_vision: true,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 8192,
                 network_state: NetworkState::LocalOnly,
@@ -1920,9 +1940,10 @@ fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
             }
         }
 
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -2007,17 +2028,18 @@ fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
         },
         ..Default::default()
     };
-    let outcome_within = block_on_ready(run_semantic_healing(
-        &provider_within,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-tok-within",
-        &cfg_within,
-        &NeverCancelled,
-    ))
+    let outcome_within = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_within,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-tok-within",
+        config: &cfg_within,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -2065,17 +2087,18 @@ fn vision_pass2_accumulates_tokens_and_respects_max_total_tokens_budget() {
         },
         ..Default::default()
     };
-    let outcome_capped = block_on_ready(run_semantic_healing(
-        &provider_capped,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "vis-tok-capped",
-        &cfg_capped,
-        &NeverCancelled,
-    ))
+    let outcome_capped = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_capped,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "vis-tok-capped",
+        config: &cfg_capped,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 
@@ -2387,17 +2410,18 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
 
     // Round 1 returns empty -> triggers AI_VISION_EMPTY_EXTRACTION retry -> Round 2 succeeds!
     let provider_recover = ScriptedProvider::new(vec![empty_ops_reply.clone(), real_ops_reply]);
-    let outcome_recover = block_on_ready(run_semantic_healing(
-        &provider_recover,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "trap-recover",
-        &vis_cfg,
-        &NeverCancelled,
-    ))
+    let outcome_recover = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_recover,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "trap-recover",
+        config: &vis_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(outcome_recover.status, SemanticHealStatus::ReadyForApproval);
@@ -2412,17 +2436,18 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
     // If all rounds return empty with images -> ValidationFailed (never ReadyForApproval!).
     let provider_always_empty =
         ScriptedProvider::new(vec![empty_ops_reply.clone(), empty_ops_reply.clone()]);
-    let outcome_empty_fail = block_on_ready(run_semantic_healing(
-        &provider_always_empty,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "trap-fail",
-        &vis_cfg,
-        &NeverCancelled,
-    ))
+    let outcome_empty_fail = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_always_empty,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "trap-fail",
+        config: &vis_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(
@@ -2443,17 +2468,18 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
         ..Default::default()
     };
     let provider_non_img = ScriptedProvider::new(vec![empty_ops_reply.clone(), empty_ops_reply]);
-    let outcome_non_img = block_on_ready(run_semantic_healing(
-        &provider_non_img,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Create a serverless S3 bucket",
-        AiSelection::default(),
-        "non-vis-empty",
-        &non_vis_cfg,
-        &NeverCancelled,
-    ))
+    let outcome_non_img = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_non_img,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Create a serverless S3 bucket",
+        selection: AiSelection::default(),
+        request_id: "non-vis-empty",
+        config: &non_vis_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(outcome_non_img.status, SemanticHealStatus::ValidationFailed);
@@ -2479,15 +2505,17 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
                 supports_structured_json: true,
                 supports_vision: true,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 128 * 1024,
                 max_output_tokens: 8192,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local-test".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -2499,17 +2527,18 @@ fn wave_b3_4b_parser_prose_extraction_and_empty_patch_trap_work() {
         }
     }
     let capped_provider = CappedVisionProvider(Mutex::new(Vec::new()));
-    let _ = block_on_ready(run_semantic_healing(
-        &capped_provider,
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct",
-        AiSelection::default(),
-        "cap-check",
-        &vis_cfg,
-        &NeverCancelled,
-    ));
+    let _ = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &capped_provider,
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct",
+        selection: AiSelection::default(),
+        request_id: "cap-check",
+        config: &vis_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }));
     let seen = capped_provider
         .0
         .lock()
@@ -2686,15 +2715,17 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
                 supports_structured_json: true,
                 supports_vision: true,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local-test".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -2763,20 +2794,21 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
     };
 
     // Subcase A: Pass 2 deletes a node -> falls back cleanly to Pass 1 (8 nodes preserved, pass1_document == None).
-    let out_del = block_on_ready(run_semantic_healing(
-        &RegressingPass2Provider {
+    let out_del = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &RegressingPass2Provider {
             pass1_reply: pass1_valid.clone(),
             mode: Pass2RegressMode::DeleteNode,
         },
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct",
-        AiSelection::default(),
-        "p2-guard-del",
-        &p2_cfg,
-        &NeverCancelled,
-    ))
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct",
+        selection: AiSelection::default(),
+        request_id: "p2-guard-del",
+        config: &p2_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(out_del.status, SemanticHealStatus::ReadyForApproval);
@@ -2794,20 +2826,21 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
     );
 
     // Subcase B: Pass 2 adds reversed DynamoDB -> Lambda edge (heuristic issue count 0 -> 1) -> falls back to Pass 1!
-    let out_heur = block_on_ready(run_semantic_healing(
-        &RegressingPass2Provider {
+    let out_heur = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &RegressingPass2Provider {
             pass1_reply: pass1_valid.clone(),
             mode: Pass2RegressMode::AddBadReversedEdge,
         },
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct",
-        AiSelection::default(),
-        "p2-guard-heur",
-        &p2_cfg,
-        &NeverCancelled,
-    ))
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct",
+        selection: AiSelection::default(),
+        request_id: "p2-guard-heur",
+        config: &p2_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(out_heur.status, SemanticHealStatus::ReadyForApproval);
@@ -2826,20 +2859,21 @@ fn wave_b3_4b_isolated_exemptions_vision_sanity_and_pass2_non_regression_work() 
             .any(|e| e.id == "e_bad_rev")));
 
     // Subcase C: When Pass 1 had 0 heuristic issues, Pass 2 deleting a valid edge (7 -> 6) falls back to Pass 1!
-    let out_shrink = block_on_ready(run_semantic_healing(
-        &RegressingPass2Provider {
+    let out_shrink = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &RegressingPass2Provider {
             pass1_reply: pass1_valid,
             mode: Pass2RegressMode::DeleteValidEdgeWhenZeroIssues,
         },
-        &registry,
-        &empty_doc,
-        "page_main",
-        "Reconstruct",
-        AiSelection::default(),
-        "p2-guard-shrink",
-        &p2_cfg,
-        &NeverCancelled,
-    ))
+        registry: &registry,
+        base_doc: &empty_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct",
+        selection: AiSelection::default(),
+        request_id: "p2-guard-shrink",
+        config: &p2_cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
     assert_eq!(out_shrink.status, SemanticHealStatus::ReadyForApproval);
@@ -3362,17 +3396,18 @@ fn self_healing_forwards_schema_validation_failed_details_in_loop_engine() {
         max_heal_rounds: 3,
         ..Default::default()
     };
-    let outcome = block_on_ready(run_semantic_healing(
-        &provider,
-        &registry,
-        &doc,
-        "page_main",
-        "Add S3 bucket",
-        AiSelection::default(),
-        "req-schema-fb",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add S3 bucket",
+        selection: AiSelection::default(),
+        request_id: "req-schema-fb",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .and_then(Result::ok)
     .unwrap_or_else(|| unreachable!());
 

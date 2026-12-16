@@ -1,3 +1,4 @@
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{
     is_aws_catalog_id, Edge, EdgeDirection, Node, NodeKind, ValidationIssue, ValidationReport,
 };
@@ -60,41 +61,39 @@ fn has_orchestrator_role_keyword(node: &Node) -> bool {
         .any(|kw| label.contains(kw) || sub.contains(kw))
 }
 
-fn is_inference_node(node: &Node) -> bool {
-    let (label, sub) = node_lower_label_and_sub(node);
-    let catalog_match = node.catalog_ref.as_ref().is_some_and(|c| {
-        let slug = c.slug.to_ascii_lowercase();
-        let entry = c.entry_id.to_ascii_lowercase();
-        slug == "amazon-bedrock" || entry.contains("amazon-bedrock")
-    });
-    catalog_match || label.contains("bedrock") || sub.contains("bedrock")
+fn matches_catalog_repo_tokens(text: &str, repo_tokens: &[String]) -> bool {
+    repo_tokens.iter().any(|tok| {
+        if tok.len() >= 6 {
+            text.contains(tok.as_str())
+        } else {
+            has_ascii_token(text, &[tok.as_str()])
+        }
+    })
 }
 
-fn is_cw_logs_target(node: &Node) -> bool {
-    let Some(cref) = node.catalog_ref.as_ref() else {
-        return false;
-    };
-    let slug = cref.slug.to_ascii_lowercase();
-    let entry_id = cref.entry_id.to_ascii_lowercase();
-    if slug != "amazon-cloudwatch" && !entry_id.contains("amazon-cloudwatch") {
-        return false;
-    }
-    let (label, sub) = node_lower_label_and_sub(node);
-    let mentions_log = label.contains("log") || sub.contains("log");
-    let mentions_alarm = label.contains("alarm") || sub.contains("alarm");
-    mentions_log && !mentions_alarm
+fn is_inference_node(node: &Node, catalog: &CatalogRegistry) -> bool {
+    catalog.node_has_classification(node, "ai_inference")
 }
 
-fn is_external_repo_target(node: &Node) -> bool {
+fn is_cw_logs_target(node: &Node, catalog: &CatalogRegistry) -> bool {
+    node.catalog_ref.is_some() && catalog.node_has_classification(node, "log_group")
+}
+
+fn is_external_repo_target(node: &Node, catalog: &CatalogRegistry) -> bool {
     if node.kind != NodeKind::ExternalSystem {
         return false;
     }
+    let repo_tokens = &catalog.classifier_rules().fallback_role_tokens.repo_tokens;
     let (label, sub) = node_lower_label_and_sub(node);
-    let matches = |s: &str| s.contains("github") || s.contains("repository") || s.contains("git");
-    matches(&label) || matches(&sub)
+    matches_catalog_repo_tokens(&label, repo_tokens)
+        || matches_catalog_repo_tokens(&sub, repo_tokens)
 }
 
-fn is_connected_to_evidence_ecosystem(ctx: &PageContext<'_>, orch_id: &str) -> bool {
+fn is_connected_to_evidence_ecosystem(
+    ctx: &PageContext<'_>,
+    orch_id: &str,
+    catalog: &CatalogRegistry,
+) -> bool {
     ctx.page.topology.edges.iter().any(|edge| {
         if edge.from == edge.to {
             return false;
@@ -107,7 +106,9 @@ fn is_connected_to_evidence_ecosystem(ctx: &PageContext<'_>, orch_id: &str) -> b
             return false;
         };
         ctx.nodes.get(peer_id).is_some_and(|peer| {
-            is_inference_node(peer) || is_cw_logs_target(peer) || is_external_repo_target(peer)
+            is_inference_node(peer, catalog)
+                || is_cw_logs_target(peer, catalog)
+                || is_external_repo_target(peer, catalog)
         })
     })
 }
@@ -155,6 +156,7 @@ fn evaluate_target_edges(
     orch: &Node,
     target: &Node,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     let connecting: Vec<&Edge> = ctx
@@ -180,7 +182,7 @@ fn evaluate_target_edges(
         return;
     }
 
-    if is_cw_logs_target(target) {
+    if is_cw_logs_target(target, catalog) {
         let has_one_way_out = connecting.iter().any(|e| {
             e.from == orch.id && e.to == target.id && e.direction == EdgeDirection::OneWay
         });
@@ -195,7 +197,7 @@ fn evaluate_target_edges(
                 ),
             ));
         }
-    } else if is_external_repo_target(target) {
+    } else if is_external_repo_target(target, catalog) {
         let has_one_way_write = connecting.iter().any(|e| {
             e.from == orch.id
                 && e.to == target.id
@@ -220,12 +222,13 @@ fn evaluate_target_edges(
 pub(super) fn check_orchestrator_evidence_reads(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     for (orch_idx, orch) in ctx.page.topology.nodes.iter().enumerate() {
         if orch.kind != NodeKind::Service
             || !has_orchestrator_role_keyword(orch)
-            || !is_connected_to_evidence_ecosystem(ctx, orch.id.as_str())
+            || !is_connected_to_evidence_ecosystem(ctx, orch.id.as_str(), catalog)
         {
             continue;
         }
@@ -233,46 +236,20 @@ pub(super) fn check_orchestrator_evidence_reads(
             if target.id == orch.id {
                 continue;
             }
-            evaluate_target_edges(ctx, orch_idx, orch, target, page_path, report);
+            evaluate_target_edges(ctx, orch_idx, orch, target, page_path, catalog, report);
         }
     }
 }
 
-fn is_secret_or_parameter_target(node: &Node) -> bool {
-    let catalog_match = node.catalog_ref.as_ref().is_some_and(|c| {
-        let slug = c.slug.to_ascii_lowercase();
-        let entry = c.entry_id.to_ascii_lowercase();
-        matches!(
-            slug.as_str(),
-            "parameter-store"
-                | "secrets-manager"
-                | "aws-secrets-manager"
-                | "aws-systems-manager"
-                | "systems-manager"
-        ) || entry.contains("parameter-store")
-            || entry.contains("secrets-manager")
-            || entry.contains("aws-systems-manager")
-    });
-    if catalog_match {
-        return true;
-    }
-    if matches!(node.kind, NodeKind::Actor | NodeKind::ExternalSystem) {
+fn is_secret_or_parameter_target(node: &Node, catalog: &CatalogRegistry) -> bool {
+    if matches!(node.kind, NodeKind::Actor | NodeKind::ExternalSystem) && node.catalog_ref.is_none()
+    {
         return false;
     }
-    let (label, sub) = node_lower_label_and_sub(node);
-    let matches_text = |s: &str| {
-        s.contains("parameter store")
-            || s.contains("parameter-store")
-            || s.contains("ssm parameter")
-            || s.contains("secrets manager")
-            || s.contains("secrets-manager")
-            || s.contains("secret manager")
-            || has_ascii_token(s, &["ssm"])
-    };
-    matches_text(&label) || matches_text(&sub)
+    catalog.node_has_classification(node, "secret_or_parameter")
 }
 
-fn is_repo_target(node: &Node) -> bool {
+fn is_repo_target(node: &Node, catalog: &CatalogRegistry) -> bool {
     let is_aws_managed = node.catalog_ref.as_ref().is_some_and(|c| {
         is_aws_catalog_id(&c.catalog_id)
             && c.category.as_deref() != Some("general-icons")
@@ -281,15 +258,10 @@ fn is_repo_target(node: &Node) -> bool {
     if is_aws_managed {
         return false;
     }
+    let repo_tokens = &catalog.classifier_rules().fallback_role_tokens.repo_tokens;
     let (label, sub) = node_lower_label_and_sub(node);
-    let matches_repo = |s: &str| {
-        s.contains("github")
-            || s.contains("gitlab")
-            || s.contains("bitbucket")
-            || s.contains("repository")
-            || has_ascii_token(s, &["git", "repo"])
-    };
-    matches_repo(&label) || matches_repo(&sub)
+    matches_catalog_repo_tokens(&label, repo_tokens)
+        || matches_catalog_repo_tokens(&sub, repo_tokens)
 }
 
 fn edge_has_secret_read_terminology(edge: &Edge) -> bool {
@@ -344,6 +316,7 @@ fn is_repo_write_or_pr_edge(ctx: &PageContext<'_>, edge: &Edge) -> bool {
 pub(super) fn check_misattributed_secret_edges(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     for (edge_idx, edge) in ctx.page.topology.edges.iter().enumerate() {
@@ -355,7 +328,7 @@ pub(super) fn check_misattributed_secret_edges(
                 .then(|| ctx.nodes.get(edge.from.as_str()).copied())
                 .flatten()
         });
-        let Some(target) = target.filter(|n| is_secret_or_parameter_target(n)) else {
+        let Some(target) = target.filter(|n| is_secret_or_parameter_target(n, catalog)) else {
             continue;
         };
         let has_secret_read = edge_has_secret_read_terminology(edge);
@@ -375,7 +348,7 @@ pub(super) fn check_misattributed_secret_edges(
     }
 
     for (target_idx, target) in ctx.page.topology.nodes.iter().enumerate() {
-        if !is_repo_target(target) {
+        if !is_repo_target(target, catalog) {
             continue;
         }
         let touching: Vec<&Edge> = ctx

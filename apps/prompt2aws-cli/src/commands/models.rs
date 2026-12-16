@@ -12,10 +12,10 @@ use super::models_update::run_update;
 pub use super::models_update::UpdateModelArgs;
 use crate::commands::cli_config::{run_models_set_default, SetDefaultModelArgs};
 use crate::commands::input::read_bounded_secret;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::progress::run_cancellable_async;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ModelProtocolArg {
@@ -191,12 +191,11 @@ pub fn run_models(
 ) -> Result<(), CliFailure> {
     match cmd {
         ModelsCommands::List { json } => {
-            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            let ro = composition::build_read_only_runtime(global)?;
             let ws_profiles = match ro.db_state() {
                 CliDbState::Ready { .. } | CliDbState::InMemory => ro
-                    .services
-                    .models
-                    .list_profiles()
+                    .workspace_read_services()
+                    .list_model_profiles()
                     .map_err(|err| CliFailure::from_application_error(&err))?,
                 CliDbState::NotInitialized => Vec::new(),
                 CliDbState::MigrationRequired { current, expected } => {
@@ -273,11 +272,10 @@ pub fn run_models(
             let proto = args.protocol.as_str().to_string();
             let api_key = read_optional_api_key(args.with_api_key)?;
             let now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+            let runtime = composition::build_writable_runtime(global)?;
             let (saved, _) = runtime
-                .services
-                .models
+                .services()
+                .auth_model()
                 .save_profile(
                     SaveModelProfileRequest {
                         id: args.id,
@@ -309,14 +307,17 @@ pub fn run_models(
         }
         ModelsCommands::Update(args) => run_update(args, global),
         ModelsCommands::Test(args) => {
-            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            let ro = composition::build_read_only_runtime(global)?;
             let probe_req = resolve_model_probe_request(&ro, &args.profile_id)?;
 
             let (probe, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-                let models = &ro.services.models;
+                let ro_ref = &ro;
                 async move {
                     let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-                    models.probe_provider(probe_req, cancel_ref).await
+                    ro_ref
+                        .workspace_read_services()
+                        .probe_provider(probe_req, cancel_ref)
+                        .await
                 }
             })?;
 
@@ -355,7 +356,7 @@ pub fn run_models(
                 }
                 return Ok(());
             }
-            let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+            let ro = composition::build_read_only_runtime(global)?;
             if !ro.is_db_ready() {
                 return Err(CliFailure::runtime(format!(
                     "model profile '{}' not found",
@@ -363,9 +364,8 @@ pub fn run_models(
                 )));
             }
             let found = ro
-                .services
-                .models
-                .get_profile(&args.profile_id)
+                .workspace_read_services()
+                .get_model_profile(&args.profile_id)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             if found.is_none() {
                 return Err(CliFailure::runtime(format!(
@@ -381,11 +381,10 @@ pub fn run_models(
                 ),
             )?;
             let _now = unix_now_secs();
-            let runtime =
-                composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+            let runtime = composition::build_writable_runtime(global)?;
             let remaining = runtime
-                .services
-                .models
+                .services()
+                .auth_model()
                 .delete_profile(&args.profile_id)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             if args.json {

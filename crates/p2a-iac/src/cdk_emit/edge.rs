@@ -4,12 +4,12 @@ use std::fmt::Write as _;
 use p2a_schema::{ArchitecturePage, Node};
 
 use super::constructs::{pascal_ident, sanitize_ts_string, unique_ts_var};
-use super::genai_containers::{find_cdk_auth_peer, find_cdk_peer};
-use crate::hcl_emit::{
-    is_placeholder_value, node_bool_arg, node_f64_arg, node_str_arg, node_str_list_arg,
-    node_u64_arg,
-};
+use crate::descriptors::AwsResourceKey;
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{
+    find_auth_peer, find_connected_peer, is_placeholder_value, node_bool_arg, node_f64_arg,
+    node_str_arg, node_str_list_arg, node_u64_arg, PeerLookup,
+};
 use crate::types::IacWarning;
 
 pub(super) struct CdkExtraCtx<'a> {
@@ -30,22 +30,22 @@ pub(super) fn emit_cdk_cloudfront(
 ) {
     ctx.imports.insert("aws_cloudfront as cloudfront");
     let lid = pascal_ident(&node.id, "Distribution");
-    let s3_peer = find_cdk_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.node_var_by_id,
-        &node.id,
-        "aws_s3_bucket",
-        true,
-    );
-    let waf_peer = find_cdk_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.node_var_by_id,
-        &node.id,
-        "aws_wafv2_web_acl",
-        false,
-    );
+    let (s3_peer, waf_peer) = {
+        let lookup = PeerLookup {
+            page: ctx.page,
+            node_tf_type: ctx.node_tf_type,
+            ref_by_id: ctx.node_var_by_id,
+        };
+        (
+            find_connected_peer(&lookup, &node.id, AwsResourceKey::S3Bucket.tf_type(), true),
+            find_connected_peer(
+                &lookup,
+                &node.id,
+                AwsResourceKey::WafV2WebAcl.tf_type(),
+                false,
+            ),
+        )
+    };
     let oac_raw = node_str_arg(
         node,
         &[
@@ -167,20 +167,17 @@ pub(super) fn emit_cdk_apigw(ctx: &mut CdkExtraCtx<'_>, body: &mut String, node:
         .push(format!("cdk:apigwv2.CfnApi.{}", node.id));
 
     let auth_raw = node_str_arg(node, &["authorizer_type"]).map(|s| s.to_ascii_uppercase());
-    let auth_cog = find_cdk_auth_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.node_var_by_id,
-        &node.id,
-        "aws_cognito_user_pool",
-    );
-    let auth_lam = find_cdk_auth_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.node_var_by_id,
-        &node.id,
-        "aws_lambda_function",
-    );
+    let (auth_cog, auth_lam) = {
+        let lookup = PeerLookup {
+            page: ctx.page,
+            node_tf_type: ctx.node_tf_type,
+            ref_by_id: ctx.node_var_by_id,
+        };
+        (
+            find_auth_peer(&lookup, &node.id, AwsResourceKey::CognitoUserPool.tf_type()),
+            find_auth_peer(&lookup, &node.id, AwsResourceKey::LambdaFunction.tf_type()),
+        )
+    };
     let kind = auth_raw.as_deref().or(if auth_cog.is_some() {
         Some("COGNITO")
     } else if auth_lam.is_some() {

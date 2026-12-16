@@ -2,7 +2,7 @@
  * AWS Catalog search, authoritative metadata, official icon sync, and deduped icon loading port.
  */
 
-import { LONG_TIMEOUT_MS, type TransportPort } from "./transport";
+import { LONG_TIMEOUT_MS, type IconTransportPort, type JsonTransportPort } from "./transport";
 import type {
   CatalogMetadataResponse,
   CatalogSearchResponse,
@@ -19,7 +19,19 @@ export interface CatalogApiPort extends IconLoaderPort {
   syncCatalog(): Promise<CatalogSyncResponse>;
 }
 
-export function createCatalogApi(transport: TransportPort): CatalogApiPort {
+export function createCatalogApi(transport: JsonTransportPort & IconTransportPort): CatalogApiPort;
+export function createCatalogApi(json: JsonTransportPort, icons: IconTransportPort): CatalogApiPort;
+export function createCatalogApi(
+  transport: JsonTransportPort & Partial<IconTransportPort>,
+  icons?: IconTransportPort
+): CatalogApiPort {
+  const iconPort: IconTransportPort = icons ?? {
+    fetchIconDataUrl: (assetPath) =>
+      typeof transport.fetchIconDataUrl === "function"
+        ? transport.fetchIconDataUrl(assetPath)
+        : Promise.resolve(null),
+    invalidateIcons: () => transport.invalidateIcons?.()
+  };
   return {
     searchCatalog(q: string, limit = 30) {
       const params = new URLSearchParams({ q, limit: String(limit) });
@@ -37,12 +49,12 @@ export function createCatalogApi(transport: TransportPort): CatalogApiPort {
         method: "POST",
         timeoutMs: LONG_TIMEOUT_MS
       });
-      transport.invalidateIcons?.();
+      iconPort.invalidateIcons?.();
       return res;
     },
 
     fetchIconDataUrl(assetPath: string) {
-      return transport.fetchIconDataUrl(assetPath);
+      return iconPort.fetchIconDataUrl(assetPath);
     }
   };
 }

@@ -103,12 +103,12 @@ pub(crate) fn handle_subscription_control_rpc(
             let target = validate_subscribable_uri(uri, &enabled)?;
             let pairs = [(uri.to_string(), target.clone())];
             check_subscription_targets_allowed(&policy, &pairs)?;
-            shared.subscriptions.register_legacy(
-                &shared.services,
+            shared.subscriptions().register_legacy(
+                shared.services(),
                 owner_key,
                 uri,
                 target,
-                shared.stdio_notify_sender(),
+                shared.progress().stdio_notify_sender(),
             )?;
             Ok(json!({}))
         }
@@ -121,7 +121,7 @@ pub(crate) fn handle_subscription_control_rpc(
                 .and_then(Value::as_str)
                 .ok_or_else(|| (-32602, "missing 'uri' parameter".to_string()))?;
             let _ = validate_subscribable_uri(uri, &ToolToolset::all())?;
-            let _ = shared.subscriptions.unregister_legacy(owner_key, uri);
+            let _ = shared.subscriptions().unregister_legacy(owner_key, uri);
             Ok(json!({}))
         }
         _ => Err((-32601, format!("Method not found: '{method}'"))),
@@ -169,9 +169,9 @@ pub(crate) async fn run_stdio_subscription_listen(
 
     let lifecycle_enabled = policy.allowed_toolsets.contains("lifecycle");
     let reg = shared
-        .subscriptions
+        .subscriptions()
         .register_modern(
-            Arc::clone(&shared.services),
+            Arc::clone(shared.services()),
             "stdio".to_string(),
             work.req_id.clone(),
             lifecycle_enabled,

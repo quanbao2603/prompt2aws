@@ -1,14 +1,23 @@
 import React, { Suspense, lazy, useMemo } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
-import type { ThemePreset, WorkbenchTab } from "../api/types";
-import type { useConflictRecovery } from "../hooks/useConflictRecovery";
-import type { useMcpInbox } from "../hooks/useMcpInbox";
-import type { usePreviewCoordinator } from "../hooks/usePreviewCoordinator";
-import type { useVersionHistory } from "../hooks/useVersionHistory";
-import type { useWorkspaceDocs } from "../hooks/useWorkspaceDocs";
+import { EXPORT_FORMAT_REGISTRY } from "../api/exportFormatRegistry";
+import type { DocumentApiPort } from "../api/client";
+import type {
+  ArchitectureDocument,
+  ExportFormat,
+  ExportThemePreset,
+  LayoutResult,
+  ThemePreset,
+  VersionSummary,
+  WorkbenchTab
+} from "../api/types";
+import type { ConflictContext } from "../hooks/useConflictRecovery";
+import type { McpProposalPreviewDto, McpProposalSummaryDto } from "../api/types";
+import type { VersionPreviewSlot } from "../hooks/usePreviewCoordinator";
+import type { IacImportPreviewState } from "./IacImportPreviewModal";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
 import type { PaletteAction } from "./canvas/QuickSearchModal";
+import { WORKBENCH_TAB_REGISTRY } from "./workbench/tabRegistry";
 
 const QuickSearchModal = lazy(() => import("./canvas/QuickSearchModal"));
 const McpApprovalInboxModal = lazy(() =>
@@ -26,20 +35,80 @@ const ShortcutsModal = lazy(() =>
 const VersionHistoryModal = lazy(() =>
   import("./VersionHistoryModal").then((m) => ({ default: m.VersionHistoryModal }))
 );
+const TourGuideOverlay = lazy(() => import("./tour/TourGuideOverlay"));
 
 const S: React.FC<{ children: React.ReactNode }> = ({ children }) => <Suspense fallback={null}>{children}</Suspense>;
 
+export interface OverlaysDocSlice {
+  activeDocId: string;
+  activeDoc: ArchitectureDocument | null;
+  activePageId: string;
+  layout: LayoutResult | null;
+  revision: number;
+  busy: boolean;
+  triggerFit: () => void;
+  handleExport: (
+    format: ExportFormat,
+    scale?: number,
+    filenameExt?: string,
+    themeOverride?: ExportThemePreset
+  ) => void;
+  handleSwitchPage: (pageId: string) => void;
+}
+
+export interface OverlaysIacImportSlice {
+  preview: IacImportPreviewState | null;
+  onSelectKind: (kind: string) => void;
+  onApprove: () => void;
+  onClose: () => void;
+}
+
+export interface OverlaysMcpInboxSlice {
+  inboxOpen: boolean;
+  setInboxOpen: (open: boolean) => void;
+  proposals: McpProposalSummaryDto[];
+  mcpPreview: McpProposalPreviewDto | null;
+  highlightedProposalId: string | null;
+  refreshProposals: () => Promise<void>;
+  previewProposal: (id: string) => Promise<void>;
+  approveProposal: (id: string) => Promise<void>;
+  rejectProposal: (id: string) => Promise<void>;
+}
+
+export interface OverlaysHistorySlice {
+  versionsOpen: boolean;
+  setVersionsOpen: (open: boolean) => void;
+  versions: VersionSummary[];
+  handleRestoreVersion: (versionId: string) => Promise<void>;
+}
+
+export interface OverlaysConflictSlice {
+  conflict: ConflictContext | null;
+  resolving: boolean;
+  reloadLatest: () => Promise<void>;
+  reloadAndRerunAi: () => Promise<void>;
+  clearConflict: () => void;
+}
+
+export interface OverlaysPreviewSlice {
+  handlePreviewVersion: (slot: VersionPreviewSlot) => void;
+  clearNonAiMcp: () => void;
+}
+
 export interface WorkspaceOverlaysProps {
-  api: LocalCanvasApiPort;
-  ws: ReturnType<typeof useWorkspaceDocs>;
-  mcpInbox: ReturnType<typeof useMcpInbox>;
-  history: ReturnType<typeof useVersionHistory>;
-  conflictRecovery: ReturnType<typeof useConflictRecovery>;
-  previews: ReturnType<typeof usePreviewCoordinator>;
+  api: Pick<DocumentApiPort, "getVersionDiff">;
+  doc: OverlaysDocSlice;
+  iacImport: OverlaysIacImportSlice;
+  mcpInbox: OverlaysMcpInboxSlice;
+  history: OverlaysHistorySlice;
+  conflictRecovery: OverlaysConflictSlice;
+  previews: OverlaysPreviewSlice;
   quickSearchOpen: boolean;
   setQuickSearchOpen: (v: boolean) => void;
   shortcutsOpen: boolean;
   setShortcutsOpen: (v: boolean) => void;
+  tourOpen?: boolean;
+  setTourOpen?: (v: boolean) => void;
   activeTab: WorkbenchTab;
   setActiveTab: (t: WorkbenchTab) => void;
   setSelected: (s: SelectedElement | null) => void;
@@ -50,7 +119,8 @@ export interface WorkspaceOverlaysProps {
 
 export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
   api,
-  ws,
+  doc,
+  iacImport,
   mcpInbox,
   history,
   conflictRecovery,
@@ -59,6 +129,8 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
   setQuickSearchOpen,
   shortcutsOpen,
   setShortcutsOpen,
+  tourOpen,
+  setTourOpen,
   activeTab,
   setActiveTab,
   setSelected,
@@ -68,19 +140,29 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
 }) => {
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const acts: PaletteAction[] = [
-      { id: "action-fit-view", label: "Fit View", meta: "Action · Canvas viewport", run: () => { setActiveTab("canvas"); ws.triggerFit(); } },
+      { id: "action-fit-view", label: "Fit View", meta: "Action · Canvas viewport", run: () => { setActiveTab("canvas"); doc.triggerFit(); } },
       { id: "action-mcp-inbox", label: "Open MCP Inbox", meta: "Action · Pending proposals", run: () => mcpInbox.setInboxOpen(true) }
     ];
-    if (onAutoLayout && ws.activeDocId) {
+    if (setTourOpen) {
+      acts.push({ id: "action-tour-guide", label: "Start Tour Guide", meta: "Action · Interactive walkthrough", run: () => { setActiveTab("canvas"); setTourOpen(true); } });
+    }
+    if (onAutoLayout && doc.activeDocId) {
       acts.push({ id: "action-auto-layout", label: "Auto-Layout", meta: "Action · Re-compute Rust geometry", run: () => { setActiveTab("canvas"); onAutoLayout(); } });
     }
-    if (ws.activeDocId) {
-      for (const fmt of ["svg", "png", "drawio"] as const) {
-        acts.push({ id: `action-export-${fmt}`, label: `Export ${fmt.toUpperCase()}`, meta: "Action · Export diagram", run: () => void ws.handleExport(fmt) });
+    if (doc.activeDocId) {
+      for (const fmt of EXPORT_FORMAT_REGISTRY) {
+        if (fmt.downloadMode === "artifact" && "inCommandPalette" in fmt && fmt.inCommandPalette) {
+          acts.push({
+            id: `action-export-${fmt.id}`,
+            label: `Export ${fmt.id.toUpperCase()}`,
+            meta: "Action · Export diagram",
+            run: () => void doc.handleExport(fmt.id)
+          });
+        }
       }
     }
-    for (const [id, lbl] of [["canvas", "Canvas"], ["findings", "Findings"], ["terraform", "Terraform"], ["pricing", "Pricing"], ["drift", "Drift"], ["simulation", "Simulation"], ["discovery", "Discovery"]] as const) {
-      acts.push({ id: `action-tab-${id}`, label: `Switch Tab: ${lbl}`, meta: "Action · Navigation", run: () => setActiveTab(id) });
+    for (const tab of WORKBENCH_TAB_REGISTRY) {
+      acts.push({ id: `action-tab-${tab.id}`, label: tab.paletteTitle, meta: "Action · Navigation", run: () => setActiveTab(tab.id) });
     }
     if (onThemeChange) {
       for (const t of ["system", "light", "dark"] as const) {
@@ -88,7 +170,7 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
       }
     }
     return acts;
-  }, [ws, mcpInbox, setActiveTab, onAutoLayout, onThemeChange]);
+  }, [doc.activeDocId, doc.triggerFit, doc.handleExport, mcpInbox.setInboxOpen, setActiveTab, setTourOpen, onAutoLayout, onThemeChange]);
 
   return (
     <>
@@ -96,11 +178,11 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         <S>
           <VersionHistoryModal
             open={history.versionsOpen}
-            versions={ws.versions}
-            currentRevision={ws.revision}
-            busy={ws.busy}
+            versions={history.versions}
+            currentRevision={doc.revision}
+            busy={doc.busy}
             onClose={() => history.setVersionsOpen(false)}
-            onInspectDiff={(vid) => api.getVersionDiff(ws.activeDocId, vid)}
+            onInspectDiff={(vid) => api.getVersionDiff(doc.activeDocId, vid)}
             onPreviewVersion={(slot) => { history.setVersionsOpen(false); previews.handlePreviewVersion(slot); }}
             onRestore={(vid) => { history.setVersionsOpen(false); return history.handleRestoreVersion(vid); }}
           />
@@ -111,12 +193,12 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         <S>
           <QuickSearchModal
             open={quickSearchOpen}
-            document={ws.activeDoc}
-            activePageId={ws.activePageId}
-            layout={ws.layout}
+            document={doc.activeDoc}
+            activePageId={doc.activePageId}
+            layout={doc.layout}
             actions={paletteActions}
             onClose={() => setQuickSearchOpen(false)}
-            onSwitchPage={ws.handleSwitchPage}
+            onSwitchPage={doc.handleSwitchPage}
             onSelectAndFocus={(sel, center) => {
               setSelected(sel);
               if (activeTab !== "canvas") setActiveTab("canvas");
@@ -130,12 +212,12 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         <S>
           <McpApprovalInboxModal
             open={mcpInbox.inboxOpen}
-            docId={ws.activeDocId}
-            currentRevision={ws.revision}
+            docId={doc.activeDocId}
+            currentRevision={doc.revision}
             proposals={mcpInbox.proposals}
             selectedPreview={mcpInbox.mcpPreview}
             highlightedProposalId={mcpInbox.highlightedProposalId}
-            busy={ws.busy}
+            busy={doc.busy}
             onClose={() => mcpInbox.setInboxOpen(false)}
             onRefresh={() => void mcpInbox.refreshProposals()}
             onPreview={(pid) => void mcpInbox.previewProposal(pid)}
@@ -145,14 +227,14 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         </S>
       ) : null}
 
-      {ws.iacImportPreview ? (
+      {iacImport.preview ? (
         <S>
           <IacImportPreviewModal
-            state={ws.iacImportPreview}
-            busy={ws.busy}
-            onSelectKind={(k) => void ws.handleSelectIacImportKind(k)}
-            onApprove={() => void ws.handleApproveIacImport()}
-            onClose={ws.closeIacImportPreview}
+            state={iacImport.preview}
+            busy={doc.busy}
+            onSelectKind={iacImport.onSelectKind}
+            onApprove={iacImport.onApprove}
+            onClose={iacImport.onClose}
           />
         </S>
       ) : null}
@@ -161,7 +243,7 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
         <S>
           <ConflictResolutionModal
             conflict={conflictRecovery.conflict}
-            busy={ws.busy || conflictRecovery.resolving}
+            busy={doc.busy || conflictRecovery.resolving}
             onReloadLatest={async () => {
               await conflictRecovery.reloadLatest();
               previews.clearNonAiMcp();
@@ -178,6 +260,12 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
       {shortcutsOpen ? (
         <S>
           <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        </S>
+      ) : null}
+
+      {tourOpen && setTourOpen ? (
+        <S>
+          <TourGuideOverlay open={tourOpen} onClose={() => setTourOpen(false)} />
         </S>
       ) : null}
     </>

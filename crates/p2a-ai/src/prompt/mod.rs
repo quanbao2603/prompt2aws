@@ -72,12 +72,11 @@ pub fn build_completion_request(
     let mut intent = classify_workload_intent(input.user_prompt, input.document, input.page_id);
     if input.validation_errors.iter().any(|issue| {
         issue.code.contains("ORCHESTRATOR")
-            || issue.code.contains("SSM")
-            || issue.code.contains("GITHUB")
-            || issue.message.contains("GetParameter")
-            || issue.message.contains("Read allowlist")
+            || issue.code.contains("SECRET_EDGE")
+            || issue.code.contains("EVIDENCE_READ")
+            || issue.code.contains("MIXED_EXTERNAL")
     }) {
-        intent = WorkloadIntent::IncidentAgent;
+        intent = WorkloadIntent::EventDrivenAutomation;
     }
     let system_prompt = build_system_prompt_for_intent(
         input.visual_edge_audit,

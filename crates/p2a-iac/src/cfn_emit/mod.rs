@@ -12,19 +12,21 @@ mod serverless_observability;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::{ArchitectureDocument, ArchitecturePage, Container, ContainerKind};
+use p2a_schema::{ArchitectureDocument, ArchitecturePage, ContainerKind};
 use serde_json::{json, Map, Value};
 
+use crate::descriptors::{cfn_type_for_tf, AwsResourceKey};
 use crate::error::IacError;
 use crate::hygiene::redact_untrusted_text;
-use crate::mapping::{find_ancestor_vpc, resolve_ssm_param_type, NodeMappingResult, SsmParamType};
+use crate::mapping::{resolve_ssm_param_type, NodeMappingResult, SsmParamType};
+use crate::model_helpers::{find_ancestor_subnet, find_ancestor_vpc, resolve_subnet_az_key};
 use crate::network_emit::CidrAllocator;
 use crate::types::IacWarning;
 use crate::IAC_GENERATOR_VERSION;
 use edge::CfnExtraCtx;
 use genai_containers::{emit_cfn_bedrock_nodes, emit_cfn_edge_genai_container_node};
-use resources::{build_node_resource, emit_cfn_security_starters, tf_to_cfn_type};
-use serverless_observability::emit_cfn_serverless_resource;
+use resources::{build_node_resource, emit_cfn_security_starters};
+use serverless_observability::{emit_cfn_serverless_resource, CfnServerlessCtx};
 
 pub(crate) struct CfnEmitResult {
     pub(crate) yaml: String,
@@ -71,12 +73,15 @@ pub(crate) fn emit_cloudformation_yaml(
         let vpc_lid = find_ancestor_vpc(&c.parent, &page.topology.containers)
             .and_then(|vid| elem_to_logical.get(vid))
             .cloned();
+        let vpc_cfn = AwsResourceKey::Vpc.cfn_type().unwrap_or_default();
+        let subnet_cfn = AwsResourceKey::Subnet.cfn_type().unwrap_or_default();
+        let sg_cfn = AwsResourceKey::SecurityGroup.cfn_type().unwrap_or_default();
         match c.kind {
             ContainerKind::Vpc => {
                 resources.insert(
                     lid.clone(),
                     json!({
-                        "Type": "AWS::EC2::VPC",
+                        "Type": vpc_cfn,
                         "Properties": {
                             "CidrBlock": "10.0.0.0/16",
                             "EnableDnsSupport": true,
@@ -89,7 +94,7 @@ pub(crate) fn emit_cloudformation_yaml(
                     format!("{lid}Id"),
                     json!({ "Description": format!("VPC ID for {safe_label}"), "Value": { "Ref": lid } }),
                 );
-                mapped_resources.push(format!("AWS::EC2::VPC.{lid}"));
+                mapped_resources.push(format!("{vpc_cfn}.{lid}"));
             }
             ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet => {
                 let mut props = Map::new();
@@ -104,9 +109,7 @@ pub(crate) fn emit_cloudformation_yaml(
                     "MapPublicIpOnLaunch".to_string(),
                     json!(c.kind == ContainerKind::PublicSubnet),
                 );
-                if let Some(az) =
-                    crate::hcl_emit::resolve_subnet_az_key(c, &page.topology.containers)
-                {
+                if let Some(az) = resolve_subnet_az_key(c, &page.topology.containers) {
                     props.insert("AvailabilityZone".to_string(), json!(az));
                 }
                 props.insert(
@@ -115,9 +118,9 @@ pub(crate) fn emit_cloudformation_yaml(
                 );
                 resources.insert(
                     lid.clone(),
-                    json!({ "Type": "AWS::EC2::Subnet", "Properties": props }),
+                    json!({ "Type": subnet_cfn, "Properties": props }),
                 );
-                mapped_resources.push(format!("AWS::EC2::Subnet.{lid}"));
+                mapped_resources.push(format!("{subnet_cfn}.{lid}"));
             }
             ContainerKind::SecurityGroup => {
                 let mut props = Map::new();
@@ -128,22 +131,21 @@ pub(crate) fn emit_cloudformation_yaml(
                 if let Some(v) = vpc_lid {
                     props.insert("VpcId".to_string(), json!({ "Ref": v }));
                 }
-                resources.insert(
-                    lid.clone(),
-                    json!({ "Type": "AWS::EC2::SecurityGroup", "Properties": props }),
-                );
-                mapped_resources.push(format!("AWS::EC2::SecurityGroup.{lid}"));
+                resources.insert(lid.clone(), json!({ "Type": sg_cfn, "Properties": props }));
+                mapped_resources.push(format!("{sg_cfn}.{lid}"));
             }
             _ => {}
         }
     }
 
+    let ssm_tf = AwsResourceKey::SsmParameter.tf_type();
     for node in &page.topology.nodes {
         if let Some(tf_type) = mapping.node_tf_type.get(&node.id) {
-            if tf_type == "aws_ssm_parameter"
-                && resolve_ssm_param_type(node) == SsmParamType::SecureString
-            {
+            if tf_type == ssm_tf && resolve_ssm_param_type(node) == SsmParamType::SecureString {
                 // CloudFormation AWS::SSM::Parameter does NOT support creating SecureString.
+                continue;
+            }
+            if cfn_type_for_tf(tf_type).is_none() {
                 continue;
             }
             elem_to_logical.insert(
@@ -169,9 +171,7 @@ pub(crate) fn emit_cloudformation_yaml(
         let Some(tf_type) = mapping.node_tf_type.get(&node.id) else {
             continue;
         };
-        if tf_type == "aws_ssm_parameter"
-            && resolve_ssm_param_type(node) == SsmParamType::SecureString
-        {
+        if tf_type == ssm_tf && resolve_ssm_param_type(node) == SsmParamType::SecureString {
             warnings.push(IacWarning {
                 code: "IAC_CFN_SECURESTRING_UNSUPPORTED".to_string(),
                 element_id: node.id.clone(),
@@ -206,10 +206,25 @@ pub(crate) fn emit_cloudformation_yaml(
             continue;
         }
 
+        let Some(cfn_type) = cfn_type_for_tf(tf_type) else {
+            warnings.push(IacWarning {
+                code: "IAC_UNMAPPED_RESOURCE_TYPE".to_string(),
+                element_id: node.id.clone(),
+                message: format!(
+                    "CloudFormation emitter has no mapping for Terraform resource type '{tf_type}' (node '{}'); recorded as unmapped instead of emitting CustomResource",
+                    node.id
+                ),
+            });
+            extra_unmapped_ids.push(node.id.clone());
+            header_notes.push(format!(
+                "# UNMAPPED (IAC_UNMAPPED_RESOURCE_TYPE): '{}' ({tf_type}) has no CloudFormation resource mapping.",
+                node.id
+            ));
+            continue;
+        };
         let Some(lid) = elem_to_logical.get(&node.id).cloned() else {
             continue;
         };
-        let cfn_type = tf_to_cfn_type(tf_type);
         let subnet_lid = find_ancestor_subnet(&node.parent, &page.topology.containers)
             .and_then(|sid| elem_to_logical.get(sid))
             .cloned();
@@ -235,19 +250,25 @@ pub(crate) fn emit_cloudformation_yaml(
                 deps_by_node.get(&node.id),
             )
         };
+        let serverless_res = {
+            let mut srv_ctx = CfnServerlessCtx {
+                page,
+                node_tf_type: &mapping.node_tf_type,
+                elem_to_logical: &elem_to_logical,
+                params: &mut params,
+                warnings: &mut warnings,
+            };
+            emit_cfn_serverless_resource(
+                &mut srv_ctx,
+                node,
+                &lid,
+                cfn_type,
+                deps_by_node.get(&node.id),
+            )
+        };
         let entry = if let Some(edge_res) = edge_res {
             edge_res
-        } else if let Some(serverless_res) = emit_cfn_serverless_resource(
-            page,
-            node,
-            &lid,
-            cfn_type,
-            &mapping.node_tf_type,
-            &elem_to_logical,
-            deps_by_node.get(&node.id),
-            &mut params,
-            &mut warnings,
-        ) {
+        } else if let Some(serverless_res) = serverless_res {
             serverless_res
         } else {
             build_node_resource(
@@ -262,16 +283,6 @@ pub(crate) fn emit_cloudformation_yaml(
         mapped_resources.push(format!("{cfn_type}.{lid}"));
     }
 
-    emit_cfn_security_starters(
-        page,
-        &mapping.node_tf_type,
-        &mapping.bedrock_targets,
-        &elem_to_logical,
-        &mut used_ids,
-        &mut resources,
-        &mut mapped_resources,
-        &mut warnings,
-    );
     {
         let mut extra_ctx = CfnExtraCtx {
             page,
@@ -282,6 +293,7 @@ pub(crate) fn emit_cloudformation_yaml(
             mapped_resources: &mut mapped_resources,
             warnings: &mut warnings,
         };
+        emit_cfn_security_starters(&mut extra_ctx, &mapping.bedrock_targets);
         emit_cfn_bedrock_nodes(&mut extra_ctx, &mapping.bedrock_targets);
     }
 
@@ -373,23 +385,4 @@ pub(super) fn cfn_logical_id(prefix: &str, raw: &str, used: &mut BTreeSet<String
         }
         idx += 1;
     }
-}
-
-fn find_ancestor_subnet<'a>(
-    parent: &'a Option<String>,
-    containers: &'a [Container],
-) -> Option<&'a str> {
-    let mut cur = parent.as_deref();
-    for _ in 0..16 {
-        let id = cur?;
-        let found = containers.iter().find(|c| c.id == id)?;
-        if matches!(
-            found.kind,
-            ContainerKind::PublicSubnet | ContainerKind::PrivateSubnet
-        ) {
-            return Some(found.id.as_str());
-        }
-        cur = found.parent.as_deref();
-    }
-    None
 }

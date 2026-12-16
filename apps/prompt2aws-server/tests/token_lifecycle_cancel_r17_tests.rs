@@ -13,10 +13,11 @@ use p2a_application::{AppServicePortOverrides, CatalogService, MetadataOnlyIconR
 use p2a_catalog::CatalogRegistry;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{
-    CancellationCheck, CatalogSyncPort, CatalogSyncResult, PortError, PortErrorCategory,
+    CancellationCheck, CatalogRemoteSyncer, CatalogSyncResult, PortError, PortErrorCategory,
 };
+use p2a_security::OsEntropySource;
 use prompt2aws_server::state::{ROTATED_TOKEN_GRACE_SECS, ROTATE_WINDOW_SECS};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
@@ -28,7 +29,7 @@ fn now_secs() -> u64 {
 }
 
 fn fresh_token() -> String {
-    generate_session_token()
+    generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!())
 }
@@ -46,7 +47,9 @@ async fn server_rotates_near_expiry_token_serves_grace_and_exposes_rotated_heade
     let now = now_secs();
     let token2 = fresh_token();
     let near_ttl = ROTATE_WINDOW_SECS.max(120);
-    state.rotate_session_token_at(token2.clone(), near_ttl, now.saturating_sub(600));
+    state
+        .session_auth
+        .rotate_session_token_at(token2.clone(), near_ttl, now.saturating_sub(600));
 
     // 1. Authenticated request with near-expiry token2 triggers CSPRNG rotation and returns `X-P2A-Session-Rotated`.
     let resp = app
@@ -120,13 +123,19 @@ async fn server_rotates_near_expiry_token_serves_grace_and_exposes_rotated_heade
 
     // 4. After grace window (300s) expires, token2 is hard-rejected while token3 stays valid.
     assert_eq!(ROTATED_TOKEN_GRACE_SECS, 300);
-    assert!(state.verify_session_token(&token2, now + ROTATED_TOKEN_GRACE_SECS - 1));
-    assert!(!state.verify_session_token(&token2, now + ROTATED_TOKEN_GRACE_SECS));
-    assert!(state.verify_session_token(&token3, now + ROTATED_TOKEN_GRACE_SECS));
+    assert!(state
+        .session_auth
+        .verify_session_token(&token2, now + ROTATED_TOKEN_GRACE_SECS - 1));
+    assert!(!state
+        .session_auth
+        .verify_session_token(&token2, now + ROTATED_TOKEN_GRACE_SECS));
+    assert!(state
+        .session_auth
+        .verify_session_token(&token3, now + ROTATED_TOKEN_GRACE_SECS));
 
     // Simulate expired grace on HTTP layer by rotating with a past timestamp so token2's grace has elapsed.
     let token4 = fresh_token();
-    state.rotate_session_token_at(
+    state.session_auth.rotate_session_token_at(
         token4.clone(),
         3600,
         now.saturating_sub(ROTATED_TOKEN_GRACE_SECS + 10),
@@ -226,7 +235,7 @@ async fn session_refresh_endpoint_rotates_token_and_bootstrap_recovers_expired_s
 
     // 3. Hard expiry rejects /api/v1/session/refresh with 401 SECURITY_TOKEN_INVALID,
     //    and page reload (`GET /`) rotates to a fresh active token.
-    state.expire_session_token_now();
+    state.session_auth.expire_session_token_now();
     let expired_refresh = app
         .clone()
         .oneshot(
@@ -254,7 +263,7 @@ async fn session_refresh_endpoint_rotates_token_and_bootstrap_recovers_expired_s
         )
         .await?;
     assert_eq!(reload_boot.status(), StatusCode::OK);
-    let fresh_after_reload = state.active_session_token();
+    let fresh_after_reload = state.session_auth.active_session_token();
     assert_ne!(fresh_after_reload, api_token);
     let health_after_reload = app
         .oneshot(
@@ -276,7 +285,7 @@ struct BlockingCancelSyncPort {
     done: Arc<Notify>,
 }
 
-impl CatalogSyncPort for BlockingCancelSyncPort {
+impl CatalogRemoteSyncer for BlockingCancelSyncPort {
     fn sync_official_aws_icons(
         &self,
         cancel: &dyn CancellationCheck,
@@ -299,10 +308,6 @@ impl CatalogSyncPort for BlockingCancelSyncPort {
             true,
         ))
     }
-
-    fn load_cached_catalog(&self) -> Result<Option<CatalogSyncResult>, PortError> {
-        Ok(None)
-    }
 }
 
 #[tokio::test]
@@ -321,6 +326,7 @@ async fn dropping_in_flight_catalog_sync_future_sets_atomic_cancel_flag(
     });
     let catalog_svc = Arc::new(CatalogService::new(
         Arc::new(CatalogRegistry::from_embedded()?),
+        None,
         Some(mock_sync),
         Arc::new(MetadataOnlyIconResolver),
     ));

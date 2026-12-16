@@ -8,20 +8,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use p2a_ai::healer::MonotonicClock;
 use p2a_ai::{
     ai_error_codes, analyze_spec, compute_effective_long_spec_budget, extract_and_parse_wire_patch,
     extract_ngrams, fold_vietnamese_accents, inspect_wire_truncation, match_bilingual_aws_services,
-    run_semantic_healing, select_catalog_hints_for_request, tokenize_unicode_words,
+    run_semantic_healing_request, select_catalog_hints_for_request, tokenize_unicode_words,
     validate_mode_admission, AiEgressPolicy, AiError, EffectiveLongSpecBudget,
-    LongSpecAdmissionPolicy, LongSpecMode, MonotonicBudgetTracker, SemanticHealConfig, SpecTier,
-    LONG_HINT_LIMIT, LONG_SPEC_DEFAULT_OUTPUT_TOKENS, MAX_AI_RESPONSE_BYTES, MAX_INPUT_BYTES,
-    MAX_INPUT_CHARS, MAX_SECTIONS, MAX_SECTION_BYTES, STANDARD_HINT_LIMIT,
+    LongSpecAdmissionPolicy, LongSpecMode, MonotonicBudgetTracker, NoopProgressSink,
+    SemanticHealConfig, SemanticHealRequest, SpecTier, LONG_HINT_LIMIT,
+    LONG_SPEC_DEFAULT_OUTPUT_TOKENS, MAX_AI_RESPONSE_BYTES, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
+    MAX_SECTIONS, MAX_SECTION_BYTES, STANDARD_HINT_LIMIT,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort, BoxFuture,
-    CancellationCheck, NetworkState, NeverCancelled, PortError, TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, ClockPort, NetworkState, NeverCancelled,
+    PortError, TokenUsage,
 };
 use p2a_schema::{parse_yaml, AiSelection};
 
@@ -217,6 +218,7 @@ fn dynamic_budget_clamps_to_provider_cap_and_enforces_monotonic_deadline(
         supports_structured_json: true,
         supports_vision: false,
         supports_tool_calls: false,
+        supports_streaming: false,
         max_context_bytes: 128 * 1024,
         max_output_tokens: 8192,
         network_state: NetworkState::LocalOnly,
@@ -296,15 +298,17 @@ fn dynamic_budget_clamps_to_provider_cap_and_enforces_monotonic_deadline(
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 128 * 1024,
                 max_output_tokens: 8192,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -334,27 +338,33 @@ fn dynamic_budget_clamps_to_provider_cap_and_enforces_monotonic_deadline(
         "lambda ".repeat(90),
         "rds ".repeat(90)
     );
-    let ticks = Arc::new(AtomicU64::new(0));
-    let ticks_c = Arc::clone(&ticks);
+    struct SteppingTestClock(AtomicU64);
+    impl ClockPort for SteppingTestClock {
+        fn now_monotonic_ms(&self) -> u64 {
+            self.0.fetch_add(300, Ordering::SeqCst)
+        }
+        fn now_unix_secs(&self) -> u64 {
+            0
+        }
+    }
     let cfg = SemanticHealConfig {
         deadline_ms: Some(500),
-        clock: Some(MonotonicClock::from_fn(move || {
-            ticks_c.fetch_add(300, Ordering::SeqCst)
-        })),
+        clock: Some(Arc::new(SteppingTestClock(AtomicU64::new(0)))),
         ..SemanticHealConfig::default()
     };
     let prov = InspectProvider(Mutex::new(Vec::new()));
-    let res = block_on_ready(run_semantic_healing(
-        &prov,
-        &registry,
-        &doc,
-        "page_main",
-        &long_prompt,
-        AiSelection::default(),
-        "b7-0-long",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let res = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &prov,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: &long_prompt,
+        selection: AiSelection::default(),
+        request_id: "b7-0-long",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .ok_or("future pending")?;
     assert_eq!(
         res.err().as_ref().map(AiError::code),

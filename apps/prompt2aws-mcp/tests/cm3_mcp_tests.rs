@@ -53,9 +53,7 @@ fn setup_workspace(
     std::fs::create_dir_all(&dir)?;
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     Ok((services, writer, dir))
 }
 
@@ -191,15 +189,17 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
     let actor = p2a_ports::ApprovalActor::McpAgent {
         client: "setup".to_string(),
     };
-    services.create_from_sample_create_only(
-        CreateFromSampleRequest {
-            sample_id: "blank".to_string(),
-            document_id: Some("doc-sub".to_string()),
-            title: Some("Sub Doc".to_string()),
-        },
-        &actor,
-        1_700_000_000,
-    )?;
+    services
+        .document_commands()
+        .create_from_sample_create_only(
+            CreateFromSampleRequest {
+                sample_id: "blank".to_string(),
+                document_id: Some("doc-sub".to_string()),
+                title: Some("Sub Doc".to_string()),
+            },
+            &actor,
+            1_700_000_000,
+        )?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -330,11 +330,11 @@ fn m3_1_modern_subscriptions_ack_first_demux_and_cleanup() -> TestResult {
     // Trigger doc mutation & proposal creation -> assert demux by `_meta["io.modelcontextprotocol/subscriptionId"]`!
     let user_actor = p2a_ports::ApprovalActor::WebUser;
     let mut doc = services
-        .workspace()
-        .open_document("doc-sub")?
+        .document_queries()
+        .get_document("doc-sub")?
         .ok_or("missing doc-sub")?;
     doc.meta.title = "Sub Doc Updated".to_string();
-    services.import_or_replace_document(
+    services.document_commands().import_or_replace_document(
         doc,
         Some(0),
         &user_actor,
@@ -479,12 +479,12 @@ fn m3_1_legacy_subscribe_isolated_and_roots_list_absent() -> TestResult {
 #[test]
 fn m3_2_workspace_policy_fail_closed_export_globs_waivers_and_handoff() -> TestResult {
     let (services, writer, dir) = setup_workspace("m3_2_policy")?;
-    assert!(load_workspace_policy(&dir)?.is_none());
+    assert!(load_workspace_policy(&services)?.is_none());
 
     let p2a_dir = dir.join(".prompt2aws");
     std::fs::create_dir_all(&p2a_dir)?;
     std::fs::write(p2a_dir.join("mcp-policy.yaml"), "schema_version: 99\n")?;
-    assert!(load_workspace_policy(&dir).is_err());
+    assert!(load_workspace_policy(&services).is_err());
 
     let waivers_yaml = r#"
 schema_version: 1
@@ -506,7 +506,7 @@ governance:
   monthly_budget_usd: 50.0
 "#;
     std::fs::write(dir.join(WORKSPACE_POLICY_REL_PATH), policy_yaml)?;
-    let loaded = load_workspace_policy(&dir)?.ok_or("expected parsed policy")?;
+    let loaded = load_workspace_policy(&services)?.ok_or("expected parsed policy")?;
 
     let mut session = McpSession::with_config(
         services.clone(),
@@ -596,15 +596,17 @@ governance:
     let actor = p2a_ports::ApprovalActor::McpAgent {
         client: "setup".to_string(),
     };
-    services.create_from_sample_create_only(
-        CreateFromSampleRequest {
-            sample_id: "blank".to_string(),
-            document_id: Some("doc-exp".to_string()),
-            title: Some("Export Doc".to_string()),
-        },
-        &actor,
-        1_700_000_000,
-    )?;
+    services
+        .document_commands()
+        .create_from_sample_create_only(
+            CreateFromSampleRequest {
+                sample_id: "blank".to_string(),
+                document_id: Some("doc-exp".to_string()),
+                title: Some("Export Doc".to_string()),
+            },
+            &actor,
+            1_700_000_000,
+        )?;
 
     let export_when_ro = call_json(
         &mut session,
@@ -643,7 +645,7 @@ governance:
   monthly_budget_usd: 50.0
 "#;
     std::fs::write(dir.join(WORKSPACE_POLICY_REL_PATH), rw_policy_yaml)?;
-    let rw_loaded = load_workspace_policy(&dir)?.ok_or("expected rw policy")?;
+    let rw_loaded = load_workspace_policy(&services)?.ok_or("expected rw policy")?;
     let mut rw_session =
         McpSession::with_config(services.clone(), writer, None, McpSessionConfig::default())
             .with_workspace_root(&dir)
@@ -729,7 +731,7 @@ governance:
     // Import GOLDEN_AWS and verify expired waiver + fail_on_expired_waivers forces guardrail_passed=false
     let mut waiver_doc = p2a_schema::parse_yaml(GOLDEN_AWS)?;
     waiver_doc.meta.id = "doc-waiver-exp".to_string();
-    let (ws_sum, _, _) = services.import_or_replace_document(
+    let (ws_sum, _, _) = services.document_commands().import_or_replace_document(
         waiver_doc,
         None,
         &p2a_ports::ApprovalActor::CliUser,
@@ -826,15 +828,17 @@ fn m3_2_review_handoff_url_mismatch_and_zero_secrets() -> TestResult {
     let actor = p2a_ports::ApprovalActor::McpAgent {
         client: "setup".to_string(),
     };
-    services.create_from_sample_create_only(
-        CreateFromSampleRequest {
-            sample_id: "blank".to_string(),
-            document_id: Some("doc-hand-1".to_string()),
-            title: Some("Handoff Doc".to_string()),
-        },
-        &actor,
-        1_700_000_000,
-    )?;
+    services
+        .document_commands()
+        .create_from_sample_create_only(
+            CreateFromSampleRequest {
+                sample_id: "blank".to_string(),
+                document_id: Some("doc-hand-1".to_string()),
+                title: Some("Handoff Doc".to_string()),
+            },
+            &actor,
+            1_700_000_000,
+        )?;
 
     let mut session = McpSession::with_config(
         services.clone(),
@@ -876,9 +880,10 @@ fn m3_2_review_handoff_url_mismatch_and_zero_secrets() -> TestResult {
     assert_eq!(handoff["cli_argv"][5], "doc-hand-1");
 
     // RFC 3986 encoding check for reserved characters in fragment params.
-    let encoded_url = p2a_application::build_web_canvas_handoff_url(
+    let encoded_url = prompt2aws_mcp::build_web_canvas_handoff_url(
         &desc,
         Some("doc hand/1"),
+        None,
         Some("prop?a=1&b=2"),
     )?;
     assert_eq!(
@@ -1114,8 +1119,8 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
         }
 
         let http_doc = services
-            .workspace()
-            .open_document("http-doc")?
+            .document_queries()
+            .get_document("http-doc")?
             .ok_or("missing http-doc")?;
         let topo_fp = p2a_schema::fingerprint_topology(&http_doc)?;
         let target_page_id = http_doc
@@ -1204,7 +1209,7 @@ fn m3_3_http_bridge_validation_sse_cancellation_and_actor_pinning() -> TestResul
             other => return Err(format!("expected APPROVAL_REQUIRED, got {other:?}").into()),
         }
         let audits = services
-            .workspace()
+            .workspace_policy()
             .list_audit_events(Some("http-doc"), 10)?;
         assert!(audits
             .iter()

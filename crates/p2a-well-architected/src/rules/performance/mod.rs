@@ -11,27 +11,13 @@ use crate::model::{
     WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_cache_or_queue, is_compute_caller, is_lambda, is_nat, is_rds_or_db, is_relational_db, is_s3,
-    meta_bool, meta_str, node_iac_type, node_slug, rule_def, FindingDraft, SingleElementFinding,
+    is_cache_or_queue, is_compute_caller, is_dynamodb, is_lambda, is_nat, is_rds_or_db,
+    is_relational_db, is_s3, is_vpc_endpoint, meta_bool, meta_str, rule_def, FindingDraft,
+    SingleElementFinding,
 };
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
 
 pub use posture::{DynamoDbPitrRule, EdgeWafAttachmentRule, KmsKeyRotationRule};
-
-pub(super) fn is_dynamodb(n: &Node) -> bool {
-    matches!(
-        node_iac_type(n),
-        Some("aws_dynamodb_table" | "AWS::DynamoDB::Table")
-    ) || node_slug(n).contains("dynamodb")
-}
-
-fn is_vpc_endpoint(n: &Node) -> bool {
-    matches!(
-        node_iac_type(n),
-        Some("aws_vpc_endpoint" | "AWS::EC2::VPCEndpoint")
-    ) || node_slug(n).contains("vpc-endpoint")
-        || node_slug(n).contains("privatelink")
-}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SyncBottleneckRule;
@@ -78,15 +64,19 @@ impl WellArchitectedRule for SyncBottleneckRule {
             for n in &page.topology.nodes {
                 let callers = inbound.get(n.id.as_str()).map(Vec::as_slice).unwrap_or(&[]);
                 let inc = callers.len();
-                let path_decoupled = callers
-                    .iter()
-                    .any(|c| by_id.get(c).copied().is_some_and(is_cache_or_queue))
-                    || outbound
-                        .get(n.id.as_str())
-                        .into_iter()
-                        .flatten()
-                        .any(|t| by_id.get(t).copied().is_some_and(is_cache_or_queue));
-                if inc >= 4 && !is_cache_or_queue(n) && !path_decoupled {
+                let path_decoupled =
+                    callers.iter().any(|c| {
+                        by_id
+                            .get(c)
+                            .copied()
+                            .is_some_and(|peer| is_cache_or_queue(peer, ctx.catalog))
+                    }) || outbound.get(n.id.as_str()).into_iter().flatten().any(|t| {
+                        by_id
+                            .get(t)
+                            .copied()
+                            .is_some_and(|peer| is_cache_or_queue(peer, ctx.catalog))
+                    });
+                if inc >= 4 && !is_cache_or_queue(n, ctx.catalog) && !path_decoupled {
                     flagged.insert(n.id.as_str());
                     out.push(
                         FindingDraft {
@@ -121,8 +111,8 @@ impl WellArchitectedRule for SyncBottleneckRule {
                 ) else {
                     continue;
                 };
-                if is_compute_caller(src)
-                    && is_relational_db(dst)
+                if is_compute_caller(src, ctx.catalog)
+                    && is_relational_db(dst, ctx.catalog)
                     && !flagged.contains(dst.id.as_str())
                 {
                     let has_cache =
@@ -131,10 +121,9 @@ impl WellArchitectedRule for SyncBottleneckRule {
                             .into_iter()
                             .flatten()
                             .any(|tid| {
-                                by_id
-                                    .get(tid)
-                                    .copied()
-                                    .is_some_and(|p| node_slug(p).contains("elasticache"))
+                                by_id.get(tid).copied().is_some_and(|p| {
+                                    ctx.catalog.node_has_classification(p, "elasticache")
+                                })
                             });
                     if !has_cache && meta_bool(&dst.metadata, &["read_cache_enabled"]) != Some(true)
                     {
@@ -186,21 +175,28 @@ impl WellArchitectedRule for VpcGatewayEndpointRule {
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
         ctx.canonical.pages.iter().any(|p| {
-            p.topology.nodes.iter().any(is_nat)
-                && p.topology.nodes.iter().any(|n| is_s3(n) || is_dynamodb(n))
+            p.topology.nodes.iter().any(|n| is_nat(n, ctx.catalog))
+                && p.topology
+                    .nodes
+                    .iter()
+                    .any(|n| is_s3(n, ctx.catalog) || is_dynamodb(n, ctx.catalog))
         })
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
-            if !page.topology.nodes.iter().any(is_nat) {
+            if !page.topology.nodes.iter().any(|n| is_nat(n, ctx.catalog)) {
                 continue;
             }
-            let has_vpce = page.topology.nodes.iter().any(is_vpc_endpoint);
+            let has_vpce = page
+                .topology
+                .nodes
+                .iter()
+                .any(|n| is_vpc_endpoint(n, ctx.catalog));
             for n in page
                 .topology
                 .nodes
                 .iter()
-                .filter(|n| is_s3(n) || is_dynamodb(n))
+                .filter(|n| is_s3(n, ctx.catalog) || is_dynamodb(n, ctx.catalog))
             {
                 let explicit = meta_bool(
                     &n.metadata,
@@ -253,13 +249,18 @@ impl WellArchitectedRule for GravitonRightSizingRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes
-            .iter()
-            .any(|(_, n)| is_compute_caller(n) || is_rds_or_db(n) || is_lambda(n))
+        ctx.all_nodes.iter().any(|(_, n)| {
+            is_compute_caller(n, ctx.catalog)
+                || is_rds_or_db(n, ctx.catalog)
+                || is_lambda(n, ctx.catalog)
+        })
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for (_, n) in &ctx.all_nodes {
-            if !(is_compute_caller(n) || is_rds_or_db(n) || is_lambda(n)) {
+            if !(is_compute_caller(n, ctx.catalog)
+                || is_rds_or_db(n, ctx.catalog)
+                || is_lambda(n, ctx.catalog))
+            {
                 continue;
             }
             let sku = n
@@ -343,10 +344,10 @@ impl WellArchitectedRule for S3LifecyclePolicyRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_s3(n))
+        ctx.all_nodes.iter().any(|(_, n)| is_s3(n, ctx.catalog))
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_s3(n)) {
+        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_s3(n, ctx.catalog)) {
             let enabled = meta_bool(&n.metadata, &["lifecycle_enabled", "intelligent_tiering"]);
             let has_rule = n.metadata.contains_key("lifecycle_rule")
                 || n.metadata.contains_key("lifecycle_rules")

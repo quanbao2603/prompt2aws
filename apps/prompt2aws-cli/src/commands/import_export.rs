@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
-use p2a_application::{DrawioImportOptions, RenderArchitectureRequest};
+use p2a_application::DrawioImportOptions;
 use p2a_layout::layout_result_json_schema;
 use p2a_schema::json_schema::{
     ai_wire_request_json_schema, curated_rules_json_schema, document_json_schema,
@@ -12,12 +12,12 @@ use p2a_schema::json_schema::{
 };
 use p2a_schema::to_canonical_yaml;
 
-use crate::commands::eca_iac::{run_iac_import_args, IacSourceKindArg};
+use crate::commands::eca_iac::{run_iac_import_args, IacImportRequest, IacSourceKindArg};
 use crate::commands::format_utils::serialize_canonical_for_path;
 use crate::commands::input::{read_bounded_file_bytes, MAX_DOC_INPUT_BYTES};
 use crate::commands::output::format_schema_error;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCommands {
@@ -132,23 +132,24 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
                     "--json-report requires --out <PATH> when exporting artifact formats so stdout stays machine-readable",
                 ));
             }
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-            let approved_out = match out.as_deref() {
-                Some(path) => Some(runtime.prepare_output_file(
+            let runtime = composition::build_compute_runtime(global)?;
+            let writer = out
+                .as_deref()
+                .map(|_| composition::build_output_writer(global))
+                .transpose()?;
+            let approved_out = match (writer.as_ref(), out.as_deref()) {
+                (Some(w), Some(path)) => Some(w.prepare_output_file(
                     path,
                     yes,
                     false,
                     "write imported Draw.io document",
                 )?),
-                None => None,
+                _ => None,
             };
             let bytes = read_bounded_file_bytes(&file, MAX_DOC_INPUT_BYTES, "Draw.io file")?;
-            let mut render_req = RenderArchitectureRequest::default();
-            render_req.validator_options.strict_aws = strict_aws;
-            render_req.validator_options.include_best_practices = true;
 
             let result = runtime
-                .services
+                .read_services()
                 .import_drawio_preview(
                     &bytes,
                     &DrawioImportOptions {
@@ -156,7 +157,8 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
                         page_name,
                         ..DrawioImportOptions::default()
                     },
-                    render_req.validator_options,
+                    strict_aws,
+                    true,
                 )
                 .map_err(|err| CliFailure::from_application_error(&err))?;
 
@@ -193,11 +195,11 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
                 println!("{pretty}");
             }
 
-            match approved_out.as_deref() {
-                Some(path) => {
-                    runtime.write_file_atomic(path, canonical.as_bytes())?;
+            match (writer.as_ref(), approved_out.as_deref()) {
+                (Some(w), Some(path)) => {
+                    w.write_file_atomic(path, canonical.as_bytes())?;
                 }
-                None => print!("{canonical}"),
+                _ => print!("{canonical}"),
             }
 
             Ok(())
@@ -209,12 +211,14 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
             yes,
             json,
         } => run_iac_import_args(
-            &path,
-            IacSourceKindArg::Terraform,
-            dry_run,
-            out.as_deref(),
-            yes,
-            json,
+            IacImportRequest {
+                path: &path,
+                kind: IacSourceKindArg::Terraform,
+                dry_run,
+                out: out.as_deref(),
+                yes,
+                json,
+            },
             global,
         ),
         ImportCommands::Tfjson {
@@ -224,12 +228,14 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
             yes,
             json,
         } => run_iac_import_args(
-            &path,
-            IacSourceKindArg::Tfjson,
-            dry_run,
-            out.as_deref(),
-            yes,
-            json,
+            IacImportRequest {
+                path: &path,
+                kind: IacSourceKindArg::Tfjson,
+                dry_run,
+                out: out.as_deref(),
+                yes,
+                json,
+            },
             global,
         ),
         ImportCommands::Cfn {
@@ -239,12 +245,14 @@ pub fn run_import(command: ImportCommands, global: &GlobalCliArgs) -> Result<(),
             yes,
             json,
         } => run_iac_import_args(
-            &path,
-            IacSourceKindArg::Cloudformation,
-            dry_run,
-            out.as_deref(),
-            yes,
-            json,
+            IacImportRequest {
+                path: &path,
+                kind: IacSourceKindArg::Cloudformation,
+                dry_run,
+                out: out.as_deref(),
+                yes,
+                json,
+            },
             global,
         ),
     }

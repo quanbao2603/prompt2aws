@@ -12,7 +12,7 @@ use p2a_application::{
 
 use crate::commands::policy_eval::inspect_policy_and_waivers;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum PolicyPresetArg {
@@ -85,11 +85,11 @@ pub fn run_policy(command: PolicyCommands, global: &GlobalCliArgs) -> Result<(),
 
 fn run_policy_init(args: PolicyInitArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let preset: WorkspacePolicyPreset = args.preset.into();
-    let yaml = render_policy_preset_yaml(preset)
+    let yaml = render_policy_preset_yaml(preset, prompt2aws_mcp::shared_policy_tool_catalog())
         .map_err(|err| CliFailure::from_application_error(&err))?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let writer = composition::build_output_writer(global)?;
     let overwrite_ok = args.yes || args.force;
-    let written = runtime.write_workspace_rel_guarded(
+    let written = writer.write_workspace_rel_guarded(
         WORKSPACE_POLICY_REL_PATH,
         yaml.as_bytes(),
         overwrite_ok,
@@ -125,7 +125,7 @@ fn run_policy_init(args: PolicyInitArgs, global: &GlobalCliArgs) -> Result<(), C
 }
 
 fn run_policy_show(args: PolicyShowArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let policy_path = runtime.workspace_dir().join(WORKSPACE_POLICY_REL_PATH);
     let raw_opt = runtime.read_workspace_rel_bounded(
         WORKSPACE_POLICY_REL_PATH,
@@ -160,8 +160,11 @@ fn run_policy_show(args: PolicyShowArgs, global: &GlobalCliArgs) -> Result<(), C
         return Ok(());
     };
 
-    let spec = WorkspacePolicySpec::parse_yaml(&raw)
-        .map_err(|err| CliFailure::from_application_error(&err))?;
+    let spec = WorkspacePolicySpec::parse_yaml_with_catalog(
+        &raw,
+        Some(prompt2aws_mcp::shared_policy_tool_catalog()),
+    )
+    .map_err(|err| CliFailure::from_application_error(&err))?;
 
     if args.json {
         let payload = serde_json::json!({
@@ -191,7 +194,7 @@ fn run_policy_show(args: PolicyShowArgs, global: &GlobalCliArgs) -> Result<(), C
 }
 
 fn run_policy_check(args: PolicyCheckArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let outcome = inspect_policy_and_waivers(&runtime, unix_now_secs());
     let passed = outcome.check_passed(args.require);
 

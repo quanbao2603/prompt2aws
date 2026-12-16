@@ -6,7 +6,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::port_error_codes;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -31,7 +32,7 @@ async fn server_returns_409_conflict_lock_busy_when_workspace_lease_is_held(
     };
     let container = AppContainer::build(cfg)?;
     let services = container.services();
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let app = build_router(ServerState::new(Arc::clone(&services), token.clone(), None));
 
     // Acquire lease as another writer (simulating CLI/MCP/concurrent request).
@@ -39,7 +40,9 @@ async fn server_returns_409_conflict_lock_busy_when_workspace_lease_is_held(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(1_700_003_000);
-    let lease = services.try_acquire_write_lease_for_test("cli-user", now, 60)?;
+    let lease = services
+        .document_commands()
+        .acquire_workspace_write_lease("cli-user", now, 60)?;
 
     // Attempting a mutating HTTP POST while lease is held MUST fail immediately with 409 Conflict (`PORT_LOCK_BUSY`).
     let req = Request::builder()

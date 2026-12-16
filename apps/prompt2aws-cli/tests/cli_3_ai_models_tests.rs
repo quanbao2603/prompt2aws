@@ -182,6 +182,7 @@ fn cli3_ask_models_auth_test_save_doc_and_edit_out() {
     .unwrap_or_else(|| unreachable!());
     let saved_doc = container
         .services
+        .document_queries()
         .get_document("gen-cli3")
         .ok()
         .flatten()

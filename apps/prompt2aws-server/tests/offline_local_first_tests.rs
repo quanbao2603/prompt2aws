@@ -17,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
-use p2a_security::OutboundNetPolicy;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::{OsEntropySource, OutboundNetPolicy};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -54,7 +54,7 @@ fn setup_offline_router(
         use_embedded_catalog_only: true,
         disable_os_keyring: true,
     })?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     Ok((build_router(state), token))
 }

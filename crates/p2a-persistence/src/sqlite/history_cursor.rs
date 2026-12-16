@@ -10,12 +10,12 @@ use crate::error::{persistence_error_codes, PersistenceError};
 
 use super::audit::{insert_audit_row, prepare_redacted_audit_row};
 use super::documents::{
-    build_document_summary, check_document_revision_cas, upsert_document_row,
-    validate_revision_increment,
+    build_document_summary, upsert_document_row, validate_revision_increment, verify_revision_cas,
+    MissingRevisionPolicy, SqliteDocumentRepo,
 };
-use super::{prepare_document, SqliteRepository};
+use super::prepare_document;
 
-impl SqliteRepository {
+impl SqliteDocumentRepo {
     pub fn apply_history_cursor_transition_atomic(
         &self,
         doc: &ArchitectureDocument,
@@ -37,8 +37,14 @@ impl SqliteRepository {
             Some(expected_rev),
         )?;
         let prepared_audit = prepare_redacted_audit_row(audit_event).map_err(PortError::from)?;
-        self.with_immediate_tx(|conn| {
-            check_document_revision_cas(conn, &prepared.canonical.meta.id, Some(expected_rev))?;
+        self.db.with_immediate_tx(|conn| {
+            verify_revision_cas(
+                conn,
+                &prepared.canonical.meta.id,
+                Some(expected_rev),
+                MissingRevisionPolicy::Conflict,
+                "on",
+            )?;
             upsert_document_row(conn, &prepared, now_epoch_secs)?;
             upsert_history_cursor_row(conn, next_cursor, now_epoch_secs)?;
             insert_audit_row(conn, &prepared_audit)?;

@@ -94,7 +94,7 @@ pub struct LongSpecProvenance {
     pub source_digest: String,
     pub section_manifest_digest: String,
     pub prompt_contract_version: String,
-    pub budget: crate::healer::EffectiveLongSpecBudget,
+    pub budget: crate::budget::EffectiveLongSpecBudget,
     pub catalog_content_hash: String,
     pub ruleset_hash: String,
     pub used_fallback_single_page: bool,

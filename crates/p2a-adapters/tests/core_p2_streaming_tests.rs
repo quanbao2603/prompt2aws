@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 
-use p2a_adapters::ai::http_transport::AiHttpConfig;
 use p2a_adapters::ai::{
     AnthropicCompatibleAdapter, GeminiAdapter, OllamaAdapter, OpenAiAdapter,
     OpenAiCompatibleAdapter,
 };
+use p2a_adapters::shared::http_transport::AiHttpConfig;
 use p2a_ports::{
-    AiCompletionRequest, AiDeltaSink, AiProviderPort, AtomicCancelFlag, NeverCancelled, PortError,
-    PortErrorCategory, SecretKey, SecretStore, SecretString,
+    AiCompletionRequest, AiDeltaSink, AiExecutionHooks, AiProviderPort, AtomicCancelFlag,
+    NeverCancelled, PortError, PortErrorCategory, SecretKey, SecretReader, SecretString,
 };
 use p2a_security::OutboundNetPolicy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,17 +21,9 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 struct MapSecretStore(BTreeMap<String, String>);
 
-impl SecretStore for MapSecretStore {
+impl SecretReader for MapSecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         Ok(self.0.get(&key.account).cloned().map(SecretString::new))
-    }
-
-    fn set_secret(&self, _key: &SecretKey, _value: &SecretString) -> Result<(), PortError> {
-        Ok(())
-    }
-
-    fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
-        Ok(())
     }
 }
 
@@ -125,7 +117,7 @@ async fn openai_and_compatible_stream_sse_deltas() -> TestResult {
         "openai_compatible_api_key".to_string(),
         "sk-compat-123".to_string(),
     );
-    let store: Arc<dyn SecretStore> = Arc::new(MapSecretStore(secrets));
+    let store: Arc<dyn SecretReader> = Arc::new(MapSecretStore(secrets));
 
     let (port1, req_txt1) =
         spawn_single_response_server("200 OK", "text/event-stream", sse_body.clone()).await?;
@@ -136,11 +128,14 @@ async fn openai_and_compatible_stream_sse_deltas() -> TestResult {
         );
     let sink1 = CollectingDeltaSink::new();
     let resp1 = openai
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&sink1) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&sink1) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(resp1.content, "{\"ok\":true}");
@@ -161,11 +156,14 @@ async fn openai_and_compatible_stream_sse_deltas() -> TestResult {
     )?;
     let sink2 = CollectingDeltaSink::new();
     let resp2 = compat
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&sink2) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&sink2) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(resp2.content, "{\"ok\":true}");
@@ -181,7 +179,7 @@ async fn anthropic_gemini_and_ollama_stream_deltas_cleanly() -> TestResult {
         "sk-ant-123".to_string(),
     );
     secrets.insert("gemini_api_key".to_string(), "gm-test-123".to_string());
-    let store: Arc<dyn SecretStore> = Arc::new(MapSecretStore(secrets));
+    let store: Arc<dyn SecretReader> = Arc::new(MapSecretStore(secrets));
 
     let ant_sse = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-3-7-sonnet\",\"usage\":{\"input_tokens\":21}}}\n\n",
@@ -201,11 +199,14 @@ async fn anthropic_gemini_and_ollama_stream_deltas_cleanly() -> TestResult {
     )?;
     let ant_sink = CollectingDeltaSink::new();
     let ant_resp = ant
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&ant_sink) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&ant_sink) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(ant_resp.content, "hello aws");
@@ -227,11 +228,14 @@ async fn anthropic_gemini_and_ollama_stream_deltas_cleanly() -> TestResult {
         );
     let gem_sink = CollectingDeltaSink::new();
     let gem_resp = gem
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&gem_sink) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&gem_sink) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(gem_resp.content, "part1 part2");
@@ -249,19 +253,22 @@ async fn anthropic_gemini_and_ollama_stream_deltas_cleanly() -> TestResult {
     .to_vec();
     let (p_ol, ol_req) =
         spawn_single_response_server("200 OK", "application/x-ndjson", ollama_ndjson).await?;
-    let ollama = OllamaAdapter::new(
+    let ollama = OllamaAdapter::new_with_policy(
         Some(format!("http://127.0.0.1:{p_ol}/api/chat")),
         None,
         test_http_cfg(),
-    )?
-    .with_policy(OutboundNetPolicy::for_loopback_test(p_ol));
+        OutboundNetPolicy::for_loopback_test(p_ol),
+    )?;
     let ol_sink = CollectingDeltaSink::new();
     let ol_resp = ollama
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&ol_sink) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&ol_sink) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(ol_resp.content, "ab");
@@ -308,7 +315,7 @@ async fn bedrock_converse_stream_decodes_eventstream_and_falls_back_on_404() -> 
         "bedrock_api_key".to_string(),
         "AKIA123:SECRET123".to_string(),
     );
-    let store: Arc<dyn SecretStore> = Arc::new(MapSecretStore(secrets));
+    let store: Arc<dyn SecretReader> = Arc::new(MapSecretStore(secrets));
 
     let mut frames = Vec::new();
     frames.extend_from_slice(&encode_eventstream_frame(
@@ -331,17 +338,20 @@ async fn bedrock_converse_stream_decodes_eventstream_and_falls_back_on_404() -> 
     let (p_stream, _) =
         spawn_single_response_server("200 OK", "application/vnd.amazon.eventstream", frames)
             .await?;
-    let bedrock = BedrockAdapter::new("us-east-1", None, Arc::clone(&store))
+    let bedrock = BedrockAdapter::new("us-east-1", None, Arc::clone(&store))?
         .with_endpoint_override(format!("http://127.0.0.1:{p_stream}"))
         .with_net_policy(OutboundNetPolicy::for_loopback_test(p_stream))
         .with_http_config(test_http_cfg());
     let sink = CollectingDeltaSink::new();
     let resp = bedrock
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&sink) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&sink) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(resp.content, "bedrock stream");
@@ -374,17 +384,20 @@ async fn bedrock_converse_stream_decodes_eventstream_and_falls_back_on_404() -> 
             }
         }
     });
-    let bedrock_fb = BedrockAdapter::new("us-east-1", None, store)
+    let bedrock_fb = BedrockAdapter::new("us-east-1", None, store)?
         .with_endpoint_override(format!("http://127.0.0.1:{p_fb}"))
         .with_net_policy(OutboundNetPolicy::for_loopback_test(p_fb))
         .with_http_config(test_http_cfg());
     let fb_sink = CollectingDeltaSink::new();
     let fb_resp = bedrock_fb
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(Arc::clone(&fb_sink) as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &NeverCancelled,
-            None,
-            Some(Arc::clone(&fb_sink) as Arc<dyn AiDeltaSink>),
         )
         .await?;
     assert_eq!(fb_resp.content, "fallback-ok");
@@ -396,17 +409,20 @@ async fn bedrock_converse_stream_decodes_eventstream_and_falls_back_on_404() -> 
 async fn streaming_honors_cancellation() -> TestResult {
     let mut secrets = BTreeMap::new();
     secrets.insert("openai_api_key".to_string(), "sk-test-123".to_string());
-    let store: Arc<dyn SecretStore> = Arc::new(MapSecretStore(secrets));
+    let store: Arc<dyn SecretReader> = Arc::new(MapSecretStore(secrets));
     let openai = OpenAiAdapter::new(store, None, test_http_cfg())?;
     let cancel = AtomicCancelFlag::new();
     cancel.cancel();
     let sink = CollectingDeltaSink::new();
     let err = openai
-        .complete_structured_streaming(
+        .complete(
             sample_req(),
+            AiExecutionHooks {
+                observer: None,
+                delta_sink: Some(sink as Arc<dyn AiDeltaSink>),
+                require_streaming: true,
+            },
             &cancel,
-            None,
-            Some(sink as Arc<dyn AiDeltaSink>),
         )
         .await
         .err()

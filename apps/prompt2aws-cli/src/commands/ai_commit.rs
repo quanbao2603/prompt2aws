@@ -5,8 +5,8 @@ use std::path::Path;
 
 use p2a_ai::SemanticHealStatus;
 use p2a_application::{
-    AiProposalPreview, AppServices, CommitProposalRequest, CommitProposalResult,
-    ProposalAuditEvent, ProposalProvenance,
+    AiProposalPreview, AppServices, CommitApprovedProposalInput, CommitProposalRequest,
+    CommitProposalResult, ProposalAuditEvent, ProposalProvenance,
 };
 use p2a_ports::{ApprovalActor, AtomicCancelFlag, ProposedAction};
 use p2a_schema::{fingerprint_topology, to_canonical_yaml, ArchitectureDocument};
@@ -19,10 +19,10 @@ use crate::commands::output::{
 };
 use crate::commands::progress::ensure_not_cancelled_before_commit;
 use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
+use crate::composition::{CliReadAccess as _, WritableCliRuntime};
 
 pub(super) struct AiPreviewCommitContext<'a> {
-    pub runtime: &'a CliRuntime,
+    pub runtime: &'a WritableCliRuntime,
     pub existing_doc: Option<&'a ArchitectureDocument>,
     pub edit_source_path: Option<&'a Path>,
     pub target_doc_id: Option<&'a str>,
@@ -31,7 +31,6 @@ pub(super) struct AiPreviewCommitContext<'a> {
     pub source_digest: Option<&'a str>,
     pub out_path: Option<&'a Path>,
     pub yes: bool,
-    pub dry_run: bool,
     pub json_report: bool,
     pub now_epoch_secs: u64,
     pub cancel: Option<&'a AtomicCancelFlag>,
@@ -87,7 +86,9 @@ fn evaluate_policy_and_confirm(
             .map(|d| d.patch_summary.clone())
             .unwrap_or_else(|| "Commit CLI AI proposal".to_string()),
     };
-    let decision = services.evaluate_approval(&ApprovalActor::CliUser, &proposed_action);
+    let decision = services
+        .workspace_policy()
+        .evaluate_approval(&ApprovalActor::CliUser, &proposed_action);
     if decision.is_denied() {
         return Err(CliFailure::approval_required(
             "approval policy denied committing this AI proposal",
@@ -134,8 +135,8 @@ fn resolve_edit_gate_base_doc(
             ));
         };
         let live_doc = services
-            .workspace()
-            .open_document(doc_id)
+            .document_queries()
+            .get_document(doc_id)
             .map_err(|err| CliFailure::from_application_error(&err))?
             .ok_or_else(|| CliFailure::runtime(format!("document '{doc_id}' not found")))?;
         let live_fp = fingerprint_topology(&live_doc).map_err(|err| {
@@ -186,6 +187,7 @@ fn record_cli_commit_audit(
     ctx: &AiPreviewCommitContext<'_>,
 ) -> Result<(), CliFailure> {
     services
+        .workspace_policy()
         .record_audit_event(
             Some(&committed.document.meta.id),
             &ApprovalActor::CliUser,
@@ -219,93 +221,125 @@ fn sum_trace_tokens(traces: &[p2a_ai::HealRoundTrace]) -> u32 {
     })
 }
 
+fn emit_unready_preview_error(
+    preview: &AiProposalPreview,
+    safe_provenance: &serde_json::Value,
+    cumulative_tokens: u32,
+    json_report: bool,
+) -> CliFailure {
+    if json_report {
+        let report = serde_json::json!({
+            "status": preview.status,
+            "provenance": safe_provenance,
+            "rounds_used": preview.rounds_used,
+            "validation_errors": preview.validation.errors().count(),
+            "proposed_document": preview.proposed_document,
+            "pass1_document": preview.pass1_document,
+            "traces": preview.traces,
+            "validation": preview.validation,
+            "cumulative_tokens": cumulative_tokens,
+            "committed": false,
+        });
+        if let Ok(pretty) = serde_json::to_string_pretty(&report) {
+            println!("{pretty}");
+        }
+    }
+    CliFailure::validation(format!(
+        "AI proposal did not pass validation/edit-gate (status={:?}, rounds={}); nothing committed",
+        preview.status, preview.rounds_used
+    ))
+}
+
+pub(super) fn emit_ai_dry_run_preview(
+    quiet: bool,
+    target_doc_id: Option<&str>,
+    preview: &AiProposalPreview,
+    source_digest: Option<&str>,
+    out_path: Option<&Path>,
+    json_report: bool,
+) -> Result<(), CliFailure> {
+    print_proposal_diagnostics(preview, quiet);
+    let cumulative_tokens = sum_trace_tokens(&preview.traces);
+    let safe_provenance = redacted_provenance_json(&preview.provenance);
+    if preview.status != SemanticHealStatus::ReadyForApproval {
+        return Err(emit_unready_preview_error(
+            preview,
+            &safe_provenance,
+            cumulative_tokens,
+            json_report,
+        ));
+    }
+    if json_report {
+        let mut report = serde_json::json!({
+            "status": preview.status,
+            "provenance": safe_provenance,
+            "rounds_used": preview.rounds_used,
+            "diff": preview.diff,
+            "proposed_document": preview.proposed_document,
+            "pass1_document": preview.pass1_document,
+            "traces": preview.traces,
+            "validation": preview.validation,
+            "cumulative_tokens": cumulative_tokens,
+            "requires_approval": preview.requires_approval,
+            "committed": false,
+            "dry_run": true,
+        });
+        attach_long_spec_report_fields(&mut report, preview, source_digest);
+        let pretty = serde_json::to_string_pretty(&report)
+            .map_err(|err| CliFailure::runtime(err.to_string()))?;
+        println!("{pretty}");
+    } else if target_doc_id.is_none() {
+        if let Some(doc) = preview.proposed_document.as_ref() {
+            let serialized = match out_path {
+                Some(path) => serialize_canonical_for_path(doc, path)?,
+                None => to_canonical_yaml(doc).map_err(|err| {
+                    CliFailure::runtime(format!("failed serializing document: {err}"))
+                })?,
+            };
+            print!("{serialized}");
+        } else {
+            println!(
+                "Dry-run generate preview (nothing committed): validation errors={} warnings={}",
+                preview.validation.errors().count(),
+                preview.validation.warnings().count()
+            );
+        }
+    } else if let Some(diff) = &preview.diff {
+        println!(
+            "Dry-run edit preview (nothing committed): {}",
+            diff.patch_summary
+        );
+        for line in &diff.bullet_lines {
+            println!("  {line}");
+        }
+        println!(
+            "Validation: errors={} warnings={}",
+            preview.validation.errors().count(),
+            preview.validation.warnings().count()
+        );
+    } else {
+        println!(
+            "Dry-run edit preview (nothing committed): validation errors={} warnings={}",
+            preview.validation.errors().count(),
+            preview.validation.warnings().count()
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Result<(), CliFailure> {
-    let services = ctx.runtime.services.as_ref();
+    let services = ctx.runtime.services().as_ref();
     print_proposal_diagnostics(ctx.preview, ctx.runtime.is_quiet());
     let cumulative_tokens = sum_trace_tokens(&ctx.preview.traces);
     let safe_provenance = redacted_provenance_json(&ctx.preview.provenance);
 
     if ctx.preview.status != SemanticHealStatus::ReadyForApproval {
-        if ctx.json_report {
-            let report = serde_json::json!({
-                "status": ctx.preview.status,
-                "provenance": safe_provenance,
-                "rounds_used": ctx.preview.rounds_used,
-                "validation_errors": ctx.preview.validation.errors().count(),
-                "proposed_document": ctx.preview.proposed_document,
-                "pass1_document": ctx.preview.pass1_document,
-                "traces": ctx.preview.traces,
-                "validation": ctx.preview.validation,
-                "cumulative_tokens": cumulative_tokens,
-                "committed": false,
-            });
-            if let Ok(pretty) = serde_json::to_string_pretty(&report) {
-                println!("{pretty}");
-            }
-        }
-        return Err(CliFailure::validation(format!(
-            "AI proposal did not pass validation/edit-gate (status={:?}, rounds={}); nothing committed",
-            ctx.preview.status, ctx.preview.rounds_used
-        )));
-    }
-
-    if ctx.dry_run {
-        if ctx.json_report {
-            let mut report = serde_json::json!({
-                "status": ctx.preview.status,
-                "provenance": safe_provenance,
-                "rounds_used": ctx.preview.rounds_used,
-                "diff": ctx.preview.diff,
-                "proposed_document": ctx.preview.proposed_document,
-                "pass1_document": ctx.preview.pass1_document,
-                "traces": ctx.preview.traces,
-                "validation": ctx.preview.validation,
-                "cumulative_tokens": cumulative_tokens,
-                "requires_approval": ctx.preview.requires_approval,
-                "committed": false,
-                "dry_run": true,
-            });
-            attach_long_spec_report_fields(&mut report, ctx.preview, ctx.source_digest);
-            let pretty = serde_json::to_string_pretty(&report)
-                .map_err(|err| CliFailure::runtime(err.to_string()))?;
-            println!("{pretty}");
-        } else if ctx.target_doc_id.is_none() {
-            if let Some(doc) = ctx.preview.proposed_document.as_ref() {
-                let serialized = match ctx.out_path {
-                    Some(path) => serialize_canonical_for_path(doc, path)?,
-                    None => to_canonical_yaml(doc).map_err(|err| {
-                        CliFailure::runtime(format!("failed serializing document: {err}"))
-                    })?,
-                };
-                print!("{serialized}");
-            } else {
-                println!(
-                    "Dry-run generate preview (nothing committed): validation errors={} warnings={}",
-                    ctx.preview.validation.errors().count(),
-                    ctx.preview.validation.warnings().count()
-                );
-            }
-        } else if let Some(diff) = &ctx.preview.diff {
-            println!(
-                "Dry-run edit preview (nothing committed): {}",
-                diff.patch_summary
-            );
-            for line in &diff.bullet_lines {
-                println!("  {line}");
-            }
-            println!(
-                "Validation: errors={} warnings={}",
-                ctx.preview.validation.errors().count(),
-                ctx.preview.validation.warnings().count()
-            );
-        } else {
-            println!(
-                "Dry-run edit preview (nothing committed): validation errors={} warnings={}",
-                ctx.preview.validation.errors().count(),
-                ctx.preview.validation.warnings().count()
-            );
-        }
-        return Ok(());
+        return Err(emit_unready_preview_error(
+            ctx.preview,
+            &safe_provenance,
+            cumulative_tokens,
+            ctx.json_report,
+        ));
     }
 
     if let Some(flag) = ctx.cancel {
@@ -318,24 +352,31 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
 
     let base_doc = resolve_edit_gate_base_doc(services, ctx)?;
     let token = services
+        .ai_architect()
         .issue_signed_ai_token(ctx.preview, ApprovalActor::CliUser)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
     let committed = if let (Some(doc_id), None) = (ctx.target_doc_id, ctx.out_path) {
         let (c, _) = services
-            .commit_approved_proposal(
-                doc_id,
-                ctx.preview,
-                ctx.preview.provenance.base_document_revision,
-                ctx.preview.provenance.base_topology_fingerprint.clone(),
-                ApprovalActor::CliUser,
-                Some(token),
-                ctx.now_epoch_secs,
-            )
+            .ai_architect()
+            .commit_approved_proposal(CommitApprovedProposalInput {
+                document_id: doc_id,
+                preview: ctx.preview,
+                expected_revision: ctx.preview.provenance.base_document_revision,
+                expected_topology_fingerprint: ctx
+                    .preview
+                    .provenance
+                    .base_topology_fingerprint
+                    .clone(),
+                actor: ApprovalActor::CliUser,
+                approval_token: Some(token),
+                now_epoch_secs: ctx.now_epoch_secs,
+            })
             .map_err(|err| CliFailure::from_application_error(&err))?;
         c
     } else {
         let c = services
+            .ai_architect()
             .commit_ai_proposal_stateless(
                 &base_doc,
                 ctx.preview,
@@ -356,6 +397,7 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
             let mut to_save = c.document.clone();
             to_save.meta.id = save_id.to_string();
             services
+                .document_commands()
                 .import_or_replace_document(
                     to_save,
                     None,
@@ -371,6 +413,7 @@ pub(super) fn handle_ai_preview_output(ctx: &AiPreviewCommitContext<'_>) -> Resu
     if let Some(target) = ctx.out_path {
         let serialized = serialize_canonical_for_path(&committed.document, target)?;
         ctx.runtime
+            .output_writer()
             .write_file_atomic(target, serialized.as_bytes())?;
     } else if ctx.save_doc_id.is_none() && ctx.target_doc_id.is_none() && !ctx.json_report {
         let yaml = to_canonical_yaml(&committed.document)

@@ -30,7 +30,7 @@ fn setup_mcp() -> (
     let doc = parse_yaml(GOLDEN_AWS)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let _ = services.save_document(
+    let _ = services.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::CliUser,
@@ -38,9 +38,7 @@ fn setup_mcp() -> (
         None,
         1_700_000_000,
     );
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::new(Arc::clone(&services), writer);
     let _ = call(
         &mut session,
@@ -188,7 +186,7 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
         .to_string();
     assert!(!pid.is_empty());
     let run = services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&pid)
         .ok()
         .flatten()
@@ -196,8 +194,8 @@ fn mcp_tool_26_preview_persists_runtime_run_bounds_output_and_respects_cancellat
     assert_eq!(run.kind, "long_spec_preview");
     assert_eq!(run.status, "pending_approval");
     assert!(services
-        .workspace()
-        .open_document("mcp_b73_doc")
+        .document_queries()
+        .get_document("mcp_b73_doc")
         .ok()
         .flatten()
         .is_none());

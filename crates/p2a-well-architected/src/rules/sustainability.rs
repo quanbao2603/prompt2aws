@@ -4,7 +4,7 @@ use crate::model::{
     Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
     WellArchitectedPillar,
 };
-use crate::rules::helpers::{is_public_entry, node_slug, FindingDraft};
+use crate::rules::helpers::{is_public_entry, FindingDraft};
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -32,16 +32,19 @@ impl WellArchitectedRule for DataTransferEdgeCachingRule {
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        let has_public_entry = ctx.all_nodes.iter().any(|(_, n)| is_public_entry(n));
+        let has_public_entry = ctx
+            .all_nodes
+            .iter()
+            .any(|(_, n)| is_public_entry(n, ctx.catalog));
         let has_cloudfront = ctx
             .all_nodes
             .iter()
-            .any(|(_, n)| node_slug(n).contains("cloudfront"));
+            .any(|(_, n)| ctx.catalog.node_has_classification(n, "cloudfront"));
         if has_public_entry && !has_cloudfront {
             let affected: Vec<String> = ctx
                 .all_nodes
                 .iter()
-                .filter(|(_, n)| is_public_entry(n))
+                .filter(|(_, n)| is_public_entry(n, ctx.catalog))
                 .map(|(_, n)| n.id.clone())
                 .collect();
             out.push(

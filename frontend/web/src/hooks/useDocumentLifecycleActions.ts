@@ -5,9 +5,9 @@
 
 import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
+  CopyableExportFormat,
   DocumentSummary,
   ExportBundleFormat,
   ExportFormat,
@@ -17,9 +17,9 @@ import type {
   WorkbenchTab
 } from "../api/types";
 import type { IacImportPreviewState } from "../components/IacImportPreviewModal";
-import type { DocMutationCtx } from "./documentMutationActions";
+import type { DocMutationCtx, DocumentActionsApiPort } from "./documentMutationActions";
 import type { ConflictSource } from "./useConflictRecovery";
-import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
+import type { CommitDocOptions, LatestDocSnapshot } from "./useActiveDocumentState";
 
 export type RunBusyFn = (
   fn: () => Promise<void>,
@@ -27,7 +27,7 @@ export type RunBusyFn = (
 ) => Promise<void>;
 
 export interface UseDocumentLifecycleActionsOptions {
-  api: LocalCanvasApiPort;
+  api: DocumentActionsApiPort;
   resolvedTheme: ResolvedTheme;
   activeDocId: string;
   documents: DocumentSummary[];
@@ -70,7 +70,7 @@ export function useDocumentLifecycleActions(opts: UseDocumentLifecycleActionsOpt
   );
 
   const runIac = useCallback(
-    (fn: (m: typeof import("../canvas/iacImportWorkflow"), deps: { api: LocalCanvasApiPort; documents: DocumentSummary[]; refreshAll: (id?: string) => Promise<void>; onSwitchTab: (tab: WorkbenchTab) => void; showInfo: (msg: string) => void; setIacImportPreview: Dispatch<SetStateAction<IacImportPreviewState | null>> }) => Promise<void>) =>
+    (fn: (m: typeof import("../canvas/iacImportWorkflow"), deps: { api: DocumentActionsApiPort; documents: DocumentSummary[]; refreshAll: (id?: string) => Promise<void>; onSwitchTab: (tab: WorkbenchTab) => void; showInfo: (msg: string) => void; setIacImportPreview: Dispatch<SetStateAction<IacImportPreviewState | null>> }) => Promise<void>) =>
       runBusy(async () => fn(await loadIacWorkflow(), { api, documents, refreshAll, onSwitchTab, showInfo, setIacImportPreview })),
     [api, documents, refreshAll, onSwitchTab, runBusy, showInfo]
   );
@@ -103,7 +103,7 @@ export function useDocumentLifecycleActions(opts: UseDocumentLifecycleActionsOpt
     [api, activeDocId, resolvedTheme, runExport]
   );
   const handleCopyExport = useCallback(
-    (format: "svg" | "png" | "mermaid", themeOverride?: ExportThemePreset) =>
+    (format: CopyableExportFormat, themeOverride?: ExportThemePreset) =>
       runExport((m) => m.execCopyArtifact(api, activeDocId, format, resolvedTheme, pageId(), themeOverride)),
     [api, activeDocId, getCtx, resolvedTheme, runExport]
   );

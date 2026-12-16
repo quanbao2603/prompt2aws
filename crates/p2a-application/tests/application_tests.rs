@@ -153,9 +153,9 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
     };
     use p2a_layout::LayoutOptions;
     use p2a_ports::{
-        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-        TokenUsage,
+        AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+        AiProviderPort, ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled,
+        PortError, TokenUsage,
     };
     use p2a_schema::{fingerprint_topology, AiSelection};
 
@@ -181,6 +181,7 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
                 provider_id: "inline-mock".to_string(),
                 model_id: "mock-v1".to_string(),
                 supports_structured_json: true,
+                supports_streaming: false,
                 supports_vision: false,
                 supports_tool_calls: false,
                 max_context_bytes: 65536,
@@ -189,9 +190,10 @@ fn ai_architecture_service_enforces_preview_edit_gate_and_approval_token() -> Te
                 data_residency: "in-memory".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let content = self.response.clone();
@@ -387,9 +389,9 @@ fn patch_topology_formats_six_recent_redacted_bounded_history_turns() -> TestRes
     };
     use p2a_layout::LayoutOptions;
     use p2a_ports::{
-        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-        TokenUsage,
+        AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+        AiProviderPort, ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled,
+        PortError, TokenUsage,
     };
     use p2a_schema::{fingerprint_topology, AiSelection};
 
@@ -416,6 +418,7 @@ fn patch_topology_formats_six_recent_redacted_bounded_history_turns() -> TestRes
                 provider_id: "capturing-mock".to_string(),
                 model_id: "mock-v1".to_string(),
                 supports_structured_json: true,
+                supports_streaming: false,
                 supports_vision: false,
                 supports_tool_calls: false,
                 max_context_bytes: 65536,
@@ -424,9 +427,10 @@ fn patch_topology_formats_six_recent_redacted_bounded_history_turns() -> TestRes
                 data_residency: "in-memory".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             if let Ok(mut guard) = self.captured_prompts.lock() {
@@ -580,9 +584,9 @@ fn ai_architecture_service_rejects_empty_text_operations_without_blank_preview()
     };
     use p2a_layout::LayoutOptions;
     use p2a_ports::{
-        AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-        ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-        TokenUsage,
+        AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+        AiProviderPort, ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled,
+        PortError, TokenUsage,
     };
     use p2a_schema::AiSelection;
 
@@ -606,6 +610,7 @@ fn ai_architecture_service_rejects_empty_text_operations_without_blank_preview()
                 provider_id: "empty-ops-mock".to_string(),
                 model_id: "mock-v1".to_string(),
                 supports_structured_json: true,
+                supports_streaming: false,
                 supports_vision: false,
                 supports_tool_calls: false,
                 max_context_bytes: 65536,
@@ -614,9 +619,10 @@ fn ai_architecture_service_rejects_empty_text_operations_without_blank_preview()
                 data_residency: "in-memory".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let fp = request

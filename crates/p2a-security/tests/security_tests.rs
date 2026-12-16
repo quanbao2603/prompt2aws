@@ -1,12 +1,13 @@
 use std::net::IpAddr;
 
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, SecretStore,
+    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, SecretReader,
+    SecretWriter, VerifyApprovalTokenRequest,
 };
 use p2a_security::{
     load_or_create_workspace_approval_guard, sanitize_untrusted_context, security_error_codes,
-    ApprovalTokenGuard, InMemorySecretStore, OutboundNetPolicy, Redactor, SecretKey, SecretString,
-    APPROVAL_SIGNING_KEY_BYTES,
+    ApprovalTokenGuard, ApprovalVerificationRequest, InMemorySecretStore, OutboundNetPolicy,
+    Redactor, SecretKey, SecretString, APPROVAL_SIGNING_KEY_BYTES,
 };
 
 #[test]
@@ -298,7 +299,7 @@ fn outbound_net_policy_validate_resolved_ip_blocks_private_imds_loopback_and_ipv
 #[test]
 fn in_memory_secret_store_round_trip_works() {
     let store = InMemorySecretStore::new();
-    let key = SecretKey::openai_api_key();
+    let key = SecretKey::provider_api_key("openai");
     assert_eq!(store.get_secret(&key).ok().flatten(), None);
     assert!(store
         .set_secret(&key, &SecretString::new("sk-test-1234567890abcdef"))
@@ -336,16 +337,16 @@ fn approval_token_guard_enforces_hmac_signature_expiry_and_one_time_replay() {
 
     // Unsigned token must be rejected.
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            3,
-            "sha256:abc",
-            1_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 3,
+            topology_fingerprint: "sha256:abc",
+            now_epoch_secs: 1_500,
+        })
         .is_err());
 
     guard.sign(&mut token);
@@ -355,57 +356,57 @@ fn approval_token_guard_enforces_hmac_signature_expiry_and_one_time_replay() {
     let mut tampered = token.clone();
     tampered.expected_revision = 4;
     assert!(guard
-        .verify_and_consume(
-            &tampered,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            4,
-            "sha256:abc",
-            1_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &tampered,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 4,
+            topology_fingerprint: "sha256:abc",
+            now_epoch_secs: 1_500,
+        })
         .is_err());
 
     // Expired token must fail.
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            3,
-            "sha256:abc",
-            2_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 3,
+            topology_fingerprint: "sha256:abc",
+            now_epoch_secs: 2_500,
+        })
         .is_err());
 
     // First valid consumption succeeds.
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            3,
-            "sha256:abc",
-            1_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 3,
+            topology_fingerprint: "sha256:abc",
+            now_epoch_secs: 1_500,
+        })
         .is_ok());
 
     // Replay of the exact same token MUST be rejected.
-    let replay = guard.verify_and_consume(
-        &token,
-        "prop_1",
-        "commit_ai_proposal",
-        &actor,
-        "doc_1",
-        3,
-        "sha256:abc",
-        1_501,
-    );
+    let replay = guard.verify_and_consume_request(&ApprovalVerificationRequest {
+        token: &token,
+        proposal_id: "prop_1",
+        action: "commit_ai_proposal",
+        actor: &actor,
+        document_id: "doc_1",
+        expected_revision: 3,
+        topology_fingerprint: "sha256:abc",
+        now_epoch_secs: 1_501,
+    });
     assert!(replay.is_err());
     assert!(replay
         .err()
@@ -452,112 +453,112 @@ fn approval_token_guard_rejects_mismatch_on_every_bound_field() {
 
     // Wrong proposal_id
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_other",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_other",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Wrong action
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "delete_document",
-            &mcp_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "delete_document",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Wrong actor (cross-actor replay blocked)
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &web_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &web_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Wrong document_id
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_other",
-            7,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_other",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Stale revision after concurrent document edit
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_prod",
-            8,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 8,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Stale topology fingerprint
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_mutated",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_mutated",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Exact match still succeeds once, then second attempt fails replay check.
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_expected",
-            2_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_000,
+        })
         .is_ok());
     assert!(guard
-        .verify_and_consume(
-            &token,
-            "prop_bind_1",
-            "commit_ai_proposal",
-            &mcp_actor,
-            "doc_prod",
-            7,
-            "sha256:fp_expected",
-            2_001
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &token,
+            proposal_id: "prop_bind_1",
+            action: "commit_ai_proposal",
+            actor: &mcp_actor,
+            document_id: "doc_prod",
+            expected_revision: 7,
+            topology_fingerprint: "sha256:fp_expected",
+            now_epoch_secs: 2_001,
+        })
         .is_err());
 }
 
@@ -599,16 +600,16 @@ fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction(
 
     // CSPRNG guard MUST reject PID-derived forged signatures and sibling ephemeral keys.
     assert!(g1
-        .verify_and_consume(
-            &tok_pid,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            1,
-            "sha256:fp1",
-            1_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &tok_pid,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 1,
+            topology_fingerprint: "sha256:fp1",
+            now_epoch_secs: 1_500,
+        })
         .is_err());
 
     let mut tok1 = tok_pid.clone();
@@ -616,31 +617,31 @@ fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction(
     tok1.nonce = "nonce_1".to_string();
     g1.sign(&mut tok1);
     assert!(g2
-        .verify_and_consume(
-            &tok1,
-            "prop_1",
-            "commit_ai_proposal",
-            &actor,
-            "doc_1",
-            1,
-            "sha256:fp1",
-            1_500
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &tok1,
+            proposal_id: "prop_1",
+            action: "commit_ai_proposal",
+            actor: &actor,
+            document_id: "doc_1",
+            expected_revision: 1,
+            topology_fingerprint: "sha256:fp1",
+            now_epoch_secs: 1_500,
+        })
         .is_err());
 
     // Bounded nonce eviction: consume tok1 (exp=2000) at now=1500, then tok2 (exp=3000) at now=2000.
     let verifier: &dyn ApprovalTokenVerifierPort = &g1;
     assert!(verifier
-        .verify_and_consume(
-            &tok1,
-            "prop_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_1",
-            1,
-            "sha256:fp1",
-            1_500
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok1,
+            expected_proposal_id: "prop_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_1",
+            expected_revision: 1,
+            expected_fingerprint: "sha256:fp1",
+            now_epoch_secs: 1_500,
+        })
         .is_ok());
     assert_eq!(g1.consumed_nonce_count(), 1);
 
@@ -652,31 +653,31 @@ fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction(
     assert!(verifier.sign_token(&mut tok2).is_ok());
 
     assert!(verifier
-        .verify_and_consume(
-            &tok2,
-            "prop_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_1",
-            1,
-            "sha256:fp1",
-            2_000
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok2,
+            expected_proposal_id: "prop_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_1",
+            expected_revision: 1,
+            expected_fingerprint: "sha256:fp1",
+            now_epoch_secs: 2_000,
+        })
         .is_ok());
     // Expired tok1 (exp=2000 <= now=2000) was evicted when tok2 was consumed.
     assert_eq!(g1.consumed_nonce_count(), 1);
     // Replaying expired tok1 at now=2000 is rejected as expired (zero 1-second replay gap).
     assert!(verifier
-        .verify_and_consume(
-            &tok1,
-            "prop_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_1",
-            1,
-            "sha256:fp1",
-            2_000
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok1,
+            expected_proposal_id: "prop_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_1",
+            expected_revision: 1,
+            expected_fingerprint: "sha256:fp1",
+            now_epoch_secs: 2_000,
+        })
         .is_err());
 
     // Workspace key file persistence across sibling instances (Server <-> MCP).
@@ -714,16 +715,16 @@ fn approval_token_guard_csprng_non_pid_workspace_key_and_expired_nonce_eviction(
     };
     ws_guard_a.sign(&mut cross_tok);
     assert!(ws_guard_b
-        .verify_and_consume(
-            &cross_tok,
-            "prop_cross",
-            "restore_version",
-            &ApprovalActor::WebUser,
-            "doc_shared",
-            5,
-            "sha256:shared",
-            5_000
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &cross_tok,
+            proposal_id: "prop_cross",
+            action: "restore_version",
+            actor: &ApprovalActor::WebUser,
+            document_id: "doc_shared",
+            expected_revision: 5,
+            topology_fingerprint: "sha256:shared",
+            now_epoch_secs: 5_000,
+        })
         .is_ok());
 
     // Corrupt key length must be rejected.
@@ -741,7 +742,7 @@ fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_
 
     let primary = Arc::new(InMemorySecretStore::new());
     let secondary = Arc::new(InMemorySecretStore::new());
-    let key = SecretKey::openai_api_key();
+    let key = SecretKey::provider_api_key("openai");
 
     assert!(primary
         .set_secret(&key, &SecretString::new("sk-primary-123"))
@@ -750,11 +751,10 @@ fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_
         .set_secret(&key, &SecretString::new("sk-secondary-456"))
         .is_ok());
 
-    let layered = LayeredSecretStore::new(vec![
-        Box::new(Arc::clone(&primary)),
-        Box::new(Arc::clone(&secondary)),
-        Box::new(EnvSecretStore::new(false)),
-    ]);
+    let layered = LayeredSecretStore::default()
+        .with_read_write(Arc::clone(&primary))
+        .with_read_write(Arc::clone(&secondary))
+        .with_read_only(Arc::new(EnvSecretStore::new(false)));
 
     assert!(layered.delete_secret(&key).is_ok());
     assert_eq!(primary.get_secret(&key).ok().flatten(), None);
@@ -762,10 +762,12 @@ fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_
 
     // Primary error (not NotFound) must be returned while still deleting remaining writable layers.
     struct FailingDeleteStore(PortErrorCategory);
-    impl SecretStore for FailingDeleteStore {
+    impl SecretReader for FailingDeleteStore {
         fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
             Ok(None)
         }
+    }
+    impl SecretWriter for FailingDeleteStore {
         fn set_secret(&self, _key: &SecretKey, _v: &SecretString) -> Result<(), PortError> {
             Ok(())
         }
@@ -782,10 +784,9 @@ fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_
     assert!(secondary
         .set_secret(&key, &SecretString::new("sk-stale-secondary"))
         .is_ok());
-    let failing_layered = LayeredSecretStore::new(vec![
-        Box::new(FailingDeleteStore(PortErrorCategory::Internal)),
-        Box::new(Arc::clone(&secondary)),
-    ]);
+    let failing_layered = LayeredSecretStore::default()
+        .with_read_write(Arc::new(FailingDeleteStore(PortErrorCategory::Internal)))
+        .with_read_write(Arc::clone(&secondary));
     let del_err = failing_layered.delete_secret(&key);
     assert!(del_err.is_err());
     assert_eq!(
@@ -794,10 +795,87 @@ fn layered_secret_store_deletes_across_all_writable_layers_and_surfaces_primary_
     );
     assert_eq!(secondary.get_secret(&key).ok().flatten(), None);
 
-    // Read-only layer only -> returns NotSupported.
-    let readonly_only = LayeredSecretStore::new(vec![Box::new(EnvSecretStore::new(false))]);
+    // Read-only layer only -> returns NotSupported when attempting mutation.
+    let readonly_only =
+        LayeredSecretStore::default().with_read_only(Arc::new(EnvSecretStore::new(false)));
     assert_eq!(
         readonly_only.delete_secret(&key).err().map(|e| e.category),
         Some(PortErrorCategory::NotSupported)
     );
+}
+
+#[test]
+fn layered_store_returns_err_when_all_layers_fail() {
+    use p2a_ports::{PortError, PortErrorCategory};
+    use p2a_security::{EnvSecretStore, LayeredSecretStore};
+    use std::sync::Arc;
+
+    struct FailingGetStore(PortErrorCategory, &'static str);
+    impl SecretReader for FailingGetStore {
+        fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+            Err(PortError::new("KEYRING_ERROR", self.0, self.1, false))
+        }
+    }
+
+    let key = SecretKey::provider_api_key("openai");
+
+    // 1. All layers fail -> surfaces Err instead of swallowing into Ok(None).
+    let all_failing = LayeredSecretStore::default()
+        .with_read_only(Arc::new(FailingGetStore(
+            PortErrorCategory::NotConfigured,
+            "keyring backend unavailable",
+        )))
+        .with_read_only(Arc::new(FailingGetStore(
+            PortErrorCategory::Internal,
+            "secondary store unreachable",
+        )));
+    let err = all_failing
+        .get_secret(&key)
+        .err()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(err.category, PortErrorCategory::Internal);
+    assert!(err.message.contains("secondary store unreachable"));
+
+    // 2. When a lower-priority layer succeeds cleanly with Ok(None), fallback succeeds with Ok(None).
+    let fallback_clean = LayeredSecretStore::default()
+        .with_read_only(Arc::new(FailingGetStore(
+            PortErrorCategory::NotConfigured,
+            "keyring unavailable",
+        )))
+        .with_read_write(Arc::new(InMemorySecretStore::new()));
+    assert_eq!(fallback_clean.get_secret(&key).ok().flatten(), None);
+
+    // 3. Whitespace/empty secret rejection is aligned across InMemorySecretStore and KeyringSecretStore.
+    let mem = InMemorySecretStore::new();
+    for blank in ["", "   ", "\t\n "] {
+        let set_err = mem
+            .set_secret(&key, &SecretString::new(blank))
+            .err()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(set_err.category, PortErrorCategory::InvalidInput);
+    }
+    assert_eq!(mem.get_secret(&key).ok().flatten(), None);
+
+    let env_store = Arc::new(EnvSecretStore::new(false));
+    let _reader: &dyn SecretReader = env_store.as_ref();
+    let env_wrapped = LayeredSecretStore::default().with_read_only(env_store);
+    assert_eq!(
+        env_wrapped
+            .set_secret(&key, &SecretString::new("   "))
+            .err()
+            .map(|e| e.category),
+        Some(PortErrorCategory::NotSupported)
+    );
+
+    #[cfg(feature = "os-keyring")]
+    {
+        let keyring_store = p2a_security::KeyringSecretStore::with_service("prompt2aws-test");
+        for blank in ["", "   ", "\n\t"] {
+            let kr_err = keyring_store
+                .set_secret(&key, &SecretString::new(blank))
+                .err()
+                .unwrap_or_else(|| unreachable!());
+            assert_eq!(kr_err.category, PortErrorCategory::InvalidInput);
+        }
+    }
 }

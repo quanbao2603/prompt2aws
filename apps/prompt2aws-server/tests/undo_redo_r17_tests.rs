@@ -3,7 +3,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -25,7 +26,7 @@ fn setup_disk_server(
         outbound_net_policy_override: None,
         iac_cli_binary: None,
     })?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     Ok((build_router(state), token))
 }

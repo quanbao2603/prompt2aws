@@ -7,16 +7,17 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use p2a_ai::{
-    aggregate_suite_report, render_markdown_report, run_semantic_healing, BenchmarkTier,
-    ExpectedContainer, ExpectedEdge, ExpectedNode, SemanticHealConfig, SemanticHealStatus,
-    VisionBenchmarkCase, VisionBenchmarkCaseInput, VisionBenchmarkManifest,
-    VisionBenchmarkManifestEntry, VisionBenchmarkScorer, VisionGroundTruth,
+    aggregate_suite_report, render_markdown_report, run_semantic_healing_request, BenchmarkTier,
+    ExpectedContainer, ExpectedEdge, ExpectedNode, NoopProgressSink, SemanticHealConfig,
+    SemanticHealRequest, SemanticHealStatus, VisionBenchmarkCase, VisionBenchmarkCaseInput,
+    VisionBenchmarkManifest, VisionBenchmarkManifestEntry, VisionBenchmarkScorer,
+    VisionGroundTruth,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiImageAttachment,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState,
+    NeverCancelled, PortError, TokenUsage,
 };
 use p2a_schema::model::{
     ArchitectureDocument, ArchitecturePage, CatalogEntryKind, CatalogRef, Container, ContainerKind,
@@ -1121,6 +1122,7 @@ impl AiProviderPort for Pass2CaptureProvider {
             supports_vision: true,
             supports_tool_calls: false,
             supports_structured_json: true,
+            supports_streaming: false,
             max_context_bytes: 128 * 1024,
             max_output_tokens: 4096,
             network_state: NetworkState::LocalOnly,
@@ -1128,9 +1130,10 @@ impl AiProviderPort for Pass2CaptureProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -1221,17 +1224,18 @@ fn pass1_document_captured_when_pass2_succeeds() -> Result<(), Box<dyn std::erro
         ..SemanticHealConfig::default()
     };
 
-    let outcome = block_on_ready(run_semantic_healing(
-        &provider,
-        &registry,
-        &base_doc,
-        "page_main",
-        "Reconstruct diagram",
-        AiSelection::default(),
-        "p1-cap",
-        &cfg,
-        &NeverCancelled,
-    ))
+    let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider,
+        registry: &registry,
+        base_doc: &base_doc,
+        page_id: "page_main",
+        user_prompt: "Reconstruct diagram",
+        selection: AiSelection::default(),
+        request_id: "p1-cap",
+        config: &cfg,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
     .ok_or("future pending")??;
 
     assert_eq!(outcome.status, SemanticHealStatus::ReadyForApproval);

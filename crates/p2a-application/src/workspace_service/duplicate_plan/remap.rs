@@ -23,26 +23,30 @@ pub(super) fn resolve_pin_rect(
     explicit.cloned().or(fallback)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ParentRemapContext<'a> {
+    pub target_page_id: &'a str,
+    pub id_map: &'a BTreeMap<String, String>,
+    pub existing_target_containers: &'a BTreeSet<String>,
+}
+
 pub(super) fn remap_parent(
     orig_parent: Option<&str>,
     kind_label: &str,
     orig_id: &str,
     new_id: &str,
-    target_page_id: &str,
-    id_map: &BTreeMap<String, String>,
-    existing_target_containers: &BTreeSet<String>,
+    ctx: &ParentRemapContext<'_>,
     fidelity_warnings: &mut Vec<String>,
 ) -> Option<String> {
     let parent_id = orig_parent?;
-    if let Some(mapped) = id_map.get(parent_id) {
+    if let Some(mapped) = ctx.id_map.get(parent_id) {
         return Some(mapped.clone());
     }
-    if existing_target_containers.contains(parent_id) {
+    if ctx.existing_target_containers.contains(parent_id) {
         return Some(parent_id.to_string());
     }
     fidelity_warnings.push(format!(
-        "cleared missing parent '{parent_id}' on {kind_label} '{orig_id}' -> '{new_id}' for target page '{target_page_id}'"
+        "cleared missing parent '{parent_id}' on {kind_label} '{orig_id}' -> '{new_id}' for target page '{}'",
+        ctx.target_page_id
     ));
     None
 }

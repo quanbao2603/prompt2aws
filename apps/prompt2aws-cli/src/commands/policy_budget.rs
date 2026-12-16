@@ -1,70 +1,56 @@
-//! Workspace `.prompt2aws/mcp-policy.yaml` budget resolution & snapshot tamper checks (`C-P1-5`).
-
-use sha2::{Digest, Sha256};
+//! Shared `.prompt2aws/mcp-policy.yaml` budget snapshot & mid-run tamper guard (`C-P1-5`, `S2-7`).
+//!
+//! Delegates file reading, YAML parsing, SHA-256 hashing, and fail-closed sticky snapshot
+//! tracking to `p2a_application::WorkspacePolicyService` via [`CliReadAccess::read_services`].
 
 use p2a_application::{
-    resolve_effective_monthly_budget_usd, WorkspacePolicySpec, MAX_WORKSPACE_POLICY_BYTES,
-    WORKSPACE_POLICY_REL_PATH,
+    resolve_effective_monthly_budget_usd, McpPolicyRequest, StickyPolicySnapshot,
+    StickyPolicyStatus, WorkspacePolicySpec,
 };
 
 use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyFileSnapshot {
-    pub len: usize,
-    pub sha256: [u8; 32],
-}
-
-impl PolicyFileSnapshot {
-    pub fn from_raw(raw: &str) -> Self {
-        let digest = Sha256::digest(raw.as_bytes());
-        let mut sha256 = [0u8; 32];
-        sha256.copy_from_slice(&digest);
-        Self {
-            len: raw.len(),
-            sha256,
-        }
-    }
-}
+use crate::composition::CliReadAccess;
 
 #[derive(Debug)]
 pub struct LoadedWorkspacePolicy {
     pub spec: Option<WorkspacePolicySpec>,
-    pub snapshot: Option<PolicyFileSnapshot>,
+    pub snapshot: StickyPolicySnapshot,
 }
 
-/// Loads `.prompt2aws/mcp-policy.yaml` with bounded no-symlink I/O and captures a SHA-256 snapshot.
+/// Loads `.prompt2aws/mcp-policy.yaml` through `WorkspacePolicyService` and captures a sticky
+/// SHA-256 snapshot for post-evaluation tamper verification.
 pub fn load_workspace_policy_with_snapshot(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
 ) -> Result<LoadedWorkspacePolicy, CliFailure> {
-    let raw_opt = runtime.read_workspace_rel_bounded(
-        WORKSPACE_POLICY_REL_PATH,
-        MAX_WORKSPACE_POLICY_BYTES,
-        "workspace policy",
-    )?;
-    match raw_opt {
-        Some(raw) => {
-            let snapshot = PolicyFileSnapshot::from_raw(&raw);
-            let spec = WorkspacePolicySpec::parse_yaml(&raw)
-                .map_err(|err| CliFailure::from_application_error(&err))?;
-            Ok(LoadedWorkspacePolicy {
-                spec: Some(spec),
-                snapshot: Some(snapshot),
-            })
-        }
-        None => Ok(LoadedWorkspacePolicy {
-            spec: None,
-            snapshot: None,
-        }),
+    let catalog = prompt2aws_mcp::shared_policy_tool_catalog();
+    let req = McpPolicyRequest::unrestricted_for(catalog);
+    let snapshot = runtime
+        .read_services()
+        .refresh_sticky_policy(&req, None, None)
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+    if snapshot.failed_closed {
+        let code = snapshot.failure_code.unwrap_or("INVALID_POLICY_FORMAT");
+        let reason = snapshot
+            .failure_reason
+            .clone()
+            .unwrap_or_else(|| "failed loading workspace policy".to_string());
+        return Err(CliFailure::runtime(format!("{code}: {reason}")).with_error_code(code));
     }
+    if let Some(ref spec) = snapshot.policy_spec {
+        spec.validate_with_catalog(Some(catalog))
+            .map_err(|err| CliFailure::from_application_error(&err))?;
+    }
+    Ok(LoadedWorkspacePolicy {
+        spec: snapshot.policy_spec.clone(),
+        snapshot,
+    })
 }
 
-/// Resolves the effective monthly budget ceiling (`min(policy, cli)`) for `prompt2aws price` (`C-P1-5`).
+/// Resolves effective advisory `monthly_budget_usd` and captures the sticky policy snapshot.
 pub fn resolve_price_budget_policy(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     cli_budget_usd: Option<f64>,
-) -> Result<(Option<f64>, Option<PolicyFileSnapshot>), CliFailure> {
+) -> Result<(Option<f64>, StickyPolicySnapshot), CliFailure> {
     let loaded = load_workspace_policy_with_snapshot(runtime)?;
     let policy_budget = loaded
         .spec
@@ -75,40 +61,30 @@ pub fn resolve_price_budget_policy(
     Ok((effective, loaded.snapshot))
 }
 
-/// Re-verifies `.prompt2aws/mcp-policy.yaml` after evaluation, failing closed on deletion,
-/// symlink replacement, tampering, or malformed writes during the run (`C-P1-5`).
+/// Re-verifies `.prompt2aws/mcp-policy.yaml` after evaluation via `WorkspacePolicyService`,
+/// failing closed on deletion, symlink replacement, tampering, or malformed writes (`C-P1-5`).
 pub fn verify_policy_snapshot_unchanged(
-    runtime: &CliRuntime,
-    expected: Option<&PolicyFileSnapshot>,
+    runtime: &dyn CliReadAccess,
+    previous: &StickyPolicySnapshot,
 ) -> Result<(), CliFailure> {
-    let current = runtime.read_workspace_rel_bounded(
-        WORKSPACE_POLICY_REL_PATH,
-        MAX_WORKSPACE_POLICY_BYTES,
-        "workspace policy",
-    )?;
-    match (expected, current) {
-        (None, None) => Ok(()),
-        (Some(prev), Some(raw)) => {
-            let now = PolicyFileSnapshot::from_raw(&raw);
-            if &now == prev {
-                Ok(())
-            } else {
-                Err(CliFailure::runtime(
-                    "POLICY_FILE_MODIFIED_DURING_RUN: '.prompt2aws/mcp-policy.yaml' changed during execution; failing closed",
-                )
-                .with_error_code("POLICY_FILE_MODIFIED_DURING_RUN")
-                .with_hint("Re-run the command after workspace policy edits stabilize."))
-            }
-        }
-        (Some(_), None) => Err(CliFailure::runtime(
-            "POLICY_FILE_MODIFIED_DURING_RUN: '.prompt2aws/mcp-policy.yaml' was removed during execution; failing closed",
+    let catalog = prompt2aws_mcp::shared_policy_tool_catalog();
+    let req = McpPolicyRequest::unrestricted_for(catalog);
+    let current = runtime
+        .read_services()
+        .refresh_sticky_policy(&req, None, Some(previous))
+        .map_err(|err| CliFailure::from_application_error(&err))?;
+    let unchanged = match (previous.ever_loaded_policy, current.status) {
+        (false, StickyPolicyStatus::Absent | StickyPolicyStatus::Unchanged) => true,
+        (true, StickyPolicyStatus::Unchanged) => !current.failed_closed,
+        _ => false,
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(CliFailure::runtime(
+            "POLICY_FILE_MODIFIED_DURING_RUN: '.prompt2aws/mcp-policy.yaml' changed during execution; failing closed",
         )
         .with_error_code("POLICY_FILE_MODIFIED_DURING_RUN")
-        .with_hint("Restore '.prompt2aws/mcp-policy.yaml' and re-run.")),
-        (None, Some(_)) => Err(CliFailure::runtime(
-            "POLICY_FILE_MODIFIED_DURING_RUN: '.prompt2aws/mcp-policy.yaml' appeared during execution; failing closed",
-        )
-        .with_error_code("POLICY_FILE_MODIFIED_DURING_RUN")
-        .with_hint("Re-run so the newly added workspace policy is applied consistently.")),
+        .with_hint("Re-run the command after workspace policy edits stabilize."))
     }
 }

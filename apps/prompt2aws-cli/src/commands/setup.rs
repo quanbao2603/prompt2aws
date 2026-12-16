@@ -15,7 +15,7 @@ use crate::commands::doctor::{run_doctor, DoctorArgs};
 use crate::commands::icons::{run_icons, IconsCommands};
 use crate::commands::mcp_config::{run_mcp_config, McpClientPreset, McpConfigArgs};
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
@@ -73,14 +73,8 @@ pub fn run_setup(
     println!("=== prompt2aws interactive first-run setup ===");
 
     // Step 1: Icon cache check / optional offline or online update.
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    if !ro
-        .services
-        .catalog
-        .snapshot()
-        .asset_mode()
-        .supports_offline_rendering()
-    {
+    let ro = composition::build_read_only_runtime(global)?;
+    if !ro.read_services().catalog_summary().offline_rendering_ready {
         println!("[1/5] Local AWS SVG icon cache not populated (running on embedded metadata).");
         if prompt_yes_no("  Sync official AWS icons cache now?", false)? {
             run_icons(
@@ -98,8 +92,11 @@ pub fn run_setup(
     }
 
     // Step 2: AI provider & model check.
-    let byok = ro.services.models.byok_status();
-    if !byok.providers.openai && !byok.providers.gemini && !byok.providers.bedrock {
+    let byok = ro.workspace_read_services().byok_status();
+    if !byok.providers.is_ready("openai")
+        && !byok.providers.is_ready("gemini")
+        && !byok.providers.is_ready("bedrock")
+    {
         println!("[2/5] No cloud BYOK key detected in keyring/environment.");
         println!("      Run `prompt2aws auth set openai` or `prompt2aws models add --global ...` later to configure AI synthesis.");
     } else {
@@ -112,9 +109,14 @@ pub fn run_setup(
             "[3/5] Initialize recommended read-only `.prompt2aws/mcp-policy.yaml`?",
             true,
         )? {
-            let yaml = render_policy_preset_yaml(WorkspacePolicyPreset::StrictReadonly)
-                .map_err(|err| CliFailure::from_application_error(&err))?;
-            let path = ro.write_workspace_cli_config(WORKSPACE_POLICY_REL_PATH, yaml.as_bytes())?;
+            let yaml = render_policy_preset_yaml(
+                WorkspacePolicyPreset::StrictReadonly,
+                prompt2aws_mcp::shared_policy_tool_catalog(),
+            )
+            .map_err(|err| CliFailure::from_application_error(&err))?;
+            let writer = composition::build_output_writer(global)?;
+            let path =
+                writer.write_workspace_cli_config(WORKSPACE_POLICY_REL_PATH, yaml.as_bytes())?;
             println!("      Wrote '{}'.", path.display());
         }
     } else {

@@ -17,9 +17,10 @@ use p2a_catalog::{
     GENERATED_CATALOG_SCHEMA_VERSION,
 };
 use p2a_ports::{
-    AtomicCancelFlag, BoxFuture, CancellationCheck, CatalogSyncPort, CatalogSyncResult,
-    CloudPricingPort, CloudTargetKind, IacCliValidationOutcome, IacCliValidationRequest,
-    IacCliValidatorPort, NeverCancelled, PortError, PriceQuote, PriceQuoteRequest,
+    AtomicCancelFlag, BoxFuture, CancellationCheck, CatalogCacheReader, CatalogRemoteSyncer,
+    CatalogSyncResult, CloudPricingPort, CloudTargetKind, IacCliValidationOutcome,
+    IacCliValidationRequest, IacCliValidatorPort, NeverCancelled, PortError, PriceQuote,
+    PriceQuoteRequest,
 };
 use p2a_schema::catalog::{
     CatalogCategory, CatalogCounts, CatalogIconEntry, CatalogSource, GeneratedCatalog,
@@ -44,7 +45,13 @@ struct StubCatalogSyncPort {
     result: CatalogSyncResult,
 }
 
-impl CatalogSyncPort for StubCatalogSyncPort {
+impl CatalogCacheReader for StubCatalogSyncPort {
+    fn load_cached_catalog(&self) -> Result<Option<CatalogSyncResult>, PortError> {
+        Ok(Some(self.result.clone()))
+    }
+}
+
+impl CatalogRemoteSyncer for StubCatalogSyncPort {
     fn sync_official_aws_icons(
         &self,
         cancel: &dyn CancellationCheck,
@@ -53,10 +60,6 @@ impl CatalogSyncPort for StubCatalogSyncPort {
             return Err(PortError::cancelled());
         }
         Ok(self.result.clone())
-    }
-
-    fn load_cached_catalog(&self) -> Result<Option<CatalogSyncResult>, PortError> {
-        Ok(Some(self.result.clone()))
     }
 }
 
@@ -302,6 +305,7 @@ fn catalog_service_sync_atomically_swaps_shared_registry_for_all_consumers() -> 
     let initial = Arc::new(CatalogRegistry::from_embedded()?);
     let svc = Arc::new(CatalogService::new(
         initial,
+        Some(Arc::clone(&sync_port) as Arc<dyn CatalogCacheReader>),
         Some(sync_port),
         Arc::new(MetadataOnlyIconResolver),
     ));

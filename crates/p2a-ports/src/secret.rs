@@ -56,6 +56,7 @@ pub struct SecretKey {
 }
 
 impl SecretKey {
+    /// Constructs an arbitrary secret key (`service`, `account`).
     pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
         Self {
             service: service.into(),
@@ -63,47 +64,50 @@ impl SecretKey {
         }
     }
 
-    pub fn openai_api_key() -> Self {
-        Self::new("prompt2aws", "openai_api_key")
+    /// Canonical key for a named provider API credential (`ADR-023`).
+    pub fn provider_api_key(provider_id: &str) -> Self {
+        let normalized: String = provider_id
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .map(|ch| if ch == '-' { '_' } else { ch })
+            .collect();
+        Self::new("prompt2aws", format!("{normalized}_api_key"))
     }
 
-    pub fn gemini_api_key() -> Self {
-        Self::new("prompt2aws", "gemini_api_key")
-    }
-
-    pub fn ollama_api_key() -> Self {
-        Self::new("prompt2aws", "ollama_api_key")
-    }
-
-    pub fn bedrock_api_key() -> Self {
-        Self::new("prompt2aws", "bedrock_api_key")
-    }
-
-    pub fn openai_compatible_api_key() -> Self {
-        Self::new("prompt2aws", "openai_compatible_api_key")
-    }
-
-    pub fn anthropic_compatible_api_key() -> Self {
-        Self::new("prompt2aws", "anthropic_compatible_api_key")
-    }
-
+    /// Canonical key for a session model profile secret (`ADR-017`).
     pub fn session_model_profile_api_key(profile_id: &str) -> Self {
         Self::new("prompt2aws", format!("p2a.ai.model.{profile_id}"))
     }
 }
 
-/// Outbound port for reading and storing BYOK secrets safely.
-pub trait SecretStore: Send + Sync {
+/// Read-only secret lookup contract (`EnvSecretStore`, `ScopedSingleKeySecretStore`).
+pub trait SecretReader: Send + Sync {
+    /// Retrieves a secret by key, returning `Ok(None)` when absent.
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError>;
+}
+
+/// Writable secret mutation contract (`InMemorySecretStore`, `KeyringSecretStore`).
+pub trait SecretWriter: Send + Sync {
+    /// Persists or updates a secret by key.
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError>;
+
+    /// Deletes a secret by key (idempotent when absent).
     fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError>;
 }
 
-impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
+/// Outbound port for reading and storing BYOK secrets safely (`SecretReader + SecretWriter`).
+pub trait SecretStore: SecretReader + SecretWriter {}
+
+impl<T: SecretReader + SecretWriter + ?Sized> SecretStore for T {}
+
+impl<T: SecretReader + ?Sized> SecretReader for std::sync::Arc<T> {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         (**self).get_secret(key)
     }
+}
 
+impl<T: SecretWriter + ?Sized> SecretWriter for std::sync::Arc<T> {
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
         (**self).set_secret(key, value)
     }

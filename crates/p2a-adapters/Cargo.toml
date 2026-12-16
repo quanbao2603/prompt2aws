@@ -18,6 +18,7 @@ aws-live = []
 
 [dependencies]
 hex.workspace = true
+p2a-catalog = { workspace = true, features = ["archive"] }
 p2a-ports.workspace = true
 p2a-security.workspace = true
 p2a-schema.workspace = true
@@ -27,7 +28,7 @@ sha2.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 p2a-application.workspace = true
-p2a-catalog.workspace = true

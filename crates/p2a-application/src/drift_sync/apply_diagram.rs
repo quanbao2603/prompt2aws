@@ -17,7 +17,6 @@ use super::{
     DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
 use crate::iac_service::IacService;
-use crate::workspace_service::next_audit_event_id;
 use crate::ApplicationError;
 
 pub(crate) fn apply_diagram_to_iac(
@@ -90,13 +89,18 @@ pub(crate) fn apply_diagram_to_iac(
     }
     let written_rel_paths: Vec<String> = staged_files.iter().map(|(p, _)| p.clone()).collect();
 
+    let Some(iac_writer) = deps.iac_writer else {
+        return Err(ApplicationError::Port(PortError::not_configured(
+            "WorkspaceIacWriter is required for durable diagram_to_iac sync",
+        )));
+    };
     let Some(drift_intents) = deps.drift_intents else {
         return Err(ApplicationError::Port(PortError::not_configured(
             "DriftIntentRepository is required for durable diagram_to_iac sync",
         )));
     };
 
-    let prior_manifest = capture_prior_manifest(deps.workspace_iac, &staged_files)?;
+    let prior_manifest = capture_prior_manifest(deps.iac_reader, &staged_files)?;
     let intent_id = format!("dint_{}_{}", req.proposal_id, req.now_epoch_secs);
     let actor_label = req.actor.audit_label();
     let intent = DriftSyncIntentRecord {
@@ -117,8 +121,8 @@ pub(crate) fn apply_diagram_to_iac(
     };
     drift_intents.save_drift_intent(&intent)?;
 
-    if let Err(err) = deps.workspace_iac.write_iac_files_atomic(&staged_files) {
-        if verify_disk_matches_prior(deps.workspace_iac, &prior_manifest) {
+    if let Err(err) = iac_writer.write_iac_files_atomic(&staged_files) {
+        if verify_disk_matches_prior(deps.iac_reader, &prior_manifest) {
             let _ = drift_intents.update_drift_intent_state(
                 &intent_id,
                 "pending_fs",
@@ -156,7 +160,7 @@ pub(crate) fn apply_diagram_to_iac(
         "fs_promoted",
         req.now_epoch_secs,
     ) {
-        let (matches_files, _) = verify_disk_matches_files(deps.workspace_iac, &manifest_files);
+        let (matches_files, _) = verify_disk_matches_files(deps.iac_reader, &manifest_files);
         let reason = if matches_files {
             "DB failed advancing pending_fs -> fs_promoted after atomic FS promotion; pending recovery"
         } else {
@@ -209,7 +213,9 @@ pub(crate) fn apply_diagram_to_iac(
         retain_until_epoch_secs: req.now_epoch_secs.saturating_add(7 * 86_400),
     };
     let audit_event = AuditEventRecord {
-        event_id: next_audit_event_id("drift_sync_apply", deps.entropy)?,
+        event_id: deps
+            .audit_seq
+            .next_event_id("drift_sync_apply", deps.entropy)?,
         document_id: Some(req.document_id.clone()),
         actor: actor_label.clone(),
         action: "drift_sync_apply".to_string(),
@@ -236,7 +242,7 @@ pub(crate) fn apply_diagram_to_iac(
         },
         &audit_event,
     ) {
-        let (matches_files, _) = verify_disk_matches_files(deps.workspace_iac, &manifest_files);
+        let (matches_files, _) = verify_disk_matches_files(deps.iac_reader, &manifest_files);
         if !matches_files {
             let _ = drift_intents.update_drift_intent_state(
                 &intent_id,
@@ -259,7 +265,7 @@ pub(crate) fn apply_diagram_to_iac(
             );
         } else if err.category == PortErrorCategory::Conflict {
             let already_applied = deps
-                .runs
+                .proposal_lifecycle
                 .get_proposal(&req.proposal_id)
                 .ok()
                 .flatten()

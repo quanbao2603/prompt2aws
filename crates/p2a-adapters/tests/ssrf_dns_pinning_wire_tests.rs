@@ -5,16 +5,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use p2a_adapters::ai::http_transport::{
-    build_http_client, build_pinned_http_client_for_endpoint, post_json_bounded, AiHttpConfig,
-    BoundedJsonPost, PinnedDnsResolver,
-};
 use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::OpenAiCompatibleAdapter;
+use p2a_adapters::shared::http_transport::{
+    build_pinned_http_client_for_endpoint, post_json_bounded, AiHttpConfig, BoundedJsonPost,
+    PinnedDnsResolver,
+};
 use p2a_adapters::{GeminiAdapter, MiniStackDiscoveryAdapter, OpenAiAdapter};
 use p2a_ports::{
-    AiCompletionRequest, AiProviderPort, NeverCancelled, PortErrorCategory, SecretKey, SecretStore,
-    SecretString,
+    AiCompletionRequest, AiExecutionHooks, AiProviderPort, NeverCancelled, PortErrorCategory,
+    SecretKey, SecretReader, SecretString, SecretWriter,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy, ValidatedEndpoint};
 use reqwest::dns::Resolve;
@@ -155,14 +155,12 @@ async fn ai_http_and_ministack_block_ssrf_ips_and_never_follow_redirects_to_loop
         max_retries: 0,
         ..AiHttpConfig::default()
     };
-    let client = build_http_client(&cfg)?;
     let redir_policy = OutboundNetPolicy::for_loopback_test(redir_addr.port());
     let body = serde_json::json!({"ping": true});
     let redir_url = format!("http://{redir_addr}/v1/chat");
     let redir_err = post_json_bounded(
         BoundedJsonPost {
             provider_id: "test-ai",
-            client: &client,
             policy: &redir_policy,
             cfg: &cfg,
             url: &redir_url,
@@ -180,7 +178,7 @@ async fn ai_http_and_ministack_block_ssrf_ips_and_never_follow_redirects_to_loop
     // 2. AI OpenAI-compatible adapter rejects loopback, IMDS, RFC1918, and IPv4-mapped IPv6.
     let store = Arc::new(InMemorySecretStore::new());
     store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai_compatible"),
         &SecretString::new("sk-test-ssrf"),
     )?;
     for bad_url in [
@@ -190,14 +188,14 @@ async fn ai_http_and_ministack_block_ssrf_ips_and_never_follow_redirects_to_loop
         "https://[::ffff:169.254.169.254]/v1/chat/completions".to_string(),
     ] {
         let res = OpenAiCompatibleAdapter::new(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Arc::clone(&store) as Arc<dyn SecretReader>,
             Some(bad_url.clone()),
             None,
             cfg.clone(),
         );
         let err = match res {
             Ok(adapter) => adapter
-                .complete_structured(
+                .complete(
                     AiCompletionRequest {
                         request_id: "ssrf-check".to_string(),
                         model: None,
@@ -209,6 +207,7 @@ async fn ai_http_and_ministack_block_ssrf_ips_and_never_follow_redirects_to_loop
                         image_attachments: Vec::new(),
                         reasoning_effort: None,
                     },
+                    AiExecutionHooks::default(),
                     &NeverCancelled,
                 )
                 .await
@@ -379,7 +378,7 @@ async fn aws_live_blocks_ssrf_ips_and_never_follows_redirects_to_loopback_trap()
 async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_without_creds(
 ) -> TestResult {
     let deny_all = OutboundNetPolicy::with_allowed_https_hosts(Vec::new(), false);
-    let empty_store = Arc::new(InMemorySecretStore::new()) as Arc<dyn SecretStore>;
+    let empty_store = Arc::new(InMemorySecretStore::new()) as Arc<dyn SecretReader>;
     let cfg = AiHttpConfig {
         max_retries: 0,
         ..AiHttpConfig::default()
@@ -398,7 +397,7 @@ async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_witho
 
     let oa_err = OpenAiAdapter::new(Arc::clone(&empty_store), None, cfg.clone())?
         .with_policy(deny_all.clone())
-        .complete_structured(req.clone(), &NeverCancelled)
+        .complete(req.clone(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .ok_or("expected PolicyDenied from OpenAiAdapter under deny-all policy")?;
@@ -406,7 +405,7 @@ async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_witho
 
     let gem_err = GeminiAdapter::new(Arc::clone(&empty_store), None, cfg)?
         .with_policy(deny_all.clone())
-        .complete_structured(req, &NeverCancelled)
+        .complete(req, AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .ok_or("expected PolicyDenied from GeminiAdapter under deny-all policy")?;

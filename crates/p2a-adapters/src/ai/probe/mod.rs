@@ -10,24 +10,45 @@ mod providers;
 use std::sync::Arc;
 use std::time::Instant;
 
-use p2a_ports::{CancellationCheck, NeverCancelled, PortError, SecretKey, SecretStore};
+use p2a_ports::{CancellationCheck, NeverCancelled, PortError, SecretReader};
 use p2a_security::OutboundNetPolicy;
 
-use crate::ai::anthropic_compatible::{
-    normalize_anthropic_endpoint, DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT,
+use crate::ai::registry::AiProviderRegistry;
+pub use classify::{
+    build_tiny_probe_request, cloud_probe_http_cfg, AiProbeResult, ProbeContext,
+    CLOUD_PROBE_TIMEOUT_SECS, OLLAMA_PROBE_TIMEOUT_SECS,
 };
-use crate::ai::openai_compatible::{
-    normalize_openai_compatible_endpoint, DEFAULT_OPENAI_COMPATIBLE_ENDPOINT,
+pub(crate) use providers::{
+    probe_bedrock_descriptor, probe_cloud_api_descriptor, probe_compatible_descriptor,
+    probe_mock_descriptor, probe_ollama_descriptor,
 };
 
-pub use classify::{
-    build_tiny_probe_request, cloud_probe_http_cfg, AiProbeResult, CLOUD_PROBE_TIMEOUT_SECS,
-    OLLAMA_PROBE_TIMEOUT_SECS,
-};
-use classify::{CompatibleProbeSpec, ProbeContext};
-use providers::{
-    probe_bedrock, probe_compatible_provider, probe_gemini, probe_ollama, probe_openai,
-};
+/// Options for [`probe_ai_provider_with_options`].
+pub struct AiProbeOptions<'a> {
+    pub provider: &'a str,
+    pub model: Option<String>,
+    pub ollama_endpoint: Option<String>,
+    pub openai_compatible_base_url: Option<String>,
+    pub aws_region: Option<String>,
+    pub secret_store: Arc<dyn SecretReader>,
+    pub policy_override: Option<OutboundNetPolicy>,
+}
+
+impl std::fmt::Debug for AiProbeOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiProbeOptions")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("ollama_endpoint", &self.ollama_endpoint)
+            .field(
+                "openai_compatible_base_url",
+                &self.openai_compatible_base_url,
+            )
+            .field("aws_region", &self.aws_region)
+            .field("has_policy_override", &self.policy_override.is_some())
+            .finish_non_exhaustive()
+    }
+}
 
 /// Runs a bounded connectivity test for the given AI provider without mutating any state.
 pub async fn probe_ai_provider(
@@ -36,16 +57,19 @@ pub async fn probe_ai_provider(
     ollama_endpoint: Option<String>,
     openai_compatible_base_url: Option<String>,
     aws_region: Option<String>,
-    secret_store: Arc<dyn SecretStore>,
+    secret_store: Arc<dyn SecretReader>,
 ) -> Result<AiProbeResult, PortError> {
-    probe_ai_provider_with_policy(
-        provider,
-        model,
-        ollama_endpoint,
-        openai_compatible_base_url,
-        aws_region,
-        secret_store,
-        None,
+    probe_ai_provider_with_options(
+        AiProbeOptions {
+            provider,
+            model,
+            ollama_endpoint,
+            openai_compatible_base_url,
+            aws_region,
+            secret_store,
+            policy_override: None,
+        },
+        &NeverCancelled,
     )
     .await
 }
@@ -58,87 +82,50 @@ pub async fn probe_ai_provider_with_policy(
     ollama_endpoint: Option<String>,
     openai_compatible_base_url: Option<String>,
     aws_region: Option<String>,
-    secret_store: Arc<dyn SecretStore>,
+    secret_store: Arc<dyn SecretReader>,
     policy_override: Option<OutboundNetPolicy>,
 ) -> Result<AiProbeResult, PortError> {
-    probe_ai_provider_with_policy_and_cancel(
-        provider,
-        model,
-        ollama_endpoint,
-        openai_compatible_base_url,
-        aws_region,
-        secret_store,
-        policy_override,
+    probe_ai_provider_with_options(
+        AiProbeOptions {
+            provider,
+            model,
+            ollama_endpoint,
+            openai_compatible_base_url,
+            aws_region,
+            secret_store,
+            policy_override,
+        },
         &NeverCancelled,
     )
     .await
 }
 
 /// Runs a bounded connectivity test honoring both `OutboundNetPolicy` override and `cancel` (`CORE-P0-3`).
-#[allow(clippy::too_many_arguments)]
-pub async fn probe_ai_provider_with_policy_and_cancel(
-    provider: &str,
-    model: Option<String>,
-    ollama_endpoint: Option<String>,
-    openai_compatible_base_url: Option<String>,
-    aws_region: Option<String>,
-    secret_store: Arc<dyn SecretStore>,
-    policy_override: Option<OutboundNetPolicy>,
+pub async fn probe_ai_provider_with_options(
+    opts: AiProbeOptions<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<AiProbeResult, PortError> {
     if cancel.is_cancelled() {
         return Err(PortError::cancelled());
     }
     let ctx = ProbeContext {
-        model,
-        secret_store,
-        policy_override,
+        model: opts.model.clone(),
+        secret_store: Arc::clone(&opts.secret_store),
+        policy_override: opts.policy_override.clone(),
         cancel,
         started: Instant::now(),
     };
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "mock" => Ok(ctx.result(
-            "mock",
-            true,
-            "connected",
-            "Offline deterministic mock provider is ready.",
-        )),
-        "ollama" => probe_ollama(&ctx, ollama_endpoint.as_deref()).await,
-        "openai" => probe_openai(&ctx).await,
-        "gemini" => probe_gemini(&ctx).await,
-        "openai_compatible" => {
-            probe_compatible_provider(
-                &ctx,
-                CompatibleProbeSpec {
-                    provider: "openai_compatible",
-                    connected_prefix: "Connected to OpenAI-compatible endpoint",
-                    missing_key_message: "OpenAI-compatible API key is not configured.",
-                    secret_key: SecretKey::openai_compatible_api_key(),
-                    raw_base_url: openai_compatible_base_url.as_deref(),
-                    default_endpoint: DEFAULT_OPENAI_COMPATIBLE_ENDPOINT,
-                    normalize_fn: normalize_openai_compatible_endpoint,
-                },
-            )
-            .await
-        }
-        "anthropic_compatible" => {
-            probe_compatible_provider(
-                &ctx,
-                CompatibleProbeSpec {
-                    provider: "anthropic_compatible",
-                    connected_prefix: "Connected to Anthropic-compatible endpoint",
-                    missing_key_message: "Anthropic-compatible API key is not configured.",
-                    secret_key: SecretKey::anthropic_compatible_api_key(),
-                    raw_base_url: openai_compatible_base_url.as_deref(),
-                    default_endpoint: DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT,
-                    normalize_fn: normalize_anthropic_endpoint,
-                },
-            )
-            .await
-        }
-        "bedrock" => probe_bedrock(&ctx, aws_region).await,
-        other => Err(PortError::not_supported(format!(
-            "unsupported AI provider '{other}'; expected mock | ollama | openai | gemini | bedrock | openai_compatible | anthropic_compatible"
-        ))),
-    }
+    let reg = AiProviderRegistry::default_registry();
+    let trimmed_provider = opts.provider.trim();
+    let desc = (!trimmed_provider.is_empty())
+        .then(|| reg.get(trimmed_provider))
+        .flatten();
+    let Some(desc) = desc else {
+        return Err(PortError::not_supported(format!(
+            "unsupported AI provider '{}'; expected {}",
+            trimmed_provider.to_ascii_lowercase(),
+            reg.supported_ids_label()
+        )));
+    };
+    (desc.probe)(desc, &ctx, &opts).await
 }

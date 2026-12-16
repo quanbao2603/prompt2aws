@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use p2a_schema::model::NodeKind;
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
+use crate::descriptors::{by_tf_type, imported_node_spec, ResourceKindClass};
 use crate::hcl_validate::ParsedHclBlock;
-use crate::mapping::{build_imported_container, build_imported_node, ImportedNodeSpec};
+use crate::model_helpers::{build_imported_container, build_imported_node, ImportedElementInput};
 
 use super::builder::{ParsedTfResource, TfImportBuilder};
 
@@ -125,36 +125,15 @@ pub(super) fn redacted_iac_variables(
 }
 
 pub(super) fn is_utility_data_source(dtype: &str) -> bool {
-    matches!(
-        dtype,
-        "aws_caller_identity"
-            | "aws_region"
-            | "aws_availability_zones"
-            | "aws_partition"
-            | "aws_iam_policy_document"
-            | "aws_ami"
-    )
+    by_tf_type(dtype).is_some_and(|d| d.role == ResourceKindClass::UtilityDataSource)
 }
 
 pub(super) fn data_source_mapping(dtype: &str, body: &str) -> Option<super::mapping::TfMapping> {
     if let Some(m) = super::mapping::map_terraform_resource_type(dtype, body) {
         return Some(m);
     }
-    match dtype {
-        "aws_secretsmanager_secret" => Some(super::mapping::TfMapping::Node {
-            slug: "aws-secrets-manager",
-            entry_id: "service:security-identity:aws-secrets-manager",
-            category: "security-identity",
-            kind: NodeKind::Service,
-        }),
-        "aws_kms_key" => Some(super::mapping::TfMapping::Node {
-            slug: "aws-key-management-service",
-            entry_id: "service:security-identity:aws-key-management-service",
-            category: "security-identity",
-            kind: NodeKind::Service,
-        }),
-        _ => None,
-    }
+    let desc = by_tf_type(dtype).filter(|d| d.tf_data_importable)?;
+    imported_node_spec(desc).map(super::mapping::TfMapping::Node)
 }
 
 pub(super) fn register_data_source(
@@ -170,32 +149,22 @@ pub(super) fn register_data_source(
     metadata.insert("terraform_block".to_string(), json!("data"));
     metadata.insert("reference_only".to_string(), json!(true));
     if let Some(mapped) = data_source_mapping(&res.rtype, &res.body) {
+        let input = ImportedElementInput {
+            id: stable_id.clone(),
+            label: &res.rname,
+            resource_type: &res.rtype,
+            metadata,
+            aws_ref: None,
+        };
         match mapped {
             super::mapping::TfMapping::Container(ckind) => {
-                builder.container_ids.insert(stable_id.clone());
-                builder.containers.push(build_imported_container(
-                    stable_id, ckind, &res.rname, &res.rtype, metadata, None,
-                ));
+                builder.container_ids.insert(stable_id);
+                builder
+                    .containers
+                    .push(build_imported_container(ckind, input));
             }
-            super::mapping::TfMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind,
-            } => {
-                builder.nodes.push(build_imported_node(
-                    stable_id,
-                    ImportedNodeSpec {
-                        slug,
-                        entry_id,
-                        category,
-                        kind,
-                    },
-                    &res.rname,
-                    &res.rtype,
-                    metadata,
-                    None,
-                ));
+            super::mapping::TfMapping::Node(spec) => {
+                builder.nodes.push(build_imported_node(spec, input));
             }
         }
     }

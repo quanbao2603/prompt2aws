@@ -11,8 +11,8 @@ use p2a_adapters::ai::gemini::{
 };
 use p2a_adapters::ai::ollama::{build_ollama_request_body, parse_ollama_response_body};
 use p2a_adapters::ai::openai::{
-    build_openai_request_body, model_forbids_temperature, model_uses_max_completion_tokens,
-    parse_openai_response_body, parse_openai_response_body_with_provider,
+    build_openai_request_body, is_reasoning_model_family, parse_openai_response_body,
+    parse_openai_response_body_with_provider,
 };
 use p2a_adapters::ai::probe::probe_ai_provider_with_policy;
 use p2a_adapters::ai::{
@@ -25,9 +25,9 @@ use p2a_adapters::{
     MiniStackDiscoveryAdapter, MockAiAdapter, OllamaAdapter, OpenAiAdapter,
 };
 use p2a_ports::{
-    AiCompletionRequest, AiImageAttachment, AiProviderPort, AtomicCancelFlag, CloudDiscoveryPort,
-    DiscoveryRequest, NeverCancelled, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
-    SecretString,
+    AiCompletionRequest, AiExecutionHooks, AiImageAttachment, AiProviderPort, AtomicCancelFlag,
+    CloudDiscoveryPort, DiscoveryRequest, NeverCancelled, PortErrorCategory, ReasoningEffort,
+    SecretKey, SecretReader, SecretString, SecretWriter,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -168,7 +168,7 @@ fn http_status_classification_separates_retryable_and_redacts_secrets() {
 async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_500() {
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::openai_api_key(),
+        &SecretKey::provider_api_key("openai"),
         &SecretString::new("sk-test-1234567890abcdef"),
     );
 
@@ -180,7 +180,7 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
             OutboundNetPolicy::cloud_ai_default(),
         );
     let ssrf_err = ssrf_adapter
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -234,35 +234,34 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
         retry_base_delay: Duration::from_millis(5),
         ..AiHttpConfig::default()
     };
-    let ollama = OllamaAdapter::new(Some(format!("http://{addr}/api/chat")), None, cfg)
-        .ok()
-        .unwrap_or_else(|| unreachable!())
-        .with_policy(OutboundNetPolicy::for_loopback_test(addr.port()));
+    let ollama = OllamaAdapter::new_with_policy(
+        Some(format!("http://{addr}/api/chat")),
+        None,
+        cfg,
+        OutboundNetPolicy::for_loopback_test(addr.port()),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
 
-    // Default OllamaAdapter policy MUST block unauthorized loopback ports (e.g., local server 47831).
-    let blocked_ollama = OllamaAdapter::new(
+    // Default OllamaAdapter policy MUST fail fast on unauthorized loopback ports (e.g., local server 47831).
+    let blocked_err = OllamaAdapter::new(
         Some("http://127.0.0.1:47831/api/chat".to_string()),
         None,
         AiHttpConfig::default(),
     )
-    .ok()
+    .err()
     .unwrap_or_else(|| unreachable!());
-    let blocked_err = blocked_ollama
-        .complete_structured(sample_req(), &NeverCancelled)
-        .await
-        .err()
-        .unwrap_or_else(|| unreachable!());
     assert_eq!(blocked_err.category, PortErrorCategory::PolicyDenied);
 
     let ok_resp = ollama
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(ok_resp.content, "{\"healed\":true}");
 
     let size_err = ollama
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -273,7 +272,7 @@ async fn cloud_adapter_blocks_ssrf_and_ollama_enforces_size_limit_and_retries_50
     // Offline deterministic MockAiAdapter smoke check.
     let mock = MockAiAdapter::deterministic_offline();
     let mresp = mock
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -326,7 +325,7 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
     });
     let compat_store = Arc::new(InMemorySecretStore::new());
     let _ = compat_store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai_compatible"),
         &SecretString::new("sk-compat-vision-test-key"),
     );
     let compat_adapter = OpenAiCompatibleAdapter::new_with_policy(
@@ -339,7 +338,11 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
     .ok()
     .unwrap_or_else(|| unreachable!());
     let compat_resp = compat_adapter
-        .complete_structured(vis_req.clone(), &NeverCancelled)
+        .complete(
+            vis_req.clone(),
+            AiExecutionHooks::default(),
+            &NeverCancelled,
+        )
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -366,7 +369,7 @@ async fn vision_multimodal_wire_payloads_and_mock_vision_architecture_conform_to
     let mock = MockAiAdapter::deterministic_offline();
     assert!(mock.capabilities().supports_vision);
     let mresp = mock
-        .complete_structured(vis_req, &NeverCancelled)
+        .complete(vis_req, AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -392,7 +395,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         "https://metadata.google.internal/v1/chat/completions",
     ] {
         let err = OpenAiCompatibleAdapter::new(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Arc::clone(&store) as Arc<dyn SecretReader>,
             Some(bad.to_string()),
             None,
             AiHttpConfig::default(),
@@ -409,7 +412,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         Some("http://127.0.0.1:47831/v1".to_string()),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -423,7 +426,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         Some("http://127.0.0.1:47831/api/chat".to_string()),
         None,
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -438,7 +441,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         None,
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -452,7 +455,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         None,
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -466,7 +469,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         Some("http://169.254.169.254/v1/chat/completions".to_string()),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -521,7 +524,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
     });
 
     let _ = store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai_compatible"),
         &SecretString::new("sk-proj-99998888777766665555"),
     );
 
@@ -532,7 +535,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         Some(format!("http://{addr}/v1")),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some(test_loopback.clone()),
     )
     .await
@@ -548,7 +551,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         None,
         Some(format!("http://{addr}/v1")),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some(test_loopback.clone()),
     )
     .await
@@ -563,7 +566,7 @@ async fn openai_compatible_adapter_blocks_ssrf_and_probe_classifies_providers_sa
         Some(format!("http://{addr}/api/chat")),
         None,
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some(test_loopback),
     )
     .await
@@ -687,7 +690,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         "https://metadata.google.internal/v1/messages",
     ] {
         let err = AnthropicCompatibleAdapter::new(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Arc::clone(&store) as Arc<dyn SecretReader>,
             Some(bad.to_string()),
             None,
             AiHttpConfig::default(),
@@ -704,7 +707,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         None,
         Some("http://169.254.169.254/v1".to_string()),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -718,7 +721,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         None,
         None,
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
     .await
     .ok()
@@ -769,7 +772,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
     });
 
     let _ = store.set_secret(
-        &SecretKey::anthropic_compatible_api_key(),
+        &SecretKey::provider_api_key("anthropic_compatible"),
         &SecretString::new("sk-ant-test-9999888877776666"),
     );
 
@@ -780,7 +783,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         None,
         Some(format!("http://{addr}")),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some(test_loopback.clone()),
     )
     .await
@@ -796,7 +799,7 @@ async fn anthropic_compatible_adapter_ssrf_headers_probe_and_secret_redaction() 
         None,
         Some(format!("http://{addr}/v1")),
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some(test_loopback),
     )
     .await
@@ -824,11 +827,11 @@ async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_na
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::gemini_api_key(),
+        &SecretKey::provider_api_key("gemini"),
         &SecretString::new("AIzaSyDummyKeyValue1234567890abcdefghijk"),
     );
     let adapter = GeminiAdapter::new(
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
         Some("gemini-2.5-flash".to_string()),
         AiHttpConfig::default(),
     )
@@ -856,7 +859,7 @@ async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_na
 
         // 2. Constructor rejects hostile default_model
         let ctor_err = GeminiAdapter::new(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Arc::clone(&store) as Arc<dyn SecretReader>,
             Some(hostile.to_string()),
             AiHttpConfig::default(),
         )
@@ -869,7 +872,7 @@ async fn gemini_rejects_path_injection_query_fragment_and_whitespace_in_model_na
         let mut req = sample_req();
         req.model = Some(hostile.to_string());
         let call_err = adapter
-            .complete_structured(req, &NeverCancelled)
+            .complete(req, AiExecutionHooks::default(), &NeverCancelled)
             .await
             .err()
             .unwrap_or_else(|| unreachable!());
@@ -934,16 +937,18 @@ async fn bedrock_adapter_reports_live_capabilities_validates_models_and_blocks_s
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::bedrock_api_key(),
+        &SecretKey::provider_api_key("bedrock"),
         &SecretString::new("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     );
     let adapter = BedrockAdapter::new(
         "us-east-1",
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
-    );
+        Arc::clone(&store) as Arc<dyn SecretReader>,
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
     let caps = adapter.capabilities();
-    assert!(caps.supports_structured_json);
+    assert!(!caps.supports_structured_json);
     assert!(caps.supports_vision);
     assert!(caps.supports_tool_calls);
     assert_eq!(caps.data_residency, "aws-bedrock:us-east-1");
@@ -986,7 +991,7 @@ async fn bedrock_adapter_reports_live_capabilities_validates_models_and_blocks_s
     // SSRF endpoint override is blocked before any network I/O
     let ssrf_adapter = adapter.with_endpoint_override("http://169.254.169.254/latest/meta-data/");
     let err = ssrf_adapter
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -1033,7 +1038,7 @@ fn build_compat_test_adapter(
 ) -> OpenAiCompatibleAdapter {
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai-compatible"),
         &SecretString::new(api_key),
     );
     OpenAiCompatibleAdapter::new_with_policy(
@@ -1108,7 +1113,7 @@ async fn http_transport_succeeds_on_fifth_attempt_after_retryable_503_and_stream
     let adapter = build_compat_test_adapter(addr, "sk-proj-testkey1234567890", cfg);
 
     let resp = adapter
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -1156,7 +1161,7 @@ async fn http_transport_fails_cleanly_after_five_attempts_and_stops_early_on_401
         },
     );
     let err_5 = adapter_5
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -1216,7 +1221,7 @@ async fn http_transport_fails_cleanly_after_five_attempts_and_stops_early_on_401
             },
         );
         let err = adapter
-            .complete_structured(sample_req(), &NeverCancelled)
+            .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
             .await
             .err()
             .unwrap_or_else(|| unreachable!());
@@ -1274,7 +1279,7 @@ async fn http_transport_honors_retry_after_cancels_mid_backoff_and_keeps_single_
     );
     let started = Instant::now();
     let ok_ra = adapter_ra
-        .complete_structured(sample_req(), &NeverCancelled)
+        .complete(sample_req(), AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -1319,7 +1324,7 @@ async fn http_transport_honors_retry_after_cancels_mid_backoff_and_keeps_single_
     });
     let cancel_started = Instant::now();
     let cancel_err = adapter_cancel
-        .complete_structured(sample_req(), &cancel_flag)
+        .complete(sample_req(), AiExecutionHooks::default(), &cancel_flag)
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -1359,7 +1364,7 @@ async fn http_transport_honors_retry_after_cancels_mid_backoff_and_keeps_single_
     });
     let probe_store = Arc::new(InMemorySecretStore::new());
     let _ = probe_store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai_compatible"),
         &SecretString::new("sk-proj-probe-test-key"),
     );
     let policy = OutboundNetPolicy::for_loopback_test(addr_probe.port());
@@ -1369,7 +1374,7 @@ async fn http_transport_honors_retry_after_cancels_mid_backoff_and_keeps_single_
         None,
         Some(format!("http://{addr_probe}/v1")),
         None,
-        Arc::clone(&probe_store) as Arc<dyn SecretStore>,
+        Arc::clone(&probe_store) as Arc<dyn SecretReader>,
         Some(policy.clone()),
     )
     .await
@@ -1443,7 +1448,7 @@ async fn live_preflight_ping_15_png() -> Result<(), String> {
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::openai_compatible_api_key(),
+        &SecretKey::provider_api_key("openai_compatible"),
         &SecretString::new(api_key),
     );
     let adapter = match OpenAiCompatibleAdapter::new(
@@ -1470,7 +1475,10 @@ async fn live_preflight_ping_15_png() -> Result<(), String> {
         }],
         reasoning_effort: None,
     };
-    let resp = match adapter.complete_structured(req, &NeverCancelled).await {
+    let resp = match adapter
+        .complete(req, AiExecutionHooks::default(), &NeverCancelled)
+        .await
+    {
         Ok(r) => r,
         Err(e) => return Err(format!("preflight ping failed: {e}")),
     };
@@ -1641,19 +1649,16 @@ fn openai_parser_fails_fast_with_clear_error_on_empty_content_and_reasoning_exha
 
 #[test]
 fn openai_request_builder_handles_reasoning_effort_max_completion_tokens_and_temperature() {
-    assert!(model_uses_max_completion_tokens("o1"));
-    assert!(model_uses_max_completion_tokens("o3-mini"));
-    assert!(model_uses_max_completion_tokens("openai/o4-mini"));
-    assert!(model_uses_max_completion_tokens("gpt-5"));
-    assert!(model_uses_max_completion_tokens("openai/gpt-5-mini"));
-    assert!(!model_uses_max_completion_tokens("gpt-4.1-mini"));
-    assert!(!model_uses_max_completion_tokens("deepseek-v4.1-flash-req"));
+    assert!(is_reasoning_model_family("o1"));
+    assert!(is_reasoning_model_family("o3-mini"));
+    assert!(is_reasoning_model_family("openai/o4-mini"));
+    assert!(is_reasoning_model_family("gpt-5"));
+    assert!(is_reasoning_model_family("openai/gpt-5-mini"));
+    assert!(!is_reasoning_model_family("gpt-4.1-mini"));
+    assert!(!is_reasoning_model_family("deepseek-v4.1-flash-req"));
 
-    assert!(model_forbids_temperature("o1-preview"));
-    assert!(model_forbids_temperature("o3"));
-    assert!(model_forbids_temperature("openai/o4-mini"));
-    assert!(model_forbids_temperature("gpt-5"));
-    assert!(!model_forbids_temperature("gpt-4.1-mini"));
+    assert!(is_reasoning_model_family("o1-preview"));
+    assert!(is_reasoning_model_family("o3"));
 
     // 1. Standard gpt-4.1-mini with Auto effort -> max_tokens, temperature, no reasoning_effort
     let mut std_req = sample_req();

@@ -1,10 +1,15 @@
-//! Shared MCP tool descriptor, annotation, toolset, and execution-policy types (`MCP-0`).
+//! Shared MCP tool descriptor, annotation, toolset, and execution-policy types (`MCP-0`, `S3-5`).
 
 use std::collections::BTreeSet;
 
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub(crate) use super::registry_entry::{
+    build_tool, concat_tool_slices, McpAsyncCall, McpSyncCall, McpToolHandlerFn,
+};
+pub use super::registry_entry::{ActionScope, McpToolAnnotationsSpec, McpToolEntry};
 
 pub const MCP_TOOL_SCHEMA_VERSION: u32 = 1;
 pub const MCP_RESULT_VERSION: u32 = 2;
@@ -162,13 +167,6 @@ pub struct RegisteredTool {
     pub policy: ToolExecutionPolicy,
 }
 
-impl RegisteredTool {
-    pub(super) fn with_output_schema<O: JsonSchema>(mut self) -> Self {
-        self.descriptor.output_schema = Some(schema_value::<O>());
-        self
-    }
-}
-
 pub(crate) fn schema_value<T: JsonSchema>() -> Value {
     let mut val = serde_json::to_value(schema_for!(T))
         .unwrap_or_else(|_| serde_json::json!({ "type": "object" }));
@@ -206,28 +204,5 @@ pub(crate) fn strip_schema_boilerplate(val: &mut Value, in_keyed_map: bool) {
             }
         }
         _ => {}
-    }
-}
-
-pub(super) fn build_tool<T: JsonSchema>(
-    name: &str,
-    description: impl Into<String>,
-    toolsets: Vec<ToolToolset>,
-    policy: ToolExecutionPolicy,
-    annotations: McpToolAnnotations,
-) -> RegisteredTool {
-    RegisteredTool {
-        descriptor: McpToolDescriptor {
-            name: name.to_string(),
-            description: description.into(),
-            input_schema: schema_value::<T>(),
-            output_schema: None,
-            annotations,
-            meta: Some(serde_json::json!({
-                P2A_TOOL_SCHEMA_VERSION_META_KEY: MCP_TOOL_SCHEMA_VERSION
-            })),
-        },
-        toolsets,
-        policy,
     }
 }

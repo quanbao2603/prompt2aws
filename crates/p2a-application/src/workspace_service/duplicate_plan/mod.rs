@@ -1,5 +1,5 @@
 //! Source extraction, parent remapping, ID allocation, and layout-override offsetting
-//! for `WorkspaceDocumentService::duplicate_elements_atomic` (`F-R17-05`).
+//! for `CanvasEditService::duplicate_elements_atomic` (`F-R17-05`).
 
 mod remap;
 
@@ -12,7 +12,7 @@ use p2a_schema::{ArchitectureDocument, Container, Edge, Node};
 
 use self::remap::{
     allocate_copy_id, remap_parent, resolve_pin_rect, sort_containers_parents_first,
-    validate_pin_rect,
+    validate_pin_rect, ParentRemapContext,
 };
 use super::container_builder::collect_page_ids;
 use super::duplicate::{
@@ -175,6 +175,11 @@ pub(super) fn apply_duplicate_plan(
     let mut duplicated_ids = Vec::new();
     let mut duplicated_edge_ids = Vec::new();
     let mut fidelity_warnings = Vec::new();
+    let parent_ctx = ParentRemapContext {
+        target_page_id,
+        id_map: &id_map,
+        existing_target_containers: &existing_container_ids,
+    };
 
     for orig in &sorted_containers {
         let Some(new_id) = id_map.get(&orig.id).cloned() else {
@@ -187,9 +192,7 @@ pub(super) fn apply_duplicate_plan(
             "container",
             &orig.id,
             &new_id,
-            target_page_id,
-            &id_map,
-            &existing_container_ids,
+            &parent_ctx,
             &mut fidelity_warnings,
         );
         target_page.topology.containers.push(cloned);
@@ -241,9 +244,7 @@ pub(super) fn apply_duplicate_plan(
             "node",
             &orig.id,
             &new_id,
-            target_page_id,
-            &id_map,
-            &existing_container_ids,
+            &parent_ctx,
             &mut fidelity_warnings,
         );
         if let Some(ref mut sim) = cloned.simulation {

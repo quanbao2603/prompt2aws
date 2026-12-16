@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,
+    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretReader, SecretString,
 };
 use p2a_security::OutboundNetPolicy;
 use serde_json::Value;
 
-use crate::ai::http_transport::get_secret_nonblocking;
-use crate::cloud::sigv4::{
+use crate::shared::aws_sigv4::{
     resolve_aws_credentials_async, sign_aws_request, AwsCredentials, SigV4Request,
 };
+use crate::shared::http_transport::get_secret_nonblocking;
 
 use super::payload::bedrock_err;
 
@@ -56,9 +56,10 @@ pub(super) fn resolve_bedrock_action_url(
 }
 
 pub(super) async fn resolve_bedrock_credentials(
-    secret_store: &Arc<dyn SecretStore>,
+    secret_store: &Arc<dyn SecretReader>,
 ) -> Result<AwsCredentials, PortError> {
-    let store_secret = get_secret_nonblocking(secret_store, SecretKey::bedrock_api_key()).await?;
+    let store_secret =
+        get_secret_nonblocking(secret_store, SecretKey::provider_api_key("bedrock")).await?;
     if let Some(ref secret) = store_secret {
         if let Some(creds) = parse_secret_store_aws_creds(secret) {
             return Ok(creds);

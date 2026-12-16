@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_export::{
-    export_png, export_png_output, export_svg, ExportError, IconAssetProvider, NoIconAssets,
-    PngExportOptions, SvgExportOptions, ThemePreset,
+    export_png, export_png_output, export_png_preview, export_svg, ExportError, IconAssetProvider,
+    NoIconAssets, PngExportOptions, PngPreviewOptions, SvgExportOptions, ThemePreset,
 };
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutOptions};
 use p2a_schema::layout::EdgeRoutingStyle;
@@ -258,5 +258,45 @@ pages:
             .ok_or("expected valid PNG output for U1 light/dark parity")?;
         assert!(w > 200 && h > 100);
     }
+    Ok(())
+}
+
+#[test]
+fn default_png_export_is_deterministic_independent_of_os_fonts_and_supports_vietnamese(
+) -> TestResult {
+    let default_opts = PngExportOptions::default();
+    let default_preview = PngPreviewOptions::default();
+    assert!(!default_opts.allow_system_font_fallback);
+    assert!(!default_preview.allow_system_font_fallback);
+
+    // SVGs naming OS-specific fonts (Arial, Helvetica, Segoe UI, Liberation Sans) MUST resolve
+    // identically to bare `sans-serif` under default embedded-only Roboto rendering.
+    let svg_os_named = r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="80"><rect width="520" height="80" fill="#ffffff"/><text x="16" y="48" font-family="Arial, Helvetica, Segoe UI, Liberation Sans, sans-serif" font-size="20" fill="#111111">Kiến trúc Đám mây Độc lập Ước lượng ₫</text></svg>"##;
+    let svg_generic = r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="80"><rect width="520" height="80" fill="#ffffff"/><text x="16" y="48" font-family="sans-serif" font-size="20" fill="#111111">Kiến trúc Đám mây Độc lập Ước lượng ₫</text></svg>"##;
+    let svg_ascii = r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="80"><rect width="520" height="80" fill="#ffffff"/><text x="16" y="48" font-family="sans-serif" font-size="20" fill="#111111">Kien truc Dam may Doc lap Uoc luong d</text></svg>"##;
+    let svg_blank = r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="80"><rect width="520" height="80" fill="#ffffff"/></svg>"##;
+
+    let png_os_named = export_png(svg_os_named, &default_opts)?;
+    let png_generic_a = export_png(svg_generic, &default_opts)?;
+    let png_generic_b = export_png(svg_generic, &default_opts)?;
+    let png_ascii = export_png(svg_ascii, &default_opts)?;
+    let png_blank = export_png(svg_blank, &default_opts)?;
+
+    assert_eq!(png_generic_a, png_generic_b);
+    assert_eq!(
+        png_os_named, png_generic_a,
+        "default PNG export must ignore host OS system font names and use embedded Roboto deterministically"
+    );
+    assert_ne!(png_generic_a, png_blank);
+    assert_ne!(
+        png_generic_a, png_ascii,
+        "embedded Roboto must render distinct Vietnamese diacritic glyphs instead of dropping accents"
+    );
+
+    let (prev_os_named, pw1, ph1) = export_png_preview(svg_os_named, &default_preview)?;
+    let (prev_generic, pw2, ph2) = export_png_preview(svg_generic, &default_preview)?;
+    assert_eq!((pw1, ph1), (520, 80));
+    assert_eq!((pw1, ph1), (pw2, ph2));
+    assert_eq!(prev_os_named, prev_generic);
     Ok(())
 }

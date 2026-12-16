@@ -2,39 +2,44 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use p2a_schema::{ArchitecturePage, Node};
-use serde_json::Value;
 
+use super::resources::HclResourceCtx;
 use super::{escape_hcl, json_to_hcl_literal, MainTfEmitter};
+use crate::descriptors::{AwsResourceKey, HclResourceTemplate};
 use crate::hygiene::redact_untrusted_text;
 use crate::mapping::{resolve_ssm_param_type, SsmParamType};
+use crate::model_helpers::{find_alarm_lambda_ref, node_str_arg_raw, node_val_arg, PeerLookup};
 use crate::types::IacWarning;
 
 impl MainTfEmitter {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_serverless_body(
         &mut self,
-        page: &ArchitecturePage,
-        node_tf_type: &BTreeMap<String, String>,
-        tf_type: &str,
-        ident: &str,
-        node: &Node,
+        ctx: &HclResourceCtx<'_>,
+        tmpl: HclResourceTemplate,
         companion_hcl: &mut String,
         skip_args: &mut BTreeSet<&'static str>,
     ) -> bool {
-        match tf_type {
-            "aws_cloudwatch_event_rule" => {
+        let HclResourceCtx {
+            page,
+            node_tf_type,
+            ident,
+            node,
+            ..
+        } = *ctx;
+        match tmpl {
+            HclResourceTemplate::EventRule => {
                 self.emit_event_rule(page, ident, node, companion_hcl, skip_args);
                 true
             }
-            "aws_cloudwatch_metric_alarm" => {
+            HclResourceTemplate::MetricAlarm => {
                 self.emit_metric_alarm(page, node_tf_type, ident, node, skip_args);
                 true
             }
-            "aws_cloudwatch_log_group" => {
+            HclResourceTemplate::LogGroup => {
                 self.emit_log_group(ident, node, skip_args);
                 true
             }
-            "aws_ssm_parameter" => {
+            HclResourceTemplate::SsmParameter => {
                 self.emit_ssm_parameter(ident, node, skip_args);
                 true
             }
@@ -63,7 +68,7 @@ impl MainTfEmitter {
             "alarm_description",
             "dimensions",
         ]);
-        let alarm_name = node_str_arg(node, &["alarm_name", "AlarmName"])
+        let alarm_name = node_str_arg_raw(node, &["alarm_name", "AlarmName"])
             .map(|s| format!("\"{}\"", escape_hcl(&redact_untrusted_text(&s))))
             .unwrap_or_else(|| format!("\"${{var.project_name}}-{ident}\""));
         let _ = writeln!(self.main_tf, "  alarm_name = {alarm_name}");
@@ -75,7 +80,7 @@ impl MainTfEmitter {
             ("namespace", "Namespace"),
             ("statistic", "Statistic"),
         ] {
-            if let Some(v) = node_str_arg(node, &[tf_k, cfn_k]) {
+            if let Some(v) = node_str_arg_raw(node, &[tf_k, cfn_k]) {
                 let _ = writeln!(
                     self.main_tf,
                     "  {tf_k} = \"{}\"",
@@ -96,14 +101,14 @@ impl MainTfEmitter {
                 missing.push(tf_k);
             }
         }
-        if let Some(tmd) = node_str_arg(node, &["treat_missing_data", "TreatMissingData"]) {
+        if let Some(tmd) = node_str_arg_raw(node, &["treat_missing_data", "TreatMissingData"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  treat_missing_data = \"{}\"",
                 escape_hcl(&redact_untrusted_text(&tmd))
             );
         }
-        if let Some(desc) = node_str_arg(node, &["alarm_description", "AlarmDescription"]) {
+        if let Some(desc) = node_str_arg_raw(node, &["alarm_description", "AlarmDescription"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  alarm_description = \"{}\"",
@@ -111,6 +116,11 @@ impl MainTfEmitter {
             );
         }
 
+        let lookup = PeerLookup {
+            page,
+            node_tf_type,
+            ref_by_id: &self.tf_ref_by_element,
+        };
         if let Some(dims) = node_val_arg(node, &["dimensions", "Dimensions"]) {
             if dims.is_object() {
                 let _ = writeln!(
@@ -119,14 +129,17 @@ impl MainTfEmitter {
                     json_to_hcl_literal(&dims)
                 );
             }
-        } else if let Some(fn_addr) =
-            find_alarm_lambda_addr(page, node, node_tf_type, &self.tf_ref_by_element)
-        {
+        } else if let Some(fn_addr) = find_alarm_lambda_ref(
+            &lookup,
+            node,
+            AwsResourceKey::LambdaFunction.tf_type(),
+            AwsResourceKey::LogGroup.tf_type(),
+        ) {
             let _ = writeln!(
                 self.main_tf,
                 "  dimensions = {{ FunctionName = {fn_addr}.function_name }}"
             );
-        } else if let Some(fn_name) = node_str_arg(node, &["function_name", "FunctionName"]) {
+        } else if let Some(fn_name) = node_str_arg_raw(node, &["function_name", "FunctionName"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  dimensions = {{ FunctionName = \"{}\" }}",
@@ -154,7 +167,7 @@ impl MainTfEmitter {
 
     fn emit_log_group(&mut self, ident: &str, node: &Node, skip_args: &mut BTreeSet<&'static str>) {
         skip_args.extend(["name", "retention_in_days", "kms_key_id"]);
-        let explicit_name = node_str_arg(node, &["name", "log_group_name", "LogGroupName"])
+        let explicit_name = node_str_arg_raw(node, &["name", "log_group_name", "LogGroupName"])
             .or_else(|| {
                 node.subtitle
                     .as_deref()
@@ -184,7 +197,7 @@ impl MainTfEmitter {
                 ),
             });
         }
-        if let Some(kms) = node_str_arg(node, &["kms_key_id", "KmsKeyId"]) {
+        if let Some(kms) = node_str_arg_raw(node, &["kms_key_id", "KmsKeyId"]) {
             let _ = writeln!(
                 self.main_tf,
                 "  kms_key_id = \"{}\"",
@@ -201,7 +214,7 @@ impl MainTfEmitter {
     ) {
         skip_args.extend(["name", "type", "value", "key_id"]);
         let param_type = resolve_ssm_param_type(node);
-        let name = node_str_arg(node, &["name", "parameter_name", "Name"])
+        let name = node_str_arg_raw(node, &["name", "parameter_name", "Name"])
             .map(|s| escape_hcl(&redact_untrusted_text(&s)))
             .unwrap_or_else(|| format!("/prompt2aws/${{var.project_name}}/{ident}"));
         let _ = writeln!(self.main_tf, "  name  = \"{name}\"");
@@ -213,7 +226,7 @@ impl MainTfEmitter {
         let _ = writeln!(self.main_tf, "  value = var.{ident}_value");
 
         if param_type == SsmParamType::SecureString {
-            if let Some(key_id) = node_str_arg(node, &["key_id", "kms_key_id"]) {
+            if let Some(key_id) = node_str_arg_raw(node, &["key_id", "kms_key_id"]) {
                 let _ = writeln!(
                     self.main_tf,
                     "  key_id = \"{}\"",
@@ -234,61 +247,4 @@ impl MainTfEmitter {
             });
         }
     }
-}
-
-fn find_alarm_lambda_addr(
-    page: &ArchitecturePage,
-    alarm_node: &Node,
-    node_tf_type: &BTreeMap<String, String>,
-    tf_ref_by_element: &BTreeMap<String, String>,
-) -> Option<String> {
-    let mut direct_logs = Vec::new();
-    for e in &page.topology.edges {
-        let peer = if e.from == alarm_node.id {
-            &e.to
-        } else if e.to == alarm_node.id {
-            &e.from
-        } else {
-            continue;
-        };
-        if node_tf_type.get(peer).map(String::as_str) == Some("aws_lambda_function") {
-            return tf_ref_by_element.get(peer).cloned();
-        }
-        if node_tf_type.get(peer).map(String::as_str) == Some("aws_cloudwatch_log_group") {
-            direct_logs.push(peer.as_str());
-        }
-    }
-    for log_id in direct_logs {
-        for e in &page.topology.edges {
-            let peer = if e.from == log_id {
-                &e.to
-            } else if e.to == log_id {
-                &e.from
-            } else {
-                continue;
-            };
-            if node_tf_type.get(peer).map(String::as_str) == Some("aws_lambda_function") {
-                return tf_ref_by_element.get(peer).cloned();
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn node_val_arg(node: &Node, keys: &[&str]) -> Option<Value> {
-    for k in keys {
-        if let Some(v) = node.iac.as_ref().and_then(|s| s.custom_args.get(*k)) {
-            return Some(v.clone());
-        }
-        if let Some(v) = node.metadata.get(*k) {
-            return Some(v.clone());
-        }
-    }
-    None
-}
-
-pub(super) fn node_str_arg(node: &Node, keys: &[&str]) -> Option<String> {
-    node_val_arg(node, keys)
-        .and_then(|v| v.as_str().map(str::to_string))
-        .filter(|s| !s.trim().is_empty())
 }

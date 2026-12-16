@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DocumentApiPort } from "./client";
 import type { ExportArtifactResponse } from "./types";
 import { execExportArtifact, resolveArtifactExtension, triggerArtifactDownload } from "./artifactDownload";
 
@@ -54,8 +53,7 @@ describe("triggerArtifactDownload filename override (P1-2)", () => {
 
   it("execExportArtifact reports the overridden filename in the summary", async () => {
     const exportArtifact = vi.fn().mockResolvedValue(drawioArtifact);
-    const api = { exportArtifact } as unknown as DocumentApiPort;
-    const msg = await execExportArtifact(api, "doc1", "drawio", "light", 1, "page_a", "drawio.xml");
+    const msg = await execExportArtifact({ exportArtifact }, "doc1", "drawio", "light", 1, "page_a", "drawio.xml");
     expect(exportArtifact).toHaveBeenCalledWith("doc1", "drawio", { theme: "light", scale: 1, pageId: "page_a" });
     expect(msg).toContain("doc1.drawio.xml");
     expect(downloadedNames()).toEqual(["doc1.drawio.xml"]);

@@ -12,14 +12,14 @@ use p2a_application::{
     effective_monthly_budget_usd, parse_guardrail_policy, MONTHLY_BUDGET_ENFORCED,
 };
 
-use crate::commands::eca_batch::{bundle_fails_threshold, evaluate_batch_reviews, FailOnThreshold};
+use crate::commands::eca_batch::{
+    bundle_fails_threshold, evaluate_batch_reviews, BatchReviewRequest, FailOnThreshold,
+};
 use crate::commands::eca_iac::{read_source_concat_bounded, IacSourceKindArg};
-use crate::commands::eca_pr_comment::render_pr_comment;
-use crate::commands::eca_sarif::{build_batch_sarif_report, BatchSarifItem};
 use crate::commands::policy_budget::verify_policy_snapshot_unchanged;
-use crate::commands::policy_eval::resolve_governance_policy;
+use crate::commands::policy_eval::{resolve_governance_policy, ResolveGovernancePolicyRequest};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Args)]
 pub struct CiCheckArgs {
@@ -65,39 +65,48 @@ pub struct CiCheckArgs {
 }
 
 pub fn run_ci_check(args: CiCheckArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let policy = resolve_governance_policy(
         &runtime,
-        args.use_workspace_policy,
-        args.fail_on,
-        true,
-        args.strict,
-        args.fail_on_expired_waivers,
-        args.waivers.as_deref(),
-        args.budget,
+        ResolveGovernancePolicyRequest {
+            use_workspace_policy: args.use_workspace_policy,
+            cli_fail_on: args.fail_on,
+            is_guardrails: true,
+            guardrails_strict: args.strict,
+            cli_fail_on_expired_waivers: args.fail_on_expired_waivers,
+            cli_waivers_path: args.waivers.as_deref(),
+            cli_budget_usd: args.budget,
+        },
     )?;
 
-    let approved_sarif = args
-        .sarif_out
-        .as_deref()
-        .map(|p| runtime.prepare_output_file(p, args.yes, false, "write CI SARIF report"))
+    let output_writer = (args.sarif_out.is_some() || args.pr_comment_out.is_some())
+        .then(|| composition::build_output_writer(global))
         .transpose()?;
-    let approved_pr = args
-        .pr_comment_out
-        .as_deref()
-        .map(|p| runtime.prepare_output_file(p, args.yes, false, "write CI PR comment Markdown"))
-        .transpose()?;
+    let approved_sarif = match (output_writer.as_ref(), args.sarif_out.as_deref()) {
+        (Some(w), Some(p)) => {
+            Some(w.prepare_output_file(p, args.yes, false, "write CI SARIF report")?)
+        }
+        _ => None,
+    };
+    let approved_pr = match (output_writer.as_ref(), args.pr_comment_out.as_deref()) {
+        (Some(w), Some(p)) => {
+            Some(w.prepare_output_file(p, args.yes, false, "write CI PR comment Markdown")?)
+        }
+        _ => None,
+    };
 
     let batch = evaluate_batch_reviews(
         &runtime,
-        &args.dir,
-        policy.policy_budget_usd,
-        args.budget,
-        &policy.waivers,
-        policy.strict_engine,
-        false,
+        BatchReviewRequest {
+            dir: &args.dir,
+            policy_budget_usd: policy.policy_budget_usd,
+            budget: args.budget,
+            waivers: &policy.waivers,
+            strict_engine: policy.strict_engine,
+            include_na: false,
+        },
     )?;
-    verify_policy_snapshot_unchanged(&runtime, policy.policy_snapshot.as_ref())?;
+    verify_policy_snapshot_unchanged(&runtime, &policy.policy_snapshot)?;
 
     let threshold = policy.fail_on;
     let mut blocked = 0usize;
@@ -107,7 +116,7 @@ pub fn run_ci_check(args: CiCheckArgs, global: &GlobalCliArgs) -> Result<(), Cli
         match res {
             Ok(b) => {
                 total_usd += b.pricing.total_monthly_usd_est;
-                let fail = bundle_fails_threshold(b, threshold)
+                let fail = bundle_fails_threshold(&runtime, b, threshold)
                     || (args.fail_on.is_none() && !b.review.guardrail_passed);
                 if fail {
                     blocked += 1;
@@ -137,9 +146,8 @@ pub fn run_ci_check(args: CiCheckArgs, global: &GlobalCliArgs) -> Result<(), Cli
             let (source_id, content) =
                 read_source_concat_bounded(iac_path, IacSourceKindArg::Terraform)?;
             let doc_opt = if let Some(doc_id) = args.iac_doc.as_deref() {
-                let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-                ro.services
-                    .workspace()
+                let ro = composition::build_read_only_runtime(global)?;
+                ro.workspace_read_services()
                     .open_document(doc_id)
                     .map_err(|err| CliFailure::from_application_error(&err))?
             } else {
@@ -169,8 +177,7 @@ pub fn run_ci_check(args: CiCheckArgs, global: &GlobalCliArgs) -> Result<(), Cli
             };
             if let Some(doc) = doc_opt {
                 let bundle = runtime
-                    .services
-                    .governance
+                    .read_services()
                     .compare_diagram_against_iac(
                         &doc,
                         "terraform",
@@ -206,21 +213,21 @@ pub fn run_ci_check(args: CiCheckArgs, global: &GlobalCliArgs) -> Result<(), Cli
         .map(|(u, r)| (u.as_str(), r.as_ref().map_err(String::as_str)))
         .collect();
 
-    if let Some(sarif_path) = approved_sarif.as_deref() {
-        let sarif_items: Vec<BatchSarifItem<'_>> = item_refs
-            .iter()
-            .map(|&(artifact_uri, outcome)| BatchSarifItem {
-                artifact_uri,
-                outcome,
-            })
-            .collect();
-        let text = serde_json::to_string_pretty(&build_batch_sarif_report(&sarif_items))
-            .map_err(|e| CliFailure::runtime(e.to_string()))?;
-        runtime.write_file_atomic(sarif_path, text.as_bytes())?;
+    let reports = runtime.read_services().governance_reports();
+    if let (Some(w), Some(sarif_path)) = (output_writer.as_ref(), approved_sarif.as_deref()) {
+        let sarif = reports.build_batch_bundle_sarif(&item_refs, eff_budget);
+        let text =
+            serde_json::to_string_pretty(&sarif).map_err(|e| CliFailure::runtime(e.to_string()))?;
+        w.write_file_atomic(sarif_path, text.as_bytes())?;
     }
-    if let Some(pr_path) = approved_pr.as_deref() {
-        let md = render_pr_comment(&item_refs, &args.dir.to_string_lossy(), eff_budget, passed);
-        runtime.write_file_atomic(pr_path, md.as_bytes())?;
+    if let (Some(w), Some(pr_path)) = (output_writer.as_ref(), approved_pr.as_deref()) {
+        let md = reports.render_batch_pr_comment(
+            &item_refs,
+            &args.dir.to_string_lossy(),
+            eff_budget,
+            passed,
+        );
+        w.write_file_atomic(pr_path, md.as_bytes())?;
     }
 
     if args.json {

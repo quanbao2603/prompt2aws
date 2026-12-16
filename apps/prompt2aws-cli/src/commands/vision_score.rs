@@ -1,7 +1,7 @@
 //! Hidden `vision-score` CLI subcommand delegating scoring & Markdown rendering to `p2a_ai::benchmark`.
 //!
 //! Zero business logic in CLI and zero hexagonal bypass: writes outputs strictly via
-//! `CliRuntime::write_file_atomic`.
+//! `CliOutputWriter::write_file_atomic`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,7 +14,7 @@ use p2a_ai::benchmark::{
 };
 
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition;
 
 #[derive(Debug, Args)]
 pub struct VisionScoreArgs {
@@ -48,7 +48,7 @@ pub struct VisionScoreArgs {
 }
 
 pub fn run_vision_score(args: VisionScoreArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let writer = composition::build_output_writer(global)?;
 
     let manifest_raw = fs::read_to_string(&args.manifest).map_err(|err| {
         CliFailure::validation(format!(
@@ -114,8 +114,8 @@ pub fn run_vision_score(args: VisionScoreArgs, global: &GlobalCliArgs) -> Result
         .map_err(|err| CliFailure::runtime(format!("failed serializing suite report: {err}")))?;
     json_pretty.push('\n');
 
-    runtime.write_file_atomic(&args.out_json, json_pretty.as_bytes())?;
-    runtime.write_file_atomic(&args.out_md, markdown.as_bytes())?;
+    writer.write_file_atomic(&args.out_json, json_pretty.as_bytes())?;
+    writer.write_file_atomic(&args.out_md, markdown.as_bytes())?;
 
     let summary = serde_json::json!({
         "suite_id": suite_report.suite_id,

@@ -1,11 +1,10 @@
 //! Version history listing, logical Undo/Redo, and approval-gated version restore routes (`W-P0-6`).
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::Json;
 use p2a_application::{
-    AppServices, RenderArchitectureRequest, RenderArchitectureResult, UndoRedoResult,
+    AppServices, RenderArchitectureRequest, RenderArchitectureResult,
+    RestoreVersionWithApprovalRequest, UndoRedoResult,
 };
 use p2a_ports::{
     ApprovalActor, ApprovalToken, CancellationCheck, DocumentHistoryState, DocumentSummary,
@@ -15,7 +14,7 @@ use serde::Deserialize;
 
 use crate::dto::{ApiError, HistoryCursorDto, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 #[derive(Debug, Deserialize)]
 pub struct RestoreVersionWithLayoutDto {
@@ -56,6 +55,7 @@ fn render_active_page_layouts(
 ) -> Result<(RenderArchitectureResult, String, String), ApiError> {
     let page_id = resolve_target_page_id(doc, active_page_id);
     let rendered = services
+        .render_export()
         .render_architecture(
             doc,
             &RenderArchitectureRequest {
@@ -80,14 +80,15 @@ fn history_cursor_dto(h: &DocumentHistoryState) -> HistoryCursorDto {
 }
 
 pub async fn list_versions_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let history = tokio::task::spawn_blocking(move || services.get_history_state(&id))
-        .await
-        .map_err(server_join_error)?
-        .map_err(ApiError::from_app)?;
+    let services = app.services_arc();
+    let history =
+        tokio::task::spawn_blocking(move || services.version_history().get_history_state(&id))
+            .await
+            .map_err(server_join_error)?
+            .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
@@ -97,18 +98,15 @@ pub async fn list_versions_handler(
 }
 
 pub async fn version_diff_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath((id, vid)): AxumPath<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let diff = tokio::task::spawn_blocking(move || {
-        services
-            .workspace()
-            .diff_version_against_live(&id, &vid, services.catalog.as_ref())
-    })
-    .await
-    .map_err(server_join_error)?
-    .map_err(ApiError::from_app)?;
+    let services = app.services_arc();
+    let diff =
+        tokio::task::spawn_blocking(move || services.version_history().get_version_diff(&id, &vid))
+            .await
+            .map_err(server_join_error)?
+            .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
@@ -125,28 +123,30 @@ pub async fn version_diff_handler(
 }
 
 pub async fn restore_version_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath((id, vid)): AxumPath<(String, String)>,
     Json(req): Json<RestoreVersionWithLayoutDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (restored, rendered, topo_fp, full_fp, summary) = tokio::task::spawn_blocking(move || {
         let restored = services
-            .restore_version_with_approval(
-                &id,
-                &vid,
-                req.expected_document_revision,
-                &ApprovalActor::WebUser,
-                req.approved,
-                req.approval_token.as_ref(),
-                now,
-            )
+            .version_history()
+            .restore_version_with_approval(RestoreVersionWithApprovalRequest {
+                document_id: &id,
+                version_id: &vid,
+                expected_revision: req.expected_document_revision,
+                actor: &ApprovalActor::WebUser,
+                approved: req.approved,
+                approval_token: req.approval_token.as_ref(),
+                now_epoch_secs: now,
+            })
             .map_err(ApiError::from_app)?;
-        state_blocking.record_internal_doc_revision(
+        sse_blocking.record_internal_doc_revision(
             &restored.document.meta.id,
             restored.document.document_revision,
         );
@@ -157,7 +157,7 @@ pub async fn restore_version_handler(
             cancel.as_ref(),
         )?;
         let summary: Option<DocumentSummary> = services
-            .workspace()
+            .document_queries()
             .list_documents()
             .map_err(ApiError::from_app)?
             .into_iter()
@@ -167,7 +167,7 @@ pub async fn restore_version_handler(
     .await
     .map_err(server_join_error)??;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "version_restored",
         serde_json::json!({
             "document_id": restored.document.meta.id,
@@ -207,17 +207,19 @@ fn undo_redo_json(
 }
 
 pub async fn undo_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UndoRedoWithLayoutDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (res, rendered, topo_fp, full_fp) = tokio::task::spawn_blocking(move || {
         let out = services
+            .version_history()
             .undo_document(
                 &id,
                 req.expected_document_revision,
@@ -226,7 +228,7 @@ pub async fn undo_document_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
-        state_blocking
+        sse_blocking
             .record_internal_doc_revision(&out.document.meta.id, out.document.document_revision);
         let (rendered, topo_fp, full_fp) = render_active_page_layouts(
             &services,
@@ -239,7 +241,7 @@ pub async fn undo_document_handler(
     .await
     .map_err(server_join_error)??;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "document_undone",
         serde_json::json!({
             "document_id": res.document.meta.id,
@@ -252,17 +254,19 @@ pub async fn undo_document_handler(
 }
 
 pub async fn redo_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UndoRedoWithLayoutDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (res, rendered, topo_fp, full_fp) = tokio::task::spawn_blocking(move || {
         let out = services
+            .version_history()
             .redo_document(
                 &id,
                 req.expected_document_revision,
@@ -271,7 +275,7 @@ pub async fn redo_document_handler(
                 now,
             )
             .map_err(ApiError::from_app)?;
-        state_blocking
+        sse_blocking
             .record_internal_doc_revision(&out.document.meta.id, out.document.document_revision);
         let (rendered, topo_fp, full_fp) = render_active_page_layouts(
             &services,
@@ -284,7 +288,7 @@ pub async fn redo_document_handler(
     .await
     .map_err(server_join_error)??;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "document_redone",
         serde_json::json!({
             "document_id": res.document.meta.id,

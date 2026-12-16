@@ -17,8 +17,12 @@ mod runner_support;
 use p2a_schema::profiles::SimulationMode;
 use serde::{Deserialize, Serialize};
 
-pub use engine::simulate_architecture;
+pub use engine::{
+    simulate_architecture, simulate_architecture_with_catalog, simulate_architecture_with_registry,
+};
 pub use error::{simulation_error_codes, SimulationError};
+pub use p2a_catalog::SimulationProfileDefaults;
+pub use profiles::SimulationProfileRegistry;
 
 pub const SIMULATION_ENGINE_VERSION: &str = "p2a-simulation/2";
 pub const DEFAULT_MAX_EVENTS: u64 = 50_000;

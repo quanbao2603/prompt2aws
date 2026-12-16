@@ -98,11 +98,13 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
     expect(docId).toBeTruthy();
 
     // W-P0-6: Add element, zoom/pan slightly, then Ctrl+Z -> 1-request undo preserves camera transform.
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Amplify");
     await page.getByRole("button", { name: /Add AWS Amplify to canvas/i }).click();
     await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     const viewport = page.locator(".react-flow__viewport");
     await page.locator(".react-flow__pane").hover();

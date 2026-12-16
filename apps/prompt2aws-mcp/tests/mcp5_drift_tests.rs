@@ -78,9 +78,7 @@ fn setup_mcp5(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::with_config(services.clone(), writer, None, config);
     let init_raw = session
         .handle_line(
@@ -155,6 +153,7 @@ fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -205,6 +204,7 @@ fn mcp5_exact_38_tools_workspace_iac_drift_audit_pricing_and_cfn_cdk() {
     assert!(!drift_raw.contains("signature"));
     let drift_pid = dsc["proposal_id"].as_str().unwrap_or_default().to_string();
     assert!(services
+        .proposal_workflow()
         .get_proposal_summary(&drift_pid, Some(&doc.meta.id), now + 1)
         .is_ok());
 

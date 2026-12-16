@@ -8,8 +8,8 @@ import { App } from "../App";
 import { execSetEdgeRoutingStyle, execSetEdgeWaypoints } from "../hooks/canvasMutationActions";
 import { AnnotationPropertiesForm } from "./AnnotationPropertiesForm";
 import { AwsAnnotationNode } from "./canvas/AwsAnnotationNode";
-import { CanvasInlineRenameContext, CanvasThemeContext } from "./canvas/canvasContext";
-import { CanvasEdgeRouteContext, OrthogonalRustEdge } from "./canvas/OrthogonalRustEdge";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "./canvas/canvasContext";
+import { OrthogonalRustEdge } from "./canvas/OrthogonalRustEdge";
 import { EdgePropertiesForm } from "./EdgePropertiesForm";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { ExportDropdown } from "./toolbar/ExportDropdown";
@@ -212,28 +212,26 @@ describe("Wave U9-1, U9-2, U9-4 Components & App Integration", () => {
   it("U9-1: OrthogonalRustEdge renders bezier curve from routingStyle", () => {
     const { container } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-          <CanvasEdgeRouteContext.Provider value={vi.fn()}>
-            <svg>
-              <OrthogonalRustEdge
-                id="e_1"
-                source="alb"
-                target="ecs"
-                sourceX={124}
-                sourceY={122}
-                targetX={260}
-                targetY={150}
-                sourcePosition={Position.Right}
-                targetPosition={Position.Left}
-                data={{
-                  points: LAYOUT_BASE.edges.e_1.points,
-                  routingStyle: "bezier",
-                  direction: "one_way"
-                }}
-              />
-            </svg>
-          </CanvasEdgeRouteContext.Provider>
-        </CanvasThemeContext.Provider>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light", onSetEdgeWaypoints: vi.fn() }}>
+          <svg>
+            <OrthogonalRustEdge
+              id="e_1"
+              source="alb"
+              target="ecs"
+              sourceX={124}
+              sourceY={122}
+              targetX={260}
+              targetY={150}
+              sourcePosition={Position.Right}
+              targetPosition={Position.Left}
+              data={{
+                points: LAYOUT_BASE.edges.e_1.points,
+                routingStyle: "bezier",
+                direction: "one_way"
+              }}
+            />
+          </svg>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
     const group = container.querySelector("[data-routing-style='bezier']");
@@ -245,17 +243,21 @@ describe("Wave U9-1, U9-2, U9-4 Components & App Integration", () => {
   it("U9-2: AwsAnnotationNode renders note/callout/legend distinctly across themes and AnnotationPropertiesForm edits & deletes", async () => {
     const onUpdateAnnotationText = vi.fn();
     const { rerender } = render(
-      <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-        <CanvasInlineRenameContext.Provider
-          value={{
+      <CanvasInteractionContext.Provider
+        value={{
+          ...DEFAULT_CANVAS_INTERACTION,
+          theme: "light",
+          resolvedTheme: "light",
+          inlineRename: {
             busy: false,
             disabled: false,
             onRenameNode: vi.fn(),
             onRenameContainer: vi.fn(),
             onRenameEdge: vi.fn(),
             onUpdateAnnotationText
-          }}
-        >
+          }
+        }}
+      >
           <AwsAnnotationNode
             id="ann_1"
             type="awsAnnotation"
@@ -284,8 +286,7 @@ describe("Wave U9-1, U9-2, U9-4 Components & App Integration", () => {
             selected
             data={{ kind: "callout", text: "Security boundary", lines: ["Security boundary"], pinned: false, width: 180, height: 52 }}
           />
-        </CanvasInlineRenameContext.Provider>
-      </CanvasThemeContext.Provider>
+      </CanvasInteractionContext.Provider>
     );
     const legendEl = screen.getByTestId("annotation-node-ann_1");
     expect(legendEl.getAttribute("data-annotation-kind")).toBe("legend");
@@ -306,7 +307,7 @@ describe("Wave U9-1, U9-2, U9-4 Components & App Integration", () => {
 
     // Dark theme renders cleanly too
     rerender(
-      <CanvasThemeContext.Provider value={{ theme: "dark", resolvedTheme: "dark" }}>
+      <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "dark", resolvedTheme: "dark" }}>
         <AwsAnnotationNode
           id="ann_1"
           type="awsAnnotation"
@@ -321,7 +322,7 @@ describe("Wave U9-1, U9-2, U9-4 Components & App Integration", () => {
           selected={false}
           data={{ kind: "note", text: "Sticky", lines: ["Sticky"], pinned: false, width: 160, height: 48 }}
         />
-      </CanvasThemeContext.Provider>
+      </CanvasInteractionContext.Provider>
     );
     expect(screen.getByTestId("annotation-node-ann_1").className).toContain("bg-amber-950");
 

@@ -6,8 +6,9 @@ use p2a_persistence::{
     persistence_error_codes, PersistenceError, SqliteRepository, CURRENT_DB_MIGRATION_VERSION,
 };
 use p2a_ports::{
-    AuditEventRecord, DocumentRepository, PortErrorCategory, ProposalRecord,
-    ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord, RuntimeRunRepository,
+    AuditEventRecord, DocumentReadPort, DocumentWritePort, PortErrorCategory,
+    ProposalLifecyclePort, ProposalRecord, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate,
+    RuntimeRunRecord, RuntimeRunStore,
 };
 use p2a_schema::parse_yaml;
 

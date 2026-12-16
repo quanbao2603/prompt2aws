@@ -1,217 +1,35 @@
 use std::collections::BTreeMap;
 
-use p2a_schema::model::{ContainerKind, NodeKind};
+use p2a_schema::model::ContainerKind;
 use p2a_security_core::Redactor;
 use serde_json::{json, Map, Value};
 
+use crate::descriptors::{by_cfn_type, imported_node_spec, AwsResourceKey, ResourceKindClass};
+use crate::model_helpers::ImportedNodeSpec;
+
 pub(super) enum CfnMapping {
     Container(ContainerKind),
-    Node {
-        slug: &'static str,
-        entry_id: &'static str,
-        category: &'static str,
-        kind: NodeKind,
-    },
+    Node(ImportedNodeSpec),
 }
 
-const CFN_NODE_MAPPINGS: &[(&str, &str, &str, &str, NodeKind)] = &[
-    (
-        "AWS::EC2::Instance",
-        "amazon-ec2",
-        "service:compute:amazon-ec2",
-        "compute",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::ElasticLoadBalancingV2::LoadBalancer",
-        "elastic-load-balancing",
-        "service:networking-content-delivery:elastic-load-balancing",
-        "networking-content-delivery",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::RDS::DBInstance",
-        "amazon-rds",
-        "service:databases:amazon-rds",
-        "databases",
-        NodeKind::Database,
-    ),
-    (
-        "AWS::RDS::DBCluster",
-        "amazon-rds",
-        "service:databases:amazon-rds",
-        "databases",
-        NodeKind::Database,
-    ),
-    (
-        "AWS::DynamoDB::Table",
-        "amazon-dynamodb",
-        "service:databases:amazon-dynamodb",
-        "databases",
-        NodeKind::Database,
-    ),
-    (
-        "AWS::S3::Bucket",
-        "amazon-simple-storage-service",
-        "service:storage:amazon-simple-storage-service",
-        "storage",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Lambda::Function",
-        "aws-lambda",
-        "service:compute:aws-lambda",
-        "compute",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::ECS::Cluster",
-        "amazon-elastic-container-service",
-        "service:containers:amazon-elastic-container-service",
-        "containers",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::ECS::Service",
-        "amazon-elastic-container-service",
-        "service:containers:amazon-elastic-container-service",
-        "containers",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::SQS::Queue",
-        "amazon-simple-queue-service",
-        "service:application-integration:amazon-simple-queue-service",
-        "application-integration",
-        NodeKind::Queue,
-    ),
-    (
-        "AWS::SNS::Topic",
-        "amazon-simple-notification-service",
-        "service:application-integration:amazon-simple-notification-service",
-        "application-integration",
-        NodeKind::Queue,
-    ),
-    (
-        "AWS::CloudFront::Distribution",
-        "amazon-cloudfront",
-        "service:networking-content-delivery:amazon-cloudfront",
-        "networking-content-delivery",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::ApiGatewayV2::Api",
-        "amazon-api-gateway",
-        "service:networking-content-delivery:amazon-api-gateway",
-        "networking-content-delivery",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::ApiGateway::RestApi",
-        "amazon-api-gateway",
-        "service:networking-content-delivery:amazon-api-gateway",
-        "networking-content-delivery",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::IAM::Role",
-        "aws-identity-and-access-management",
-        "service:security-identity:aws-identity-and-access-management",
-        "security-identity",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::IAM::Policy",
-        "aws-identity-and-access-management",
-        "service:security-identity:aws-identity-and-access-management",
-        "security-identity",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Logs::LogGroup",
-        "amazon-cloudwatch",
-        "service:management-tools:amazon-cloudwatch",
-        "management-tools",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::CloudWatch::Alarm",
-        "amazon-cloudwatch",
-        "service:management-tools:amazon-cloudwatch",
-        "management-tools",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Events::Rule",
-        "amazon-eventbridge",
-        "service:application-integration:amazon-eventbridge",
-        "application-integration",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Events::EventBus",
-        "amazon-eventbridge",
-        "service:application-integration:amazon-eventbridge",
-        "application-integration",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::SSM::Parameter",
-        "aws-systems-manager",
-        "service:management-tools:aws-systems-manager",
-        "management-tools",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::EKS::Cluster",
-        "amazon-elastic-kubernetes-service",
-        "service:containers:amazon-elastic-kubernetes-service",
-        "containers",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::WAFv2::WebACL",
-        "aws-waf",
-        "service:security-identity:aws-waf",
-        "security-identity",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Cognito::UserPool",
-        "amazon-cognito",
-        "service:security-identity:amazon-cognito",
-        "security-identity",
-        NodeKind::Service,
-    ),
-    (
-        "AWS::Bedrock::Guardrail",
-        "amazon-bedrock",
-        "service:artificial-intelligence:amazon-bedrock",
-        "artificial-intelligence",
-        NodeKind::Service,
-    ),
-];
-
 pub(super) fn map_cfn_type(cfn_type: &str, props: &Value) -> Option<CfnMapping> {
-    match cfn_type {
-        "AWS::EC2::VPC" => Some(CfnMapping::Container(ContainerKind::Vpc)),
-        "AWS::EC2::Subnet" => Some(CfnMapping::Container(
-            if props.get("MapPublicIpOnLaunch").and_then(Value::as_bool) == Some(true) {
-                ContainerKind::PublicSubnet
+    let desc = by_cfn_type(cfn_type).filter(|d| d.cfn_importable)?;
+    match desc.role {
+        ResourceKindClass::Container(ref ckind) => {
+            if desc.key == AwsResourceKey::Subnet {
+                let kind =
+                    if props.get("MapPublicIpOnLaunch").and_then(Value::as_bool) == Some(true) {
+                        ContainerKind::PublicSubnet
+                    } else {
+                        ContainerKind::PrivateSubnet
+                    };
+                Some(CfnMapping::Container(kind))
             } else {
-                ContainerKind::PrivateSubnet
-            },
-        )),
-        "AWS::EC2::SecurityGroup" => Some(CfnMapping::Container(ContainerKind::SecurityGroup)),
-        "AWS::CloudFormation::Stack" => Some(CfnMapping::Container(ContainerKind::ComponentGroup)),
-        other => CFN_NODE_MAPPINGS.iter().find(|(t, ..)| *t == other).map(
-            |(_, slug, entry_id, category, kind)| CfnMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind: kind.clone(),
-            },
-        ),
+                Some(CfnMapping::Container(ckind.clone()))
+            }
+        }
+        ResourceKindClass::Node(_) => imported_node_spec(desc).map(CfnMapping::Node),
+        ResourceKindClass::CompanionOnly | ResourceKindClass::UtilityDataSource => None,
     }
 }
 
@@ -288,43 +106,10 @@ fn enrich_serverless_cfn_metadata(
     redactor: &Redactor,
 ) {
     let mut consumed_keys: Vec<&str> = Vec::new();
-    let mappings: &[(&str, &str)] = match rtype {
-        "AWS::Events::Rule" => &[
-            ("Name", "name"),
-            ("Description", "description"),
-            ("EventBusName", "event_bus_name"),
-            ("EventPattern", "event_pattern"),
-            ("ScheduleExpression", "schedule_expression"),
-            ("State", "state"),
-            ("Targets", "targets"),
-        ],
-        "AWS::CloudWatch::Alarm" => &[
-            ("AlarmName", "alarm_name"),
-            ("MetricName", "metric_name"),
-            ("Namespace", "namespace"),
-            ("Statistic", "statistic"),
-            ("Period", "period"),
-            ("EvaluationPeriods", "evaluation_periods"),
-            ("Threshold", "threshold"),
-            ("ComparisonOperator", "comparison_operator"),
-            ("TreatMissingData", "treat_missing_data"),
-            ("AlarmDescription", "alarm_description"),
-            ("Dimensions", "dimensions"),
-        ],
-        "AWS::Logs::LogGroup" => &[
-            ("LogGroupName", "log_group_name"),
-            ("RetentionInDays", "retention_in_days"),
-            ("KmsKeyId", "kms_key_id"),
-        ],
-        "AWS::SSM::Parameter" => &[
-            ("Name", "name"),
-            ("Type", "parameter_type"),
-            ("Description", "description"),
-            ("Tier", "tier"),
-            ("DataType", "data_type"),
-        ],
-        _ => &[],
-    };
+    let desc = by_cfn_type(rtype);
+    let mappings: &[(&str, &str)] = desc
+        .map(|d| d.default_resource_props.cfn_metadata_map)
+        .unwrap_or(&[]);
 
     for (cfn_k, norm_k) in mappings {
         if let Some(v) = props.get(*cfn_k) {
@@ -334,7 +119,7 @@ fn enrich_serverless_cfn_metadata(
             consumed_keys.push(*cfn_k);
         }
     }
-    if rtype == "AWS::SSM::Parameter" {
+    if desc.is_some_and(|d| d.key == AwsResourceKey::SsmParameter) {
         if let Some(val) = props.get("Value") {
             let mut cloned = val.clone();
             redactor.redact_json_value(&mut cloned);

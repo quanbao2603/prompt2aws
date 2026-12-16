@@ -57,6 +57,26 @@ impl Default for DiscoveryRequest {
     }
 }
 
+/// Attribute key storing the canonical `(service, kind)` discovery pair on [`DiscoveredResource`].
+pub const CLOUD_RESOURCE_KIND_ATTR: &str = "p2a_cloud_resource_kind";
+
+/// Canonical `(service, kind)` resource identifier emitted by cloud discovery adapters so
+/// application mapping resolves `entry_id` and AWS placement scope from `CatalogRegistry` (`S3-1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudResourceKind {
+    pub service: String,
+    pub kind: String,
+}
+
+impl CloudResourceKind {
+    pub fn new(service: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
 /// Normalized read-only cloud resource emitted by an AWS or MiniStack adapter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveredResource {
@@ -76,6 +96,33 @@ pub struct DiscoveredResource {
     pub tags: BTreeMap<String, String>,
     #[serde(default)]
     pub attributes: BTreeMap<String, Value>,
+}
+
+impl DiscoveredResource {
+    /// Attaches canonical `(service, kind)` metadata resolved centrally by `CatalogRegistry` (`S3-1`).
+    pub fn with_cloud_resource_kind(
+        mut self,
+        service: impl Into<String>,
+        kind: impl Into<String>,
+    ) -> Self {
+        self.set_cloud_resource_kind(service, kind);
+        self
+    }
+
+    pub fn set_cloud_resource_kind(&mut self, service: impl Into<String>, kind: impl Into<String>) {
+        self.attributes.insert(
+            CLOUD_RESOURCE_KIND_ATTR.to_string(),
+            serde_json::json!({
+                "service": service.into(),
+                "kind": kind.into(),
+            }),
+        );
+    }
+
+    pub fn cloud_resource_kind(&self) -> Option<CloudResourceKind> {
+        let raw = self.attributes.get(CLOUD_RESOURCE_KIND_ATTR)?;
+        serde_json::from_value(raw.clone()).ok()
+    }
 }
 
 /// Inferred runtime relationship discovered from target groups, event sources, or routes.

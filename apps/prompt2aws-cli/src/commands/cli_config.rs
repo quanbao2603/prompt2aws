@@ -1,7 +1,7 @@
 //! Optional workspace `.prompt2aws/cli-config.yaml` + user `config.toml` defaults,
 //! `models set-default`, and canonical `SampleKeyArg` (`C-P1-2`).
 //!
-//! All directory creation and atomic file writes delegate to `CliRuntime` / `composition.rs`
+//! All directory creation and atomic file writes delegate to `CliOutputWriter` / `composition.rs`
 //! (Gate 4A compliant: zero `fs::write`/`create_dir`/`OpenOptions` in `commands/`).
 
 use std::collections::BTreeSet;
@@ -10,7 +10,7 @@ use clap::{Args, ValueEnum};
 
 use crate::commands::models_global::find_global_profile;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliReadAccess, CliWorkspaceReadAccess as _};
 
 pub const CLI_CONFIG_REL_PATH: &str = ".prompt2aws/cli-config.yaml";
 pub const MAX_CLI_CONFIG_BYTES: usize = 16 * 1024;
@@ -177,7 +177,9 @@ fn render_cli_config_yaml(cfg: &CliDefaultsConfig) -> String {
     out
 }
 
-pub fn load_effective_cli_defaults(runtime: &CliRuntime) -> Result<CliDefaultsConfig, CliFailure> {
+pub fn load_effective_cli_defaults(
+    runtime: &dyn CliReadAccess,
+) -> Result<CliDefaultsConfig, CliFailure> {
     let mut merged = CliDefaultsConfig::default();
     if let Some((path, raw)) = runtime.read_first_user_config_bounded(MAX_CLI_CONFIG_BYTES)? {
         let user_cfg = parse_cli_config_str(&raw, &path.display().to_string())?;
@@ -215,7 +217,7 @@ pub fn run_models_set_default(
     args: SetDefaultModelArgs,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     let mut cfg = ro
         .read_workspace_rel_bounded(
             CLI_CONFIG_REL_PATH,
@@ -227,12 +229,13 @@ pub fn run_models_set_default(
         .unwrap_or_default();
 
     if args.clear {
+        let writer = composition::build_output_writer(global)?;
         cfg.default_profile = None;
         if cfg.is_empty() {
-            let _ = ro.remove_workspace_cli_config(CLI_CONFIG_REL_PATH)?;
+            let _ = writer.remove_workspace_cli_config(CLI_CONFIG_REL_PATH)?;
         } else {
             let yaml = render_cli_config_yaml(&cfg);
-            ro.write_workspace_cli_config(CLI_CONFIG_REL_PATH, yaml.as_bytes())?;
+            writer.write_workspace_cli_config(CLI_CONFIG_REL_PATH, yaml.as_bytes())?;
         }
         if args.json {
             let pretty = serde_json::to_string_pretty(&serde_json::json!({
@@ -256,9 +259,8 @@ pub fn run_models_set_default(
         .ok_or_else(|| CliFailure::usage("profile ID must not be empty"))?;
     let found_in_ws = match ro.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => ro
-            .services
-            .models
-            .get_profile(pid)
+            .workspace_read_services()
+            .get_model_profile(pid)
             .map_err(|err| CliFailure::from_application_error(&err))?
             .is_some(),
         CliDbState::NotInitialized => false,
@@ -293,7 +295,8 @@ pub fn run_models_set_default(
 
     cfg.default_profile = Some(pid.to_string());
     let yaml = render_cli_config_yaml(&cfg);
-    let written = ro.write_workspace_cli_config(CLI_CONFIG_REL_PATH, yaml.as_bytes())?;
+    let writer = composition::build_output_writer(global)?;
+    let written = writer.write_workspace_cli_config(CLI_CONFIG_REL_PATH, yaml.as_bytes())?;
     if args.json {
         let pretty = serde_json::to_string_pretty(&serde_json::json!({
             "ok": true,

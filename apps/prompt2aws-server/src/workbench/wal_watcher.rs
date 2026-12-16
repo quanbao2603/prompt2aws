@@ -4,7 +4,7 @@
 //! (zero `rusqlite`, zero SQL literals, zero `p2a_persistence`/`p2a_infrastructure` imports).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use p2a_application::{ApplicationError, ALL_PROPOSAL_KINDS};
@@ -12,7 +12,8 @@ use p2a_ports::ProposalSyncSummary;
 use serde_json::{json, Value};
 use tokio::{sync::watch, task::JoinHandle};
 
-use crate::{routes::unix_now_secs, state::ServerState};
+use crate::routes::unix_now_secs;
+use crate::state::{AppFacadeState, SseEventHub};
 
 const BASE_POLL_MS: u64 = 2_500;
 const MAX_BACKOFF_MS: u64 = 20_000;
@@ -26,6 +27,8 @@ type ProposalDigestEntry = (String, String, u64, bool);
 #[derive(Debug, Default)]
 pub struct WalWatcherState {
     initialized: bool,
+    last_watermark: Option<(u64, u64)>,
+    next_expiry_epoch: Option<u64>,
     doc_revisions: BTreeMap<String, u64>,
     proposal_digests: BTreeMap<String, BTreeMap<String, ProposalDigestEntry>>,
 }
@@ -45,19 +48,55 @@ fn is_active_inbox_status(effective_status: &str) -> bool {
     matches!(effective_status, "pending_approval" | "approved_by_human")
 }
 
-/// Polls `list_documents` and paged `list_proposal_sync_summaries_paged` across all 5 proposal
-/// kinds, capturing an initial baseline or emitting coalesced cross-process events (`<= 32/tick`).
+/// Checks O(1) `WorkspaceChangeWatchService::current_watermark()` first and only runs
+/// `DocumentQueries::list_documents` + paged `ProposalWorkflowFacade::list_proposal_sync_summaries_paged`
+/// on initialization, watermark change, or pending proposal expiry boundary (`S2-7` #7).
 pub async fn poll_wal_once(
-    state: &Arc<ServerState>,
+    app: &AppFacadeState,
+    sse_hub: &SseEventHub,
     watcher: &mut WalWatcherState,
 ) -> Result<usize, ApplicationError> {
-    let services = Arc::clone(&state.services);
-    let (docs, summaries) = tokio::task::spawn_blocking(move || {
-        let d = services.workspace().list_documents()?;
+    let now = unix_now_secs();
+    let skip_scan =
+        if watcher.initialized && !watcher.next_expiry_epoch.is_some_and(|exp| now >= exp) {
+            if let Some(prev_wm) = watcher.last_watermark {
+                let svc_wm = app.services_arc();
+                let cur_wm = tokio::task::spawn_blocking(move || {
+                    svc_wm
+                        .document_queries()
+                        .watch_service()
+                        .map(|w| w.current_watermark())
+                        .transpose()
+                })
+                .await
+                .map_err(|e| ApplicationError::InvalidInput {
+                    code: "SERVER_JOIN",
+                    message: e.to_string(),
+                })??;
+                cur_wm.is_some_and(|wm| wm == prev_wm)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+    if skip_scan {
+        return Ok(0);
+    }
+
+    let services = app.services_arc();
+    let (wm, docs, summaries) = tokio::task::spawn_blocking(move || {
+        let queries = services.document_queries();
+        let wm = queries
+            .watch_service()
+            .map(|w| w.current_watermark())
+            .transpose()?;
+        let d = queries.list_documents()?;
+        let proposals = services.proposal_workflow();
         let mut all_summaries: Vec<ProposalSyncSummary> = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..50 {
-            let (page, next_cursor) = services.runtime_runs.list_proposal_sync_summaries_paged(
+            let (page, next_cursor) = proposals.list_proposal_sync_summaries_paged(
                 &ALL_PROPOSAL_KINDS,
                 cursor.as_deref(),
                 SUMMARY_PAGE_SIZE,
@@ -68,7 +107,7 @@ pub async fn poll_wal_once(
                 _ => break,
             }
         }
-        Ok::<_, ApplicationError>((d, all_summaries))
+        Ok::<_, ApplicationError>((wm, d, all_summaries))
     })
     .await
     .map_err(|e| ApplicationError::InvalidInput {
@@ -76,7 +115,7 @@ pub async fn poll_wal_once(
         message: e.to_string(),
     })??;
 
-    let now = unix_now_secs();
+    let mut next_expiry_epoch: Option<u64> = None;
     let next_docs: BTreeMap<String, u64> = docs
         .into_iter()
         .map(|d| (d.id, d.document_revision))
@@ -84,6 +123,11 @@ pub async fn poll_wal_once(
     let mut next_digests: BTreeMap<String, BTreeMap<String, ProposalDigestEntry>> = BTreeMap::new();
     for run in summaries {
         let eff = effective_sync_status(&run.status, run.expires_at_epoch_secs, now);
+        if matches!(eff.as_str(), "pending_approval" | "approved_by_human") {
+            if let Some(exp) = run.expires_at_epoch_secs {
+                next_expiry_epoch = Some(next_expiry_epoch.map_or(exp, |cur| cur.min(exp)));
+            }
+        }
         next_digests
             .entry(run.target_document_id)
             .or_default()
@@ -92,7 +136,9 @@ pub async fn poll_wal_once(
                 (run.kind, eff, run.state_revision, run.is_pre_document_draft),
             );
     }
-    state.set_workspace_revision_digest(compute_workspace_digest(&next_docs, &next_digests));
+    sse_hub.set_workspace_revision_digest(compute_workspace_digest(&next_docs, &next_digests));
+    watcher.last_watermark = wm;
+    watcher.next_expiry_epoch = next_expiry_epoch;
 
     if !watcher.initialized {
         watcher.doc_revisions = next_docs;
@@ -101,11 +147,11 @@ pub async fn poll_wal_once(
         return Ok(0);
     }
 
-    let events = collect_delta_events(state, watcher, &next_docs, &next_digests);
+    let events = collect_delta_events(sse_hub, watcher, &next_docs, &next_digests);
     watcher.doc_revisions = next_docs;
     watcher.proposal_digests = next_digests;
     if events.len() > MAX_EVENTS_PER_TICK {
-        state.emit_event(
+        sse_hub.emit_event(
             "external_workspace_changed",
             json!({ "schema_version": 1, "changed_count": events.len() }),
         );
@@ -113,20 +159,20 @@ pub async fn poll_wal_once(
     }
     let count = events.len();
     for (event_type, payload) in events {
-        state.emit_event(event_type, payload);
+        sse_hub.emit_event(event_type, payload);
     }
     Ok(count)
 }
 
 fn collect_delta_events(
-    state: &ServerState,
+    sse_hub: &SseEventHub,
     w: &WalWatcherState,
     docs: &BTreeMap<String, u64>,
     digests: &BTreeMap<String, BTreeMap<String, ProposalDigestEntry>>,
 ) -> Vec<(&'static str, Value)> {
     let mut ev = Vec::new();
     for (id, rev) in docs {
-        if w.doc_revisions.get(id) != Some(rev) && !state.is_recent_internal_revision(id, *rev) {
+        if w.doc_revisions.get(id) != Some(rev) && !sse_hub.is_recent_internal_revision(id, *rev) {
             ev.push((
                 "external_doc_updated",
                 json!({ "schema_version": 1, "document_id": id, "revision": rev }),
@@ -207,24 +253,25 @@ fn compute_workspace_digest(
 
 /// Spawns the bounded WAL polling loop; shuts down promptly when `shutdown_rx` becomes `true`.
 pub fn spawn_wal_watcher(
-    state: Arc<ServerState>,
+    app: AppFacadeState,
+    sse_hub: SseEventHub,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let (mut watcher, mut backoff_ms) = (WalWatcherState::default(), BASE_POLL_MS);
         while !*shutdown_rx.borrow() {
-            if state.active_sse_streams.load(Ordering::Relaxed) == 0 {
+            if sse_hub.active_sse_streams().load(Ordering::Relaxed) == 0 {
                 // Keep watcher baseline across SSE disconnects so deltas occurring while
                 // clients are offline emit immediately on reconnect (`W-P0-2`).
                 backoff_ms = BASE_POLL_MS;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(IDLE_SLEEP_SECS)) => {}
-                    _ = state.sse_notify.notified() => {}
+                    _ = sse_hub.sse_notify().notified() => {}
                     _ = shutdown_rx.changed() => break,
                 }
                 continue;
             }
-            let wait_ms = match poll_wal_once(&state, &mut watcher).await {
+            let wait_ms = match poll_wal_once(&app, &sse_hub, &mut watcher).await {
                 Ok(_) => {
                     backoff_ms = BASE_POLL_MS;
                     BASE_POLL_MS

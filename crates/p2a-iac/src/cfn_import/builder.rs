@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node, NodeKind};
+use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node};
 use p2a_security_core::Redactor;
 use serde_json::{json, Map, Value};
 
-use super::edge::{is_cfn_edge_genai_companion, wire_cfn_edge_relationships};
+use super::edge::wire_cfn_edge_relationships;
 use super::genai_containers::wire_cfn_containers_relationships;
 use super::mapping::{build_cfn_metadata, extract_depends_on, map_cfn_type, CfnMapping};
-use crate::mapping::{
-    build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
+use crate::descriptors::{by_cfn_type, descriptor, imported_node_spec, AwsResourceKey};
+use crate::model_helpers::{
+    build_imported_container, build_imported_node, build_root_cloud_container,
+    ImportedElementInput, ROOT_AWS_CLOUD_ID,
 };
 use crate::tf_import::OpaqueIacResource;
 use crate::IacWarning;
@@ -36,7 +38,7 @@ impl CfnImportBuilder {
             edges: Vec::new(),
             unknown_resources: Vec::new(),
             warnings: Vec::new(),
-            container_ids: BTreeSet::from(["aws_cloud".to_string()]),
+            container_ids: BTreeSet::from([ROOT_AWS_CLOUD_ID.to_string()]),
             redactor: Redactor::new(),
         }
     }
@@ -46,16 +48,14 @@ impl CfnImportBuilder {
             .get("Type")
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
-        if rtype == "AWS::CDK::Metadata"
-            || rtype == "AWS::Lambda::Permission"
-            || is_cfn_edge_genai_companion(rtype)
-        {
+        let desc = by_cfn_type(rtype);
+        if desc.is_some_and(|d| d.cfn_companion_skip || d.key == AwsResourceKey::LambdaPermission) {
             return;
         }
         let props = entry.get("Properties").cloned().unwrap_or(Value::Null);
         let metadata = build_cfn_metadata(logical_id, rtype, entry, &props, &self.redactor);
 
-        if rtype == "AWS::SSM::Parameter"
+        if desc.is_some_and(|d| d.key == AwsResourceKey::SsmParameter)
             && props
                 .get("Type")
                 .and_then(Value::as_str)
@@ -74,24 +74,28 @@ impl CfnImportBuilder {
             Some(CfnMapping::Container(ckind)) => {
                 self.container_ids.insert(stable_id.clone());
                 self.containers.push(build_imported_container(
-                    stable_id, ckind, logical_id, rtype, metadata, None,
+                    ckind,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: logical_id,
+                        resource_type: rtype,
+                        metadata,
+                        aws_ref: None,
+                    },
                 ));
             }
-            Some(CfnMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind,
-            }) => {
-                let spec = ImportedNodeSpec {
-                    slug,
-                    entry_id,
-                    category,
-                    kind,
-                };
-                let mut node =
-                    build_imported_node(stable_id, spec, logical_id, rtype, metadata, None);
-                if rtype == "AWS::Bedrock::Guardrail" {
+            Some(CfnMapping::Node(spec)) => {
+                let mut node = build_imported_node(
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: logical_id,
+                        resource_type: rtype,
+                        metadata,
+                        aws_ref: None,
+                    },
+                );
+                if desc.is_some_and(|d| d.key == AwsResourceKey::BedrockGuardrail) {
                     node.iac = None;
                     if let Some(v) = node.metadata.remove("cfn_resource_type") {
                         node.metadata.insert("cfn_guardrail_type".to_string(), v);
@@ -127,7 +131,8 @@ impl CfnImportBuilder {
                 .get("Type")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if rtype == "AWS::Lambda::Permission" {
+            let key = by_cfn_type(rtype).map(|d| d.key);
+            if key == Some(AwsResourceKey::LambdaPermission) {
                 self.wire_lambda_permission(logical_id, entry, logical_to_id, &mut edge_seen);
                 continue;
             }
@@ -156,7 +161,7 @@ impl CfnImportBuilder {
                     }
                 }
             }
-            if rtype == "AWS::Events::Rule" {
+            if key == Some(AwsResourceKey::EventRule) {
                 self.wire_event_rule_targets(
                     src_id,
                     entry,
@@ -165,7 +170,7 @@ impl CfnImportBuilder {
                     &mut edge_seen,
                 );
             }
-            if rtype == "AWS::CloudWatch::Alarm" {
+            if key == Some(AwsResourceKey::MetricAlarm) {
                 self.wire_alarm_refs(src_id, entry, logical_to_id, &node_ids, &mut edge_seen);
             }
             self.wire_container_parent(src_id, entry, logical_to_id);
@@ -321,26 +326,25 @@ impl CfnImportBuilder {
                 }
             }
         } else if let Some(stable_id) = logical_to_id.get(logical_id).cloned() {
+            let perm_cfn = AwsResourceKey::LambdaPermission
+                .cfn_type()
+                .unwrap_or_default();
             let mut meta = BTreeMap::new();
             meta.insert("cfn_logical_id".to_string(), json!(logical_id));
-            meta.insert(
-                "cfn_resource_type".to_string(),
-                json!("AWS::Lambda::Permission"),
-            );
+            meta.insert("cfn_resource_type".to_string(), json!(perm_cfn));
             meta.insert("lambda_permission".to_string(), Value::Object(perm));
-            self.nodes.push(build_imported_node(
-                stable_id,
-                ImportedNodeSpec {
-                    slug: "aws-lambda",
-                    entry_id: "service:compute:aws-lambda",
-                    category: "compute",
-                    kind: NodeKind::Resource,
-                },
-                logical_id,
-                "AWS::Lambda::Permission",
-                meta,
-                None,
-            ));
+            if let Some(spec) = imported_node_spec(descriptor(AwsResourceKey::LambdaPermission)) {
+                self.nodes.push(build_imported_node(
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: logical_id,
+                        resource_type: perm_cfn,
+                        metadata: meta,
+                        aws_ref: None,
+                    },
+                ));
+            }
         }
     }
 

@@ -34,19 +34,28 @@ pub struct CatalogSyncResult {
     pub unchanged: bool,
 }
 
-/// Single-purpose outbound port for syncing the official AWS icon archive and loading
-/// the locally cached `GeneratedCatalog` + verified SVG asset map (`P1-3`).
-pub trait CatalogSyncPort: Send + Sync {
+/// Read-only local cache loader for verified AWS icon catalog data (`P1-3`, `ADR-023`).
+pub trait CatalogCacheReader: Send + Sync {
+    /// Loads the currently cached `GeneratedCatalog` + verified SVG assets (verifying
+    /// `content_hash` integrity). Returns `Ok(None)` when no local cache is present.
+    fn load_cached_catalog(&self) -> Result<Option<CatalogSyncResult>, PortError>;
+}
+
+/// Remote outbound port for downloading and verifying official AWS icons (`P1-3`, `ADR-023`).
+pub trait CatalogRemoteSyncer: Send + Sync {
     /// Downloads the latest official AWS icon archive (SSRF-guarded), verifies checksums
     /// and `content_hash`, atomically stages into local cache, and returns the verified result.
     fn sync_official_aws_icons(
         &self,
         cancel: &dyn CancellationCheck,
     ) -> Result<CatalogSyncResult, PortError>;
+}
 
-    /// Loads the currently cached `GeneratedCatalog` + verified SVG assets (verifying
-    /// `content_hash` integrity). Returns `Ok(None)` when no local cache is present.
-    fn load_cached_catalog(&self) -> Result<Option<CatalogSyncResult>, PortError>;
+/// Outbound port for importing a local official AWS Architecture Icons ZIP archive (`S2-7`).
+pub trait CatalogArchiveSyncPort: Send + Sync {
+    /// Parses, verifies, and stages verified SVG icons and `generated_catalog` from local ZIP bytes.
+    fn sync_from_archive_bytes(&self, archive_bytes: &[u8])
+        -> Result<CatalogSyncResult, PortError>;
 }
 
 /// Single-purpose outbound port for resolving path-safe AWS SVG icon bytes (`P1-3`).

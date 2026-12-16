@@ -1,21 +1,18 @@
 //! Document export routes (`svg`, `png`, `drawio`, `mermaid`, `yaml`, `json`, `drawio_multipage`).
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::{
     ApplicationError, CanonicalExportFormat, DocumentExportRequest, ExportArchitectureRequest,
-    ExportFormat, ExportOutput,
+    ExportFormat, ExportOutput, RenderExportFacade,
 };
-use p2a_schema::layout::ThemePreset;
 use p2a_schema::ValidationReport;
 use serde::Deserialize;
 
 use crate::dto::{ApiError, ExportRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ExportQuery {
@@ -26,19 +23,6 @@ pub struct ExportQuery {
 enum ExportTarget {
     SinglePage(ExportFormat),
     Document(CanonicalExportFormat),
-}
-
-pub(crate) fn parse_theme(raw: Option<&str>) -> ThemePreset {
-    match raw
-        .unwrap_or("aws_official")
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "minimal_bw" => ThemePreset::MinimalBw,
-        "dark" => ThemePreset::Dark,
-        _ => ThemePreset::AwsOfficial,
-    }
 }
 
 fn encode_export_content(output: &ExportOutput) -> serde_json::Value {
@@ -74,7 +58,7 @@ fn build_export_response(
 }
 
 pub async fn export_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<ExportQuery>,
     Json(req): Json<ExportRequestDto>,
@@ -96,7 +80,8 @@ pub async fn export_document_handler(
             ));
         }
     };
-    let theme = parse_theme(req.theme.as_deref());
+    let theme =
+        RenderExportFacade::parse_theme(req.theme.as_deref()).map_err(ApiError::from_app)?;
     let requested_page_id = q
         .page_id
         .as_deref()
@@ -113,11 +98,12 @@ pub async fn export_document_handler(
 
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let exported = tokio::task::spawn_blocking(move || {
-        let Some(doc) = services.workspace().open_document(&id)? else {
+        let Some(doc) = services.document_queries().get_document(&id)? else {
             return Ok(None);
         };
+        let render_export = services.render_export();
         match target {
             ExportTarget::SinglePage(format) => {
                 if let Some(ref pid) = requested_page_id {
@@ -135,7 +121,7 @@ pub async fn export_document_handler(
                     ..Default::default()
                 };
                 export_req.validator_options.strict_aws = req.strict_aws;
-                let res = services.export_architecture(&doc, &export_req, cancel.as_ref())?;
+                let res = render_export.export_architecture(&doc, &export_req, cancel.as_ref())?;
                 Ok(Some((res.output, res.validation, "block")))
             }
             ExportTarget::Document(format) => {
@@ -145,7 +131,7 @@ pub async fn export_document_handler(
                     strict_aws: req.strict_aws,
                     block_on_errors: req.block_on_errors,
                 };
-                let res = services.export_document(&doc, &doc_req, cancel.as_ref())?;
+                let res = render_export.export_document(&doc, &doc_req, cancel.as_ref())?;
                 Ok(Some((res.output, res.validation, res.validation_gate)))
             }
         }

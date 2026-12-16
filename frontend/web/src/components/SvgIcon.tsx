@@ -48,6 +48,7 @@ export const IcoTrash = mk("M2.5 4.5h11M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"
 export const IcoDownload = mk("M8 2.5v7.5M5 7l3 3 3-3M2.5 11.5v2h11v-2");
 export const IcoSearch = mk("M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.2 10.2 13.5 13.5");
 export const IcoLayers = mk("M8 2 2 5l6 3 6-3-6-3ZM2 8l6 3 6-3M2 11l6 3 6-3");
+export const IcoPanel = mk("M2.5 2.5h4.5v4.5h-4.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5h-4.5ZM9 9h4.5v4.5H9Z");
 export const IcoServer = mk("M2.5 3h11v4h-11ZM2.5 9h11v4h-11ZM5 5h.01M5 11h.01");
 export const IcoUser = mk("M8 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM3 14a5 5 0 0 1 10 0");
 export const IcoSliders = mk("M2.5 4h11M2.5 8h11M2.5 12h11M6 2.5v3M10.5 6.5v3M5 10.5v3");
@@ -57,6 +58,7 @@ export const IcoAutoLayout = mk(
   "M3 2h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM10 9h3a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1ZM4.5 7v3q0 1.5 1.5 1.5h3"
 );
 export const IcoLoader = mk("M8 2a6 6 0 1 0 6 6");
+export const IcoCompass = mk("M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM10.8 5.2 9.4 9.4 5.2 10.8 6.6 6.6Z");
 
 export type FallbackIconRole = "code" | "user" | "server";
 

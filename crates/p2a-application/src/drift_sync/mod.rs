@@ -2,8 +2,8 @@
 //! recovery (`WL-5` / 5C / `ADR-013`).
 //!
 //! Pure core (zero OS, network, or runtime dependencies): interacts strictly with
-//! `WorkspaceIacFilePort`, `RuntimeRunRepository`, `DriftIntentRepository`,
-//! `ApprovalTokenVerifierPort`, and `DocumentRepository`.
+//! `WorkspaceIacReader`, `WorkspaceIacWriter`, `ProposalLifecyclePort`, `DriftIntentRepository`,
+//! `ApprovalTokenVerifierPort`, `DocumentReadPort`, and `DocumentWritePort`.
 
 mod apply;
 mod apply_diagram;
@@ -11,21 +11,24 @@ mod compare;
 mod manifest;
 mod recovery;
 
+pub use compare::{WebDriftCompareOutcome, WebDriftCompareRequest};
+
 use std::sync::Arc;
 
 use p2a_ports::{
-    ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort, DocumentRepository,
-    DocumentSummary, DocumentVersionSummary, DriftIntentRepository, EntropySourcePort, PolicyPort,
-    RuntimeRunRepository, VersionRepository, WorkspaceIacFilePort, WorkspaceLeaseGuard,
-    WorkspaceLeasePort,
+    ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditLogPort, DocumentReadPort,
+    DocumentSummary, DocumentVersionSummary, DocumentWritePort, DriftIntentRepository,
+    EntropySourcePort, HistoryCursorPort, PolicyPort, ProposalLifecyclePort, VersionSnapshotPort,
+    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeaseGuard, WorkspaceLeasePort,
+    DEFAULT_WORKSPACE_LEASE_TTL_SECS,
 };
 use p2a_schema::ArchitectureDocument;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::audit_trail::AuditSequenceCounter;
 use crate::catalog_service::CatalogService;
 use crate::governance_service::SourceComparisonBundle;
-use crate::runtime_run_service::RuntimeRunService;
 use crate::ApplicationError;
 
 pub const DRIFT_SYNC_PROPOSAL_RUN_KIND: &str = "drift_sync_proposal";
@@ -125,43 +128,114 @@ pub struct DriftRecoveryOutcome {
 }
 
 pub(crate) struct DriftSyncDeps<'a> {
-    pub runs: &'a dyn RuntimeRunRepository,
-    pub docs: &'a dyn DocumentRepository,
-    pub versions: &'a dyn VersionRepository,
+    pub proposal_lifecycle: &'a dyn ProposalLifecyclePort,
+    pub doc_reads: &'a dyn DocumentReadPort,
+    pub doc_writes: &'a dyn DocumentWritePort,
+    pub history_cursor: &'a dyn HistoryCursorPort,
+    pub versions: &'a dyn VersionSnapshotPort,
     pub audit: &'a dyn AuditLogPort,
     pub policy: &'a dyn PolicyPort,
     pub verifier: &'a dyn ApprovalTokenVerifierPort,
     pub catalog: &'a Arc<CatalogService>,
-    pub workspace_iac: &'a dyn WorkspaceIacFilePort,
+    pub iac_reader: &'a dyn WorkspaceIacReader,
+    pub iac_writer: Option<&'a dyn WorkspaceIacWriter>,
     pub drift_intents: Option<&'a dyn DriftIntentRepository>,
     pub entropy: &'a dyn EntropySourcePort,
+    pub audit_seq: &'a Arc<AuditSequenceCounter>,
     pub workspace_lease: Option<&'a dyn WorkspaceLeasePort>,
 }
 
-impl RuntimeRunService {
-    pub(crate) fn drift_deps<'a>(&'a self, iac: &'a dyn WorkspaceIacFilePort) -> DriftSyncDeps<'a> {
+/// Borrowed configuration bundle for constructing a [`DriftSyncCoordinator`] without passing
+/// reader/writer per-call yet.
+#[derive(Clone)]
+pub struct DriftCoordinatorConfig<'a> {
+    pub proposal_lifecycle: &'a dyn ProposalLifecyclePort,
+    pub doc_reads: &'a dyn DocumentReadPort,
+    pub doc_writes: &'a dyn DocumentWritePort,
+    pub history_cursor: &'a dyn HistoryCursorPort,
+    pub versions: &'a dyn VersionSnapshotPort,
+    pub audit: &'a dyn AuditLogPort,
+    pub policy: &'a dyn PolicyPort,
+    pub verifier: &'a dyn ApprovalTokenVerifierPort,
+    pub catalog: &'a Arc<CatalogService>,
+    pub drift_intents: Option<&'a dyn DriftIntentRepository>,
+    pub entropy: &'a dyn EntropySourcePort,
+    pub audit_seq: &'a Arc<AuditSequenceCounter>,
+    pub workspace_lease: Option<&'a dyn WorkspaceLeasePort>,
+}
+
+impl std::fmt::Debug for DriftCoordinatorConfig<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriftCoordinatorConfig").finish()
+    }
+}
+
+/// Dedicated application coordinator owning workspace drift comparison, approval-gated
+/// bi-directional apply, and intent crash recovery (`WL-5`, `ADR-013`, `ADR-017`, `S2-3`).
+pub struct DriftSyncCoordinator<'a> {
+    config: DriftCoordinatorConfig<'a>,
+}
+
+impl<'a> std::fmt::Debug for DriftSyncCoordinator<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriftSyncCoordinator").finish()
+    }
+}
+
+impl<'a> DriftSyncCoordinator<'a> {
+    pub(crate) fn new(deps: DriftSyncDepsWithoutIo<'a>) -> Self {
+        Self { config: deps }
+    }
+
+    pub fn from_config(config: DriftCoordinatorConfig<'a>) -> Self {
+        Self { config }
+    }
+
+    pub(crate) fn drift_deps(
+        &self,
+        iac_reader: &'a dyn WorkspaceIacReader,
+        iac_writer: Option<&'a dyn WorkspaceIacWriter>,
+    ) -> DriftSyncDeps<'a> {
         DriftSyncDeps {
-            runs: self.runs.as_ref(),
-            docs: self.docs.as_ref(),
-            versions: self.versions.as_ref(),
-            audit: self.audit.as_ref(),
-            policy: self.policy.as_ref(),
-            verifier: self.verifier.as_ref(),
-            catalog: &self.catalog,
-            workspace_iac: iac,
-            drift_intents: self.drift_intents.as_deref(),
-            entropy: self.entropy.as_ref(),
-            workspace_lease: self.workspace_lease.as_deref(),
+            proposal_lifecycle: self.config.proposal_lifecycle,
+            doc_reads: self.config.doc_reads,
+            doc_writes: self.config.doc_writes,
+            history_cursor: self.config.history_cursor,
+            versions: self.config.versions,
+            audit: self.config.audit,
+            policy: self.config.policy,
+            verifier: self.config.verifier,
+            catalog: self.config.catalog,
+            iac_reader,
+            iac_writer,
+            drift_intents: self.config.drift_intents,
+            entropy: self.config.entropy,
+            audit_seq: self.config.audit_seq,
+            workspace_lease: self.config.workspace_lease,
+        }
+    }
+
+    fn acquire_write_lease(
+        &self,
+        owner: &str,
+        now_epoch_secs: u64,
+    ) -> Result<Option<WorkspaceLeaseGuard>, ApplicationError> {
+        match self.config.workspace_lease {
+            Some(lease) => lease
+                .try_acquire_write_lease(owner, now_epoch_secs, DEFAULT_WORKSPACE_LEASE_TTL_SECS)
+                .map(Some)
+                .map_err(ApplicationError::Port),
+            None => Ok(None),
         }
     }
 
     pub fn compare_drift_from_workspace_path(
         &self,
-        iac: &dyn WorkspaceIacFilePort,
+        iac_reader: &'a dyn WorkspaceIacReader,
         req: &DriftComparePathRequest,
     ) -> Result<DriftComparePathOutcome, ApplicationError> {
         self.compare_drift_directional_from_workspace_path(
-            iac,
+            iac_reader,
             &DriftCompareDirectionalRequest {
                 base: req.clone(),
                 direction: None,
@@ -172,40 +246,71 @@ impl RuntimeRunService {
 
     pub fn compare_drift_directional_from_workspace_path(
         &self,
-        iac: &dyn WorkspaceIacFilePort,
+        iac_reader: &'a dyn WorkspaceIacReader,
         req: &DriftCompareDirectionalRequest,
     ) -> Result<DriftComparePathOutcome, ApplicationError> {
         let _lease =
             self.acquire_write_lease(&req.base.actor.audit_label(), req.base.now_epoch_secs)?;
-        compare::compare_workspace_path_directional(&self.drift_deps(iac), req)
+        compare::compare_workspace_path_directional(&self.drift_deps(iac_reader, None), req)
     }
 
     pub fn apply_drift_sync(
         &self,
-        iac: &dyn WorkspaceIacFilePort,
+        iac_reader: &'a dyn WorkspaceIacReader,
+        iac_writer: &'a dyn WorkspaceIacWriter,
         req: &DriftSyncApplyRequest,
     ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
-        apply::apply_drift_sync(&self.drift_deps(iac), req)
+        apply::apply_drift_sync(&self.drift_deps(iac_reader, Some(iac_writer)), req)
     }
 
     pub(crate) fn apply_drift_sync_with_lease(
         &self,
-        iac: &dyn WorkspaceIacFilePort,
+        iac_reader: &'a dyn WorkspaceIacReader,
+        iac_writer: &'a dyn WorkspaceIacWriter,
         req: &DriftSyncApplyRequest,
         lease: Option<&WorkspaceLeaseGuard>,
     ) -> Result<DriftSyncApplyOutcome, ApplicationError> {
-        apply::apply_drift_sync_with_lease(&self.drift_deps(iac), req, lease)
+        apply::apply_drift_sync_with_lease(
+            &self.drift_deps(iac_reader, Some(iac_writer)),
+            req,
+            lease,
+        )
     }
 
     pub fn recover_drift_sync_intents(
         &self,
-        iac: &dyn WorkspaceIacFilePort,
+        iac_reader: &'a dyn WorkspaceIacReader,
         now_epoch_secs: u64,
         limit: usize,
     ) -> Result<DriftRecoveryOutcome, ApplicationError> {
-        recovery::recover_pending_drift_intents(&self.drift_deps(iac), now_epoch_secs, limit)
+        recovery::recover_pending_drift_intents(
+            &self.drift_deps(iac_reader, None),
+            now_epoch_secs,
+            limit,
+        )
+    }
+
+    /// Compares pasted IaC content against a document, optionally renders preview layouts, and
+    /// persists an approval-gated `drift_sync_proposal` preserving the `w_p0_5` token contract (`S2-7`).
+    pub fn create_web_drift_comparison_proposal(
+        &self,
+        req: &WebDriftCompareRequest,
+    ) -> Result<WebDriftCompareOutcome, ApplicationError> {
+        let _lease = self.acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
+        compare::compare_and_create_web_proposal(&self.config, req)
+    }
+
+    /// Compares pasted IaC content against a document and includes rendered preview diagram layouts (`S2-7`).
+    pub fn compare_drift_with_preview_diagram(
+        &self,
+        mut req: WebDriftCompareRequest,
+    ) -> Result<WebDriftCompareOutcome, ApplicationError> {
+        req.include_preview_diagram = true;
+        self.create_web_drift_comparison_proposal(&req)
     }
 }
+
+pub(crate) type DriftSyncDepsWithoutIo<'a> = DriftCoordinatorConfig<'a>;
 
 pub(crate) fn sha256_prefixed(bytes: &[u8]) -> String {
     let mut h = Sha256::new();

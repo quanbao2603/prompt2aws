@@ -8,15 +8,17 @@ use p2a_schema::ValidationReport;
 use p2a_security_core::Redactor;
 use p2a_validator::ArchitectureValidator;
 
+use crate::budget::{
+    compute_effective_long_spec_budget, EffectiveLongSpecBudget, MonotonicBudgetTracker, RunClock,
+};
 use crate::context::select_catalog_hints_for_request;
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::{
-    compute_effective_long_spec_budget, HealLoopState, HealRunCtx, MonotonicBudgetTracker,
-    MonotonicClock, SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
+    HealLoopState, HealRunCtx, SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
     MAX_ALLOWED_HEAL_ROUNDS,
 };
-use crate::long_spec::{analyze_spec, validate_mode_admission};
 use crate::progress::{AiProgressEvent, AiProgressStage};
+use crate::spec::{analyze_spec, validate_mode_admission};
 
 use repair::execute_round;
 
@@ -112,7 +114,7 @@ pub async fn run_semantic_healing_request(
 
 fn prepare_run_context(
     req: SemanticHealRequest<'_>,
-) -> Result<(HealRunCtx<'_>, crate::healer::EffectiveLongSpecBudget), AiError> {
+) -> Result<(HealRunCtx<'_>, EffectiveLongSpecBudget), AiError> {
     let provider_id = req.provider.provider_id().to_string();
     if req.config.max_heal_rounds == 0 || req.config.max_heal_rounds > MAX_ALLOWED_HEAL_ROUNDS {
         return Err(AiError::InvalidInput {
@@ -174,11 +176,7 @@ fn prepare_run_context(
         effective_max_hints,
         has_images,
     );
-    let clock = req
-        .config
-        .clock
-        .clone()
-        .unwrap_or_else(MonotonicClock::platform_start);
+    let clock = RunClock::from_optional(req.config.clock.as_ref());
 
     Ok((
         HealRunCtx {

@@ -1,18 +1,13 @@
-//! Aggregate application service containers (`AppServices` & pure core `PureAppServices`) (`P0-6`, `P1-3`).
+//! Aggregate application service containers (`AppServices` & pure core `PureAppServices`) (`S2-2`, `P0-6`, `P1-3`).
 //!
 //! `AppServices` is constructed ONCE at the composition root (`p2a-infrastructure::AppContainer`)
-//! and injected into inbound entrypoints (Server, CLI, MCP, Desktop) so handlers never import
-//! concrete outbound adapters or persistence types directly.
-//! `PureAppServices` provides the zero-persistence, zero-network subset for offline execution and pure tests.
+//! and injected into inbound entrypoints (Server, CLI, MCP) via cohesive narrow domain facades.
 
-mod approvals;
-mod approvals_patch;
-mod auth_chat;
-mod facades;
+mod facade_accessors;
+mod ports_bundle;
 mod wiring;
 
-pub use auth_chat::{AuthDeleteOutcome, NewChatTurn};
-pub use wiring::{
-    canonicalize_discovery_target, validate_loopback_http_endpoint, AppServicePortOverrides,
-    AppServicePorts, AppServices, PureAppServices,
-};
+pub use crate::ai_service::NewChatTurn;
+pub use crate::model_profile::AuthDeleteOutcome;
+pub use ports_bundle::{AppServicePortOverrides, AppServicePorts, PureAppServices};
+pub use wiring::{canonicalize_discovery_target, AppServices};

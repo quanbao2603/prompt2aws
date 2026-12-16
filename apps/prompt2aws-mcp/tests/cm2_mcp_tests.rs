@@ -6,11 +6,9 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use p2a_application::render_export_service::{
-    ExportArchitectureRequest, ExportFormat, PngPreviewRequest,
-};
 use p2a_application::{
-    AppServices, DecideProposalCasRequest, ExportArchitectureService, McpProposalDecision,
+    AppServices, DecideProposalCasRequest, ExportArchitectureRequest, ExportFormat,
+    McpProposalDecision, PngPreviewRequest,
 };
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{ApprovalActor, AtomicCancelFlag};
@@ -18,9 +16,6 @@ use p2a_schema::{parse_yaml, ArchitectureDocument};
 use prompt2aws_mcp::protocol::{
     MCP_INITIALIZE_2025_06_18, META_CLIENT_CAPABILITIES_KEY, META_CLIENT_INFO_KEY,
     META_SERVER_INFO_KEY, SUPPORTED_MODERN_PROTOCOL_VERSIONS,
-};
-use prompt2aws_mcp::tools::{
-    ARCHITECT_PROFILE_TOOLS, IAC_PROFILE_TOOLS, MINIMAL_PROFILE_TOOLS, REVIEWER_PROFILE_TOOLS,
 };
 use prompt2aws_mcp::{
     parse_tool_profile, parse_toolset_spec, registered_tools, registered_tools_for_effective,
@@ -58,9 +53,7 @@ fn setup_legacy_session(
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::with_config(services.clone(), writer, None, config);
 
     let init_resp = call_json(
@@ -92,9 +85,7 @@ fn setup_raw_session(
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let session = McpSession::with_config(services.clone(), writer, None, config);
     Ok((session, services, dir))
 }
@@ -125,7 +116,7 @@ fn seed_golden_doc(
 ) -> Result<ArchitectureDocument, Box<dyn std::error::Error>> {
     let mut doc = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = doc_id.to_string();
-    services.save_document(
+    services.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::CliUser,
@@ -247,14 +238,12 @@ fn cm2_m2_1_application_preview_api_vs_strict_export_scale_and_cancel() -> TestR
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let snap = services.catalog.snapshot();
-    let assets = services.catalog.icon_asset_provider();
-    let exporter = ExportArchitectureService::new(&snap);
+    let render_export = services.render_export();
     let doc = parse_yaml(GOLDEN_AWS)?;
 
     // Existing strict export contract `[1.0, 4.0]` MUST NOT weaken!
     let cancel = AtomicCancelFlag::new();
-    let std_err = exporter.export_with_explicit_scale(
+    let std_err = render_export.export_architecture_with_scale(
         &doc,
         &ExportArchitectureRequest {
             format: ExportFormat::Png,
@@ -262,7 +251,6 @@ fn cm2_m2_1_application_preview_api_vs_strict_export_scale_and_cancel() -> TestR
             ..Default::default()
         },
         Some(0.5),
-        &assets,
         &cancel,
     );
     assert!(
@@ -271,13 +259,12 @@ fn cm2_m2_1_application_preview_api_vs_strict_export_scale_and_cancel() -> TestR
     );
 
     // Dedicated preview helper accepts `[0.5, 2.0]` cleanly.
-    let ok = exporter.export_png_preview_cancellable(
+    let ok = render_export.export_png_preview(
         &doc,
         &PngPreviewRequest {
             scale: 0.5,
             ..Default::default()
         },
-        &assets,
         &cancel,
     )?;
     assert!(ok.output.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -285,25 +272,19 @@ fn cm2_m2_1_application_preview_api_vs_strict_export_scale_and_cancel() -> TestR
     assert!(ok.width_px > 0 && ok.height_px > 0);
 
     // Enforces max_pixels ceiling and cancellation.
-    let px_err = exporter.export_png_preview_cancellable(
+    let px_err = render_export.export_png_preview(
         &doc,
         &PngPreviewRequest {
             scale: 1.0,
             max_pixels: Some(128),
             ..Default::default()
         },
-        &assets,
         &cancel,
     );
     assert!(px_err.is_err());
 
     cancel.cancel();
-    let cancel_err = exporter.export_png_preview_cancellable(
-        &doc,
-        &PngPreviewRequest::default(),
-        &assets,
-        &cancel,
-    );
+    let cancel_err = render_export.export_png_preview(&doc, &PngPreviewRequest::default(), &cancel);
     assert!(cancel_err.is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -321,7 +302,10 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
         },
     )?;
     let doc = seed_golden_doc(&services, "preview_doc")?;
-    let audit_before = services.workspace().list_audit_events(None, 200)?.len();
+    let audit_before = services
+        .workspace_policy()
+        .list_audit_events(None, 200)?
+        .len();
 
     let (tool_raw, tool_resp) = call_json_raw(
         &mut ro_session,
@@ -382,7 +366,10 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
         .decode(blob)?
         .starts_with(b"\x89PNG\r\n\x1a\n"));
 
-    let audit_after = services.workspace().list_audit_events(None, 200)?.len();
+    let audit_after = services
+        .workspace_policy()
+        .list_audit_events(None, 200)?
+        .len();
     assert_eq!(
         audit_before, audit_after,
         "visual preview tool/resource MUST NOT write audit_events"
@@ -459,7 +446,7 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
     let mut updated_doc = base_doc.clone();
     updated_doc.meta.title = "Mutated Live Title".to_string();
     updated_doc.document_revision = base_doc.document_revision + 1;
-    rw_services.save_document(
+    rw_services.document_commands().save_document(
         Some(base_doc.document_revision),
         &updated_doc,
         &ApprovalActor::CliUser,
@@ -486,8 +473,9 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
     );
 
     // Decided/rejected proposal MUST be rejected by preview.
-    rw_services.runtime_runs.decide_proposal_cas(
-        DecideProposalCasRequest {
+    rw_services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: pid.clone(),
             document_id: Some("prop_doc".to_string()),
             decision: McpProposalDecision::Reject,
@@ -495,9 +483,7 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
             expected_document_revision: None,
             expected_state_revision: None,
             now_epoch_secs: 1_700_000_020,
-        },
-        None,
-    )?;
+        })?;
     let decided_resp = call_json(
         &mut rw_session,
         json!({
@@ -518,7 +504,7 @@ fn cm2_m2_1_multimodal_tool_and_binary_resource_frame_budget_proposals_and_ladde
 
     // Dense diagram scale ladder test (`scale: 2.0` exceeds 4M pixel limit or frame cap -> scales down).
     let dense_doc = build_dense_doc("dense_doc", 110)?;
-    rw_services.save_document(
+    rw_services.document_commands().save_document(
         None,
         &dense_doc,
         &ApprovalActor::CliUser,
@@ -594,10 +580,11 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
             .into_iter()
             .map(|d| (d.name.clone(), d))
             .collect();
+    let reviewer_tools = ToolProfile::Reviewer.tool_names();
     assert_eq!(by_name.len(), registered_tools().len());
-    assert_eq!(REVIEWER_PROFILE_TOOLS.len(), 14);
-    assert!(!REVIEWER_PROFILE_TOOLS.contains(&"p2a_compare_sources"));
-    assert!(!REVIEWER_PROFILE_TOOLS.contains(&"p2a_compare_workspace_drift"));
+    assert_eq!(reviewer_tools.len(), 14);
+    assert!(!reviewer_tools.contains(&"p2a_compare_sources"));
+    assert!(!reviewer_tools.contains(&"p2a_compare_workspace_drift"));
 
     let (mut rev_session, rev_services, rev_dir) = setup_legacy_session(
         "m2_2_reviewer",
@@ -610,7 +597,7 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
 
     // Check every listed Reviewer tool policy in `find_effective_tool` and verify mutating tools reject `-32601`.
     let all_ts = parse_toolset_spec("all")?;
-    for name in REVIEWER_PROFILE_TOOLS {
+    for name in reviewer_tools {
         let entry = prompt2aws_mcp::find_effective_tool(name, &all_ts, ToolProfile::Reviewer)
             .ok_or_else(|| format!("missing reviewer tool {name}"))?;
         assert_ne!(
@@ -714,10 +701,10 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
     let mut modern_bytes = BTreeMap::new();
     for (profile_str, expected_count) in [
         ("full", registered_tools().len()),
-        ("minimal", MINIMAL_PROFILE_TOOLS.len()),
-        ("reviewer", REVIEWER_PROFILE_TOOLS.len()),
-        ("architect", ARCHITECT_PROFILE_TOOLS.len()),
-        ("iac", IAC_PROFILE_TOOLS.len()),
+        ("minimal", ToolProfile::Minimal.tool_names().len()),
+        ("reviewer", ToolProfile::Reviewer.tool_names().len()),
+        ("architect", ToolProfile::Architect.tool_names().len()),
+        ("iac", ToolProfile::Iac.tool_names().len()),
     ] {
         let prof = parse_tool_profile(profile_str).map_err(|e| format!("bad profile: {e}"))?;
         let (mut s, _, d) = setup_raw_session(
@@ -1193,7 +1180,7 @@ fn cm2_m2_4_completion_complete_bounds_redaction_context_and_no_roots() -> TestR
     for i in 0..55 {
         let mut d = base_template.clone();
         d.meta.id = format!("batch_doc_{i:02}");
-        services.save_document(
+        services.document_commands().save_document(
             None,
             &d,
             &ApprovalActor::CliUser,
@@ -1204,7 +1191,10 @@ fn cm2_m2_4_completion_complete_bounds_redaction_context_and_no_roots() -> TestR
     }
     // Seed workspace IaC file strictly inside workspace.
     std::fs::write(dir.join("vpc_main.tf"), SAMPLE_TF)?;
-    let audit_before = services.workspace().list_audit_events(None, 200)?.len();
+    let audit_before = services
+        .workspace_policy()
+        .list_audit_events(None, 200)?
+        .len();
 
     // 1. Resource completion for document IDs (> 50 matches -> truncated to 50, hasMore = true).
     let comp_docs = call_json(
@@ -1399,7 +1389,10 @@ fn cm2_m2_4_completion_complete_bounds_redaction_context_and_no_roots() -> TestR
     )?;
     assert_eq!(no_roots["error"]["code"], -32601);
 
-    let audit_after = services.workspace().list_audit_events(None, 200)?.len();
+    let audit_after = services
+        .workspace_policy()
+        .list_audit_events(None, 200)?
+        .len();
     assert_eq!(
         audit_before, audit_after,
         "completion/complete MUST write zero DB/audit records"

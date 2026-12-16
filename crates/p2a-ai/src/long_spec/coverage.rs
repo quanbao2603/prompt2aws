@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::long_spec::blueprint::{
     ArchitectureBlueprint, LongSpecProvenance, RequirementPriority, SpecRequirement,
 };
-use crate::long_spec::phrase_matcher::{fold_vietnamese_accents, tokenize_unicode_words};
+use crate::spec::{fold_vietnamese_accents, tokenize_unicode_words};
 
 pub const COVERAGE_POLICY_VERSION: &str = "p2a-coverage/1";
 pub const DEFAULT_COVERAGE_THRESHOLD_PCT: u8 = 85;

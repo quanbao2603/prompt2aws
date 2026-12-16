@@ -4,7 +4,8 @@ use p2a_schema::model::{Container, Node};
 use serde_json::{json, Map, Value};
 
 use super::edge::extract_ref_or_att;
-use crate::hcl_emit::is_placeholder_value;
+use crate::descriptors::{by_cfn_type, AwsResourceKey};
+use crate::model_helpers::is_placeholder_value;
 
 pub(super) fn wire_cfn_containers_relationships(
     resources_map: &Map<String, Value>,
@@ -17,11 +18,11 @@ pub(super) fn wire_cfn_containers_relationships(
     for entry in resources_map.values() {
         let rtype = entry.get("Type").and_then(Value::as_str).unwrap_or("");
         let props = entry.get("Properties").unwrap_or(&Value::Null);
-        match rtype {
-            "AWS::ECS::Service" => {
+        match by_cfn_type(rtype).map(|d| d.key) {
+            Some(AwsResourceKey::EcsService) => {
                 wire_cfn_ecs_service_to_cluster(props, logical_to_id, containers, nodes);
             }
-            "AWS::EKS::Nodegroup" => {
+            Some(AwsResourceKey::EksNodeGroup) => {
                 wire_cfn_eks_nodegroup(props, logical_to_id, containers, nodes);
             }
             _ => {}
@@ -38,12 +39,12 @@ fn resolve_cfn_container_subnets(
     for (lid, entry) in resources_map {
         let rtype = entry.get("Type").and_then(Value::as_str).unwrap_or("");
         let props = entry.get("Properties").unwrap_or(&Value::Null);
-        let raw_arr = match rtype {
-            "AWS::EKS::Cluster" => props
+        let raw_arr = match by_cfn_type(rtype).map(|d| d.key) {
+            Some(AwsResourceKey::EksCluster) => props
                 .get("ResourcesVpcConfig")
                 .and_then(|v| v.get("SubnetIds"))
                 .and_then(Value::as_array),
-            "AWS::ECS::Service" => props
+            Some(AwsResourceKey::EcsService) => props
                 .get("NetworkConfiguration")
                 .and_then(|v| v.get("AwsvpcConfiguration"))
                 .and_then(|v| v.get("Subnets"))

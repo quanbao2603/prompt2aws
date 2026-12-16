@@ -15,8 +15,8 @@ use p2a_application::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AiRetryAttemptEvent, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, AiRetryAttemptEvent, BoxFuture, CancellationCheck, NetworkState,
     NeverCancelled, PortError, TokenUsage,
 };
 use p2a_schema::{fingerprint_full, parse_yaml};
@@ -63,6 +63,7 @@ impl AiProviderPort for MockAskProvider {
             provider_id: "ask-mock".to_string(),
             model_id: "mock-ask-1".to_string(),
             supports_structured_json: true,
+            supports_streaming: false,
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: 128 * 1024,
@@ -72,30 +73,27 @@ impl AiProviderPort for MockAskProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
+            }
+            if hooks.require_streaming {
+                return Err(PortError::not_supported(
+                    "ask-mock does not support streaming",
+                ));
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             if let Ok(mut guard) = self.seen_requests.lock() {
                 guard.push(request.clone());
             }
             if self.emit_retry {
-                if let Some(obs) = observer.as_ref() {
+                if let Some(obs) = hooks.observer.as_ref() {
                     obs.on_retry(&AiRetryAttemptEvent {
                         attempt: 1,
                         max_attempts: 5,
@@ -160,6 +158,7 @@ fn ask_rejects_oversized_and_blank_prompts_before_provider_call() -> TestResult 
         &base_ask_request("   \n\t ".to_string()),
         &NeverCancelled,
         &NoopProgressSink,
+        None,
     ))
     .ok_or("future pending")?
     .err()
@@ -173,6 +172,7 @@ fn ask_rejects_oversized_and_blank_prompts_before_provider_call() -> TestResult 
         &base_ask_request(oversized),
         &NeverCancelled,
         &NoopProgressSink,
+        None,
     ))
     .ok_or("future pending")?
     .err()
@@ -214,6 +214,7 @@ fn ask_redacts_secrets_omits_coordinates_never_mutates_doc_and_streams_retries()
         &base_ask_request("Explain ingress using key sk-ask-secret-1234567890abcdef".to_string()),
         &NeverCancelled,
         &sink,
+        None,
     ))
     .ok_or("future pending")??;
 
@@ -269,6 +270,7 @@ fn ask_respects_page_not_found_and_cancellation() -> TestResult {
         &req,
         &NeverCancelled,
         &NoopProgressSink,
+        None,
     ))
     .ok_or("future pending")?;
     assert!(matches!(
@@ -283,6 +285,7 @@ fn ask_respects_page_not_found_and_cancellation() -> TestResult {
         &base_ask_request("What is in this page?".to_string()),
         &cancel,
         &NoopProgressSink,
+        None,
     ))
     .ok_or("future pending")?;
     assert!(matches!(cancelled, Err(ApplicationError::Ai(_))));

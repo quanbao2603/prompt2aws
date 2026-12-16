@@ -1,10 +1,11 @@
-import type { LocalCanvasApiPort } from "../api/client";
+import { MAX_IMPORT_BYTES } from "../api/limits";
+import type { DocumentApiPort, DriftSyncApiPort } from "../api/client";
 import type { DocumentSummary, WorkbenchTab } from "../api/types";
 import type { IacImportPreviewState } from "../components/IacImportPreviewModal";
-import { classifyImportFile, MAX_IMPORT_BYTES } from "./importClassifier";
+import { classifyImportFile } from "./importClassifier";
 
 export interface ImportWorkflowContext {
-  api: LocalCanvasApiPort;
+  api: DocumentApiPort & Pick<DriftSyncApiPort, "importIacPreview">;
   documents: DocumentSummary[];
   refreshAll: (preferredDocId?: string) => Promise<void>;
   onSwitchTab: (tab: WorkbenchTab) => void;

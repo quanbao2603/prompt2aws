@@ -1,17 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use p2a_schema::{ArchitecturePage, ContainerKind, EdgeRelation, Node};
+use p2a_schema::{ContainerKind, Node};
 use serde_json::{json, Map, Value};
 
 use super::cfn_logical_id;
 use super::edge::{build_cfn_apigw, build_cfn_cloudfront, build_cfn_waf, CfnExtraCtx};
 use super::resources::wrap_cfn_resource;
-use crate::hcl_emit::{
-    is_placeholder_value, node_bool_arg, node_str_arg, node_str_list_arg, node_u64_arg,
-    node_val_arg, resolve_subnet_az_key,
-};
+use crate::descriptors::{by_cfn_type, is_bedrock_tf_type, AwsResourceKey, CfnResourceTemplate};
 use crate::hygiene::redact_untrusted_text;
-use crate::mapping::find_ancestor_vpc;
+use crate::model_helpers::{
+    find_ancestor_vpc, is_placeholder_value, node_bool_arg, node_str_arg, node_str_list_arg,
+    node_u64_arg, node_val_arg, resolve_subnet_az_key,
+};
 use crate::types::IacWarning;
 
 pub(super) fn emit_cfn_edge_genai_container_node(
@@ -21,11 +21,13 @@ pub(super) fn emit_cfn_edge_genai_container_node(
     cfn_type: &str,
     deps: Option<&BTreeSet<String>>,
 ) -> Option<Value> {
-    match cfn_type {
-        "AWS::CloudFront::Distribution" => Some(build_cfn_cloudfront(ctx, node, lid, deps)),
-        "AWS::ApiGatewayV2::Api" => Some(build_cfn_apigw(ctx, node, lid, deps)),
-        "AWS::WAFv2::WebACL" => Some(build_cfn_waf(node, deps)),
-        "AWS::EKS::Cluster" | "AWS::ECS::Cluster" | "AWS::ECS::Service" => {
+    match by_cfn_type(cfn_type).map(|d| d.default_resource_props.cfn) {
+        Some(CfnResourceTemplate::CloudFrontDistribution) => {
+            Some(build_cfn_cloudfront(ctx, node, lid, deps))
+        }
+        Some(CfnResourceTemplate::ApiGatewayV2) => Some(build_cfn_apigw(ctx, node, lid, deps)),
+        Some(CfnResourceTemplate::WafV2WebAcl) => Some(build_cfn_waf(node, deps)),
+        Some(CfnResourceTemplate::ContainerWorkload) => {
             Some(build_cfn_container_node(ctx, node, lid, cfn_type, deps))
         }
         _ => None,
@@ -36,11 +38,14 @@ pub(super) fn emit_cfn_bedrock_nodes(
     ctx: &mut CfnExtraCtx<'_>,
     bedrock_targets: &BTreeSet<String>,
 ) {
+    let guardrail_cfn = AwsResourceKey::BedrockGuardrail
+        .cfn_type()
+        .unwrap_or_default();
     for node in &ctx.page.topology.nodes {
         let is_mapped = ctx
             .node_tf_type
             .get(&node.id)
-            .is_some_and(|t| t.starts_with("aws_bedrock_"));
+            .is_some_and(|t| is_bedrock_tf_type(t));
         if !bedrock_targets.contains(&node.id) && !is_mapped {
             continue;
         }
@@ -105,10 +110,10 @@ pub(super) fn emit_cfn_bedrock_nodes(
                 }
                 ctx.resources.insert(
                     gr_lid.clone(),
-                    wrap_cfn_resource("AWS::Bedrock::Guardrail", props, None),
+                    wrap_cfn_resource(guardrail_cfn, props, None),
                 );
                 ctx.mapped_resources
-                    .push(format!("AWS::Bedrock::Guardrail.{gr_lid}"));
+                    .push(format!("{guardrail_cfn}.{gr_lid}"));
             }
         } else if gr_enabled == Some(true) {
             ctx.warnings.push(IacWarning {
@@ -191,8 +196,8 @@ fn build_cfn_container_node(
 
     let desired_count = node_u64_arg(node, &["desired_count"]);
     let mut props = Map::new();
-    match cfn_type {
-        "AWS::EKS::Cluster" => {
+    match by_cfn_type(cfn_type).map(|d| d.key) {
+        Some(AwsResourceKey::EksCluster) => {
             props.insert(
                 "Name".to_string(),
                 json!(redact_untrusted_text(&node.label)),
@@ -203,11 +208,12 @@ fn build_cfn_container_node(
                 json!({ "SubnetIds": final_subnets }),
             );
             if let Some(dc) = desired_count {
+                let ng_cfn = AwsResourceKey::EksNodeGroup.cfn_type().unwrap_or_default();
                 let ng_lid = cfn_logical_id("EksNodegroup", &node.id, ctx.used_ids);
                 ctx.resources.insert(
                     ng_lid.clone(),
                     json!({
-                        "Type": "AWS::EKS::Nodegroup",
+                        "Type": ng_cfn,
                         "Properties": {
                             "ClusterName": { "Ref": lid },
                             "NodeRole": "<attach-eks-node-role-arn>",
@@ -216,16 +222,16 @@ fn build_cfn_container_node(
                         }
                     }),
                 );
-                ctx.mapped_resources
-                    .push(format!("AWS::EKS::Nodegroup.{ng_lid}"));
+                ctx.mapped_resources.push(format!("{ng_cfn}.{ng_lid}"));
             }
         }
-        "AWS::ECS::Cluster" => {
+        Some(AwsResourceKey::EcsCluster) => {
             props.insert(
                 "ClusterName".to_string(),
                 json!(redact_untrusted_text(&node.label)),
             );
             if desired_count.is_some() || !final_subnets.is_empty() {
+                let svc_cfn = AwsResourceKey::EcsService.cfn_type().unwrap_or_default();
                 let svc_lid = cfn_logical_id("EcsService", &node.id, ctx.used_ids);
                 let mut svc_props = Map::new();
                 svc_props.insert("Cluster".to_string(), json!({ "Ref": lid }));
@@ -241,10 +247,9 @@ fn build_cfn_container_node(
                 }
                 ctx.resources.insert(
                     svc_lid.clone(),
-                    json!({ "Type": "AWS::ECS::Service", "Properties": svc_props }),
+                    json!({ "Type": svc_cfn, "Properties": svc_props }),
                 );
-                ctx.mapped_resources
-                    .push(format!("AWS::ECS::Service.{svc_lid}"));
+                ctx.mapped_resources.push(format!("{svc_cfn}.{svc_lid}"));
             }
         }
         _ => {
@@ -261,66 +266,4 @@ fn build_cfn_container_node(
         }
     }
     wrap_cfn_resource(cfn_type, props, deps)
-}
-
-pub(super) fn find_cfn_peer<'a>(
-    page: &'a ArchitecturePage,
-    node_tf_type: &BTreeMap<String, String>,
-    elem_to_logical: &'a BTreeMap<String, String>,
-    node_id: &str,
-    target_tf: &str,
-    prefer_outgoing: bool,
-) -> Option<(&'a Node, &'a str)> {
-    for e in &page.topology.edges {
-        if e.from == node_id && node_tf_type.get(&e.to).map(String::as_str) == Some(target_tf) {
-            let n = page.topology.nodes.iter().find(|n| n.id == e.to)?;
-            let l = elem_to_logical.get(&e.to).map(String::as_str)?;
-            return Some((n, l));
-        }
-        if !prefer_outgoing
-            && e.to == node_id
-            && node_tf_type.get(&e.from).map(String::as_str) == Some(target_tf)
-        {
-            let n = page.topology.nodes.iter().find(|n| n.id == e.from)?;
-            let l = elem_to_logical.get(&e.from).map(String::as_str)?;
-            return Some((n, l));
-        }
-    }
-    if prefer_outgoing {
-        for e in &page.topology.edges {
-            if e.to == node_id && node_tf_type.get(&e.from).map(String::as_str) == Some(target_tf) {
-                let n = page.topology.nodes.iter().find(|n| n.id == e.from)?;
-                let l = elem_to_logical.get(&e.from).map(String::as_str)?;
-                return Some((n, l));
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn find_cfn_auth_peer<'a>(
-    page: &'a ArchitecturePage,
-    node_tf_type: &BTreeMap<String, String>,
-    elem_to_logical: &'a BTreeMap<String, String>,
-    node_id: &str,
-    target_tf: &str,
-) -> Option<(&'a Node, &'a str)> {
-    for e in &page.topology.edges {
-        if e.relation != Some(EdgeRelation::Auth) {
-            continue;
-        }
-        let peer_id = if e.from == node_id {
-            &e.to
-        } else if e.to == node_id {
-            &e.from
-        } else {
-            continue;
-        };
-        if node_tf_type.get(peer_id).map(String::as_str) == Some(target_tf) {
-            let n = page.topology.nodes.iter().find(|n| n.id == *peer_id)?;
-            let l = elem_to_logical.get(peer_id).map(String::as_str)?;
-            return Some((n, l));
-        }
-    }
-    None
 }

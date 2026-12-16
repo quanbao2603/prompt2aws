@@ -1,10 +1,11 @@
 //! BYOK secret store implementations: environment variables, in-memory (tests), and layered lookup.
 
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use p2a_ports::{
-    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,
+    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretReader, SecretString,
+    SecretWriter,
 };
 
 /// Environment-variable backed BYOK secret store.
@@ -52,7 +53,7 @@ impl EnvSecretStore {
     }
 }
 
-impl SecretStore for EnvSecretStore {
+impl SecretReader for EnvSecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         for var in self.candidate_env_vars(key) {
             if let Ok(val) = std::env::var(&var) {
@@ -62,18 +63,6 @@ impl SecretStore for EnvSecretStore {
             }
         }
         Ok(None)
-    }
-
-    fn set_secret(&self, _key: &SecretKey, _value: &SecretString) -> Result<(), PortError> {
-        Err(PortError::not_supported(
-            "EnvSecretStore is read-only; configure environment variables or use an OS keyring store",
-        ))
-    }
-
-    fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
-        Err(PortError::not_supported(
-            "EnvSecretStore is read-only; unset environment variables externally",
-        ))
     }
 }
 
@@ -89,7 +78,7 @@ impl InMemorySecretStore {
     }
 }
 
-impl SecretStore for InMemorySecretStore {
+impl SecretReader for InMemorySecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         let guard = self.entries.read().map_err(|_| {
             PortError::new(
@@ -101,10 +90,16 @@ impl SecretStore for InMemorySecretStore {
         })?;
         Ok(guard
             .get(&(key.service.clone(), key.account.clone()))
+            .filter(|s| !s.expose_secret().trim().is_empty())
             .cloned())
     }
+}
 
+impl SecretWriter for InMemorySecretStore {
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
+        if value.expose_secret().trim().is_empty() {
+            return Err(PortError::invalid_input("secret value must not be empty"));
+        }
         let mut guard = self.entries.write().map_err(|_| {
             PortError::new(
                 port_error_codes::INTERNAL,
@@ -131,33 +126,56 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
-/// Chains multiple `SecretStore` layers in priority order (e.g. keyring -> env).
+/// Chains prioritized secret readers (e.g. keyring -> env) and writable secret writers (`ADR-023`).
 #[derive(Default)]
 pub struct LayeredSecretStore {
-    stores: Vec<Box<dyn SecretStore>>,
+    readers: Vec<Arc<dyn SecretReader>>,
+    writers: Vec<Arc<dyn SecretWriter>>,
 }
 
 impl std::fmt::Debug for LayeredSecretStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LayeredSecretStore")
-            .field("layer_count", &self.stores.len())
+            .field("reader_count", &self.readers.len())
+            .field("writer_count", &self.writers.len())
             .finish()
     }
 }
 
 impl LayeredSecretStore {
-    pub fn new(stores: Vec<Box<dyn SecretStore>>) -> Self {
-        Self { stores }
+    /// Constructs a layered secret store from explicit read and write chains.
+    pub fn new(readers: Vec<Arc<dyn SecretReader>>, writers: Vec<Arc<dyn SecretWriter>>) -> Self {
+        Self { readers, writers }
+    }
+
+    /// Appends a read-write secret store layer to both reader and writer chains.
+    pub fn with_read_write<T: SecretReader + SecretWriter + 'static>(
+        mut self,
+        layer: Arc<T>,
+    ) -> Self {
+        self.readers
+            .push(Arc::clone(&layer) as Arc<dyn SecretReader>);
+        self.writers.push(layer as Arc<dyn SecretWriter>);
+        self
+    }
+
+    /// Appends a read-only secret store layer (such as `EnvSecretStore`) to the reader chain.
+    pub fn with_read_only<T: SecretReader + 'static>(mut self, layer: Arc<T>) -> Self {
+        self.readers.push(layer as Arc<dyn SecretReader>);
+        self
     }
 }
 
-impl SecretStore for LayeredSecretStore {
+impl SecretReader for LayeredSecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
+        let mut had_success = false;
         let mut last_err: Option<PortError> = None;
-        for store in &self.stores {
-            match store.get_secret(key) {
+        for reader in &self.readers {
+            match reader.get_secret(key) {
                 Ok(Some(secret)) => return Ok(Some(secret)),
-                Ok(None) => continue,
+                Ok(None) => {
+                    had_success = true;
+                }
                 Err(err) => {
                     // Gracefully fall through (e.g. headless CI without OS keyring daemon)
                     // so lower-priority layers like EnvSecretStore still resolve credentials.
@@ -165,43 +183,37 @@ impl SecretStore for LayeredSecretStore {
                 }
             }
         }
-        if let Some(err) = last_err {
-            // Only surface error if all layers failed and none succeeded cleanly.
-            if self.stores.len() == 1 {
+        if !had_success {
+            if let Some(err) = last_err {
                 return Err(err);
             }
         }
         Ok(None)
     }
+}
 
+impl SecretWriter for LayeredSecretStore {
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
-        if let Some(primary) = self.stores.first() {
+        if let Some(primary) = self.writers.first() {
             primary.set_secret(key, value)
         } else {
-            Err(PortError::not_configured("no secret store configured"))
+            Err(PortError::not_supported(
+                "no writable secret store configured",
+            ))
         }
     }
 
     fn delete_secret(&self, key: &SecretKey) -> Result<(), PortError> {
-        if self.stores.is_empty() {
-            return Err(PortError::not_configured("no secret store configured"));
+        if self.writers.is_empty() {
+            return Err(PortError::not_supported(
+                "no writable secret store configured",
+            ));
         }
-        let mut deleted_or_absent = false;
         let mut first_failure: Option<PortError> = None;
-        let mut first_unsupported: Option<PortError> = None;
-        for store in &self.stores {
-            match store.delete_secret(key) {
-                Ok(()) => {
-                    deleted_or_absent = true;
-                }
-                Err(err) if err.category == PortErrorCategory::NotFound => {
-                    deleted_or_absent = true;
-                }
-                Err(err) if err.category == PortErrorCategory::NotSupported => {
-                    if first_unsupported.is_none() {
-                        first_unsupported = Some(err);
-                    }
-                }
+        for writer in &self.writers {
+            match writer.delete_secret(key) {
+                Ok(()) => {}
+                Err(err) if err.category == PortErrorCategory::NotFound => {}
                 Err(err) => {
                     if first_failure.is_none() {
                         first_failure = Some(err);
@@ -212,10 +224,6 @@ impl SecretStore for LayeredSecretStore {
         if let Some(err) = first_failure {
             return Err(err);
         }
-        if deleted_or_absent {
-            return Ok(());
-        }
-        Err(first_unsupported
-            .unwrap_or_else(|| PortError::not_configured("no writable secret store configured")))
+        Ok(())
     }
 }

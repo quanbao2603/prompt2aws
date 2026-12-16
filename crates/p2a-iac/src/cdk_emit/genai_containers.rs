@@ -1,18 +1,18 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use p2a_schema::{ArchitecturePage, ContainerKind, EdgeRelation, Node};
+use p2a_schema::{ContainerKind, Node};
 
 use super::constructs::{pascal_ident, sanitize_ts_string, unique_ts_var};
 use super::edge::{
     emit_cdk_apigw, emit_cdk_cloudfront, emit_cdk_cognito, emit_cdk_waf, CdkExtraCtx,
 };
-use crate::hcl_emit::{
-    is_placeholder_value, node_bool_arg, node_str_arg, node_str_list_arg, node_u64_arg,
-    node_val_arg, resolve_subnet_az_key,
-};
+use crate::descriptors::{by_tf_type, is_bedrock_tf_type, AwsResourceKey, CdkTemplateKind};
 use crate::hygiene::redact_untrusted_text;
-use crate::mapping::find_ancestor_vpc;
+use crate::model_helpers::{
+    find_ancestor_vpc, is_placeholder_value, node_bool_arg, node_str_arg, node_str_list_arg,
+    node_u64_arg, node_val_arg, resolve_subnet_az_key,
+};
 use crate::types::IacWarning;
 
 pub(super) fn emit_cdk_edge_genai_container_node(
@@ -23,24 +23,27 @@ pub(super) fn emit_cdk_edge_genai_container_node(
     var: &str,
     vpc_var: Option<&str>,
 ) -> bool {
-    match tf_type {
-        "aws_cloudfront_distribution" => {
+    match by_tf_type(tf_type)
+        .and_then(|d| d.cdk_construct)
+        .map(|c| c.template)
+    {
+        Some(CdkTemplateKind::CloudFrontDistribution) => {
             emit_cdk_cloudfront(ctx, body, node, var);
             true
         }
-        "aws_apigatewayv2_api" => {
+        Some(CdkTemplateKind::ApiGatewayV2) => {
             emit_cdk_apigw(ctx, body, node, var);
             true
         }
-        "aws_wafv2_web_acl" => {
+        Some(CdkTemplateKind::WafV2WebAcl) => {
             emit_cdk_waf(ctx, body, node, var);
             true
         }
-        "aws_cognito_user_pool" => {
+        Some(CdkTemplateKind::CognitoUserPool) => {
             emit_cdk_cognito(ctx, body, node, var);
             true
         }
-        "aws_ecs_cluster" | "aws_ecs_service" | "aws_ecs_task_definition" | "aws_eks_cluster" => {
+        Some(CdkTemplateKind::ContainerWorkload) => {
             emit_cdk_container_node(ctx, body, node, tf_type, var, vpc_var);
             true
         }
@@ -57,7 +60,7 @@ pub(super) fn emit_cdk_bedrock_nodes(
         let is_mapped = ctx
             .node_tf_type
             .get(&node.id)
-            .is_some_and(|t| t.starts_with("aws_bedrock_"));
+            .is_some_and(|t| is_bedrock_tf_type(t));
         if !bedrock_targets.contains(&node.id) && !is_mapped {
             continue;
         }
@@ -195,7 +198,7 @@ fn emit_cdk_container_node(
         });
     }
     let desired = node_u64_arg(node, &["desired_count"]);
-    if tf_type == "aws_eks_cluster" {
+    if by_tf_type(tf_type).map(|d| d.key) == Some(AwsResourceKey::EksCluster) {
         ctx.imports.insert("aws_eks as eks");
         let subs = subnets_expr.unwrap_or_else(|| "[]".to_string());
         let _ = writeln!(
@@ -243,66 +246,4 @@ fn emit_cdk_container_node(
                 .push(format!("cdk:ecs.CfnService.{}", node.id));
         }
     }
-}
-
-pub(super) fn find_cdk_peer<'a>(
-    page: &'a ArchitecturePage,
-    node_tf_type: &BTreeMap<String, String>,
-    node_var_by_id: &'a BTreeMap<String, String>,
-    node_id: &str,
-    target_tf: &str,
-    prefer_outgoing: bool,
-) -> Option<(&'a Node, &'a str)> {
-    for e in &page.topology.edges {
-        if e.from == node_id && node_tf_type.get(&e.to).map(String::as_str) == Some(target_tf) {
-            let n = page.topology.nodes.iter().find(|n| n.id == e.to)?;
-            let v = node_var_by_id.get(&e.to).map(String::as_str)?;
-            return Some((n, v));
-        }
-        if !prefer_outgoing
-            && e.to == node_id
-            && node_tf_type.get(&e.from).map(String::as_str) == Some(target_tf)
-        {
-            let n = page.topology.nodes.iter().find(|n| n.id == e.from)?;
-            let v = node_var_by_id.get(&e.from).map(String::as_str)?;
-            return Some((n, v));
-        }
-    }
-    if prefer_outgoing {
-        for e in &page.topology.edges {
-            if e.to == node_id && node_tf_type.get(&e.from).map(String::as_str) == Some(target_tf) {
-                let n = page.topology.nodes.iter().find(|n| n.id == e.from)?;
-                let v = node_var_by_id.get(&e.from).map(String::as_str)?;
-                return Some((n, v));
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn find_cdk_auth_peer<'a>(
-    page: &'a ArchitecturePage,
-    node_tf_type: &BTreeMap<String, String>,
-    node_var_by_id: &'a BTreeMap<String, String>,
-    node_id: &str,
-    target_tf: &str,
-) -> Option<(&'a Node, &'a str)> {
-    for e in &page.topology.edges {
-        if e.relation != Some(EdgeRelation::Auth) {
-            continue;
-        }
-        let pid = if e.from == node_id {
-            &e.to
-        } else if e.to == node_id {
-            &e.from
-        } else {
-            continue;
-        };
-        if node_tf_type.get(pid).map(String::as_str) == Some(target_tf) {
-            let n = page.topology.nodes.iter().find(|n| n.id == *pid)?;
-            let v = node_var_by_id.get(pid).map(String::as_str)?;
-            return Some((n, v));
-        }
-    }
-    None
 }

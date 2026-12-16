@@ -224,7 +224,7 @@ fn c_p0_1_handoff_tests() -> TestResult {
         doc.meta.id = "d1".to_string();
         doc.document_revision = 0;
         let now = now_secs()?;
-        container.services.save_document(
+        container.services.document_commands().save_document(
             None,
             &doc,
             &ApprovalActor::CliUser,
@@ -309,7 +309,7 @@ fn c_p0_2_human_output_tests() -> TestResult {
         doc.meta.id = "doc-human".to_string();
         doc.document_revision = 0;
         let now = now_secs()?;
-        container.services.save_document(
+        container.services.document_commands().save_document(
             None,
             &doc,
             &ApprovalActor::CliUser,
@@ -322,7 +322,8 @@ fn c_p0_2_human_output_tests() -> TestResult {
         patched.meta.title = "Patched Title".to_string();
         container
             .services
-            .runtime_runs
+            .proposal_workflow()
+            .dispatch()
             .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
                 proposal_id: "prop_human_1".to_string(),
                 document_id: "doc-human".to_string(),

@@ -16,9 +16,9 @@ use p2a_ai::long_spec::{run_long_spec_synthesis, LongSpecMode, LongSpecSynthesis
 use p2a_ai::NoopProgressSink;
 use p2a_catalog::{CatalogAssetMode, CatalogRegistry};
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiImageAttachment,
-    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState,
-    NeverCancelled, PortError, PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiImageAttachment, AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck,
+    NetworkState, NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::catalog::{CatalogIconEntry, GeneratedCatalog};
 use p2a_schema::layout::LayoutOverrides;
@@ -197,6 +197,7 @@ impl AiProviderPort for StubProvider {
             supports_structured_json: true,
             supports_vision: self.supports_vision,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 128 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -204,9 +205,10 @@ impl AiProviderPort for StubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {

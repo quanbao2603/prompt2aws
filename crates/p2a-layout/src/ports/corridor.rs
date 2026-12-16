@@ -146,18 +146,30 @@ pub(crate) fn has_clear_outward_stub(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn best_face_point_with_stub(
-    entity_id: &str,
-    side: PortSide,
-    pinned_permille: Option<u16>,
-    containers: &BTreeMap<String, ContainerGeometry>,
-    nodes: &BTreeMap<String, NodeGeometry>,
-    index: &CorridorObstacleIndex,
-    extra_hard: &[IntRect],
-    clearance: i32,
-    grid: i32,
-) -> (IntPoint, bool) {
+pub(crate) struct FacePointQuery<'a> {
+    pub entity_id: &'a str,
+    pub side: PortSide,
+    pub pinned_permille: Option<u16>,
+    pub containers: &'a BTreeMap<String, ContainerGeometry>,
+    pub nodes: &'a BTreeMap<String, NodeGeometry>,
+    pub index: &'a CorridorObstacleIndex,
+    pub extra_hard: &'a [IntRect],
+    pub clearance: i32,
+    pub grid: i32,
+}
+
+pub(crate) fn best_face_point_with_stub(query: &FacePointQuery<'_>) -> (IntPoint, bool) {
+    let FacePointQuery {
+        entity_id,
+        side,
+        pinned_permille,
+        containers,
+        nodes,
+        index,
+        extra_hard,
+        clearance,
+        grid,
+    } = *query;
     let (fixed_coord, start, end) = side_usable_span(entity_id, side, containers, nodes);
     let len = end.saturating_sub(start).max(0);
     let permille = i64::from(pinned_permille.unwrap_or(500));
@@ -194,16 +206,26 @@ pub(crate) fn best_face_point_with_stub(
     (base_pt, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_corridor(
-    src_pt: IntPoint,
-    src_side: PortSide,
-    dst_pt: IntPoint,
-    dst_side: PortSide,
-    pad: i32,
-    index: &CorridorObstacleIndex,
-    extra_hard: &[IntRect],
-) -> (u32, u32, u32, u32, i64) {
+pub(crate) struct CorridorEvalQuery<'a> {
+    pub src_pt: IntPoint,
+    pub src_side: PortSide,
+    pub dst_pt: IntPoint,
+    pub dst_side: PortSide,
+    pub pad: i32,
+    pub index: &'a CorridorObstacleIndex,
+    pub extra_hard: &'a [IntRect],
+}
+
+pub(crate) fn evaluate_corridor(query: &CorridorEvalQuery<'_>) -> (u32, u32, u32, u32, i64) {
+    let CorridorEvalQuery {
+        src_pt,
+        src_side,
+        dst_pt,
+        dst_side,
+        pad,
+        index,
+        extra_hard,
+    } = *query;
     let (sdx, sdy) = side_delta(src_side);
     let (ddx, ddy) = side_delta(dst_side);
     let p1 = IntPoint::new(

@@ -2,6 +2,8 @@
 
 use p2a_schema::ContainerKind;
 
+use crate::autofix::{security_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -32,11 +34,22 @@ impl WellArchitectedRule for S3PublicAccessRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_s3(n))
+        ctx.all_nodes.iter().any(|(_, n)| is_s3(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(security_fixes::fix_s3_public_access(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_s3(n)) {
+        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_s3(n, ctx.catalog)) {
             match meta_bool(&n.metadata, &["public_access_block", "block_public_access"]) {
                 Some(true) => {}
                 Some(false) => out.push(
@@ -190,8 +203,23 @@ impl WellArchitectedRule for PublicDatabaseRule {
         )
     }
 
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(security_fixes::fix_public_database(ctx))
+    }
+
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (page_id, n) in ctx.all_nodes.iter().filter(|(_, n)| is_rds_or_db(n)) {
+        for (page_id, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_rds_or_db(n, ctx.catalog))
+        {
             let cmap = ctx.container_maps.get(*page_id);
             let in_public =
                 cmap.is_some_and(|m| container_ancestors_public(n.parent.as_deref(), m));

@@ -229,7 +229,14 @@ export const CatalogSidebar: React.FC<CatalogSidebarProps> = ({
     <div className="p2a-panel flex h-full w-full flex-col">
       <div className="flex items-center gap-1 border-b p2a-bdr p2a-bg-s p-1">
         {(["catalog", "outline"] as const).map((t) => (
-          <button key={t} type="button" onClick={() => setTab(t)} className={`p2a-tr flex-1 rounded py-1.5 text-xs font-semibold ${tab === t ? "p2a-panel" : "p2a-muted p2a-htxt"}`}>
+          <button
+            key={t}
+            type="button"
+            data-testid={`panel-tab-${t}`}
+            onClick={() => setTab(t)}
+            className={`p2a-tr inline-flex flex-1 items-center justify-center gap-1.5 rounded py-1.5 text-xs font-semibold ${tab === t ? "p2a-panel" : "p2a-muted p2a-htxt"}`}
+          >
+            {t === "catalog" ? <IcoServer className="h-3.5 w-3.5" /> : <IcoLayers className="h-3.5 w-3.5" />}
             {t === "catalog" ? "AWS Catalog" : `Outline (${(page?.topology?.containers?.length ?? 0) + (page?.topology?.nodes?.length ?? 0)})`}
           </button>
         ))}

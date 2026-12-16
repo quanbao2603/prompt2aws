@@ -41,7 +41,15 @@ fn ollama_request_builder_supports_images_think_false_and_num_ctx() {
     let adapter = OllamaAdapter::new(None, None, Default::default())
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert!(adapter.capabilities().supports_vision);
+    assert!(!adapter.capabilities().supports_vision);
+    let vision_adapter = OllamaAdapter::new(
+        None,
+        Some("llama3.2-vision:11b".to_string()),
+        Default::default(),
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    assert!(vision_adapter.capabilities().supports_vision);
 }
 
 #[test]

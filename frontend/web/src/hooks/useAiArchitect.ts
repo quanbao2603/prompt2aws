@@ -21,6 +21,7 @@ import type {
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
 import type { SelectedElement } from "./useCanvasMutations";
 import type { CaptureConflictFn } from "./useConflictRecovery";
+import type { WorkspaceSessionListener } from "./useWorkspaceSession";
 
 export type AiMode = "ask" | "patch" | "generate";
 
@@ -51,6 +52,7 @@ export interface UseAiArchitectOptions {
   showInfo: (msg: string) => void;
   showError: (err: unknown) => void;
   onRevisionConflict?: CaptureConflictFn;
+  subscribeSessionEvents?: (listener: WorkspaceSessionListener) => () => void;
 }
 
 let aiActionsCache: typeof import("./aiArchitectActions") | null = null;
@@ -59,7 +61,7 @@ const loadAiActions = () =>
 
 export function useAiArchitect({
   api, activeDocId, selected, selectedModelKey, sessionModels,
-  refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onRevisionConflict
+  refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError, onRevisionConflict, subscribeSessionEvents
 }: UseAiArchitectOptions) {
   const [aiMode, setAiMode] = useState<AiMode>("patch");
   const [aiBusy, setAiBusy] = useState(false);
@@ -171,6 +173,21 @@ export function useAiArchitect({
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (!subscribeSessionEvents) return undefined;
+    return subscribeSessionEvents((ev) => {
+      if (ev.type === "doc_loading") {
+        clearProposal();
+      } else if (ev.type === "sse") {
+        if (ev.envelope.event === "ai_progress") {
+          handleSseAiProgress(ev.envelope.data as unknown as AiProgressEvent);
+        } else if (ev.envelope.event === "ai_delta") {
+          handleSseAiDelta(ev.envelope.data as unknown as AiDeltaEvent);
+        }
+      }
+    });
+  }, [subscribeSessionEvents, clearProposal, handleSseAiProgress, handleSseAiDelta]);
 
   const handleRunAiProposal = useCallback(
     async (opts: RunAiProposalInput): Promise<boolean> => {

@@ -14,9 +14,9 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AtomicCancelFlag, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, AtomicCancelFlag, BoxFuture, CancellationCheck, NetworkState, NeverCancelled,
+    PortError, TokenUsage,
 };
 use p2a_schema::{
     ArchitectureDocument, ArchitecturePage, CatalogSnapshotRef, DocumentMeta, FlowDirection, Node,
@@ -69,6 +69,7 @@ impl AiProviderPort for ScriptedMockProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -76,9 +77,10 @@ impl AiProviderPort for ScriptedMockProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -188,15 +190,17 @@ fn three_page_prd_synthesizes_pages_keeps_cross_links_in_metadata_and_audits_cov
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let bp = json!({
@@ -344,15 +348,17 @@ fn malformed_blueprint_falls_back_to_single_page_staged_and_truncation_recovers(
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -654,15 +660,17 @@ fn blueprint_normalization_and_empty_page_synthesis_rejection_work(
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let single_bp = json!({
@@ -818,15 +826,17 @@ fn stage2_forwards_validation_failed_and_conflict_and_recovers_edge_compute_and_
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let bp = json!({
@@ -1013,15 +1023,17 @@ fn stage2_forwards_validation_failed_and_conflict_and_recovers_edge_compute_and_
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 16_384,
                 network_state: NetworkState::LocalOnly,
                 data_residency: "local".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {

@@ -76,9 +76,7 @@ fn setup_mcp4(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::with_config(services.clone(), writer, None, config);
     let init_raw = session
         .handle_line(
@@ -158,6 +156,7 @@ fn mcp4_exact_35_tools_ai_toolset_and_readonly_policy() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(
             None,
             &doc,
@@ -243,6 +242,7 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
         },
     );
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -252,7 +252,7 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
         "https://api.example.com/v1"
     );
     services
-        .models
+        .auth_model()
         .save_profile(
             SaveModelProfileRequest {
                 id: Some("custom_ollama".to_string()),
@@ -308,8 +308,8 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
     assert!(!ask_raw.contains("AKIAIOSFODNN7EXAMPLE"));
     assert_eq!(
         services
-            .workspace()
-            .open_document(&doc.meta.id)
+            .document_queries()
+            .get_document(&doc.meta.id)
             .ok()
             .flatten()
             .map(|d| d.document_revision),
@@ -343,6 +343,7 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
     let edit_pid = sc["proposal_id"].as_str().unwrap_or_default().to_string();
 
     let _ = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: edit_pid.clone(),
             document_id: Some(doc.meta.id.clone()),
@@ -376,8 +377,8 @@ fn mcp4_ask_edit_pin_preservation_models_url_sanitization_and_secret_redaction()
     assert_eq!(committed["result"]["isError"], false);
 
     let updated = services
-        .workspace()
-        .open_document(&doc.meta.id)
+        .document_queries()
+        .get_document(&doc.meta.id)
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());
@@ -402,6 +403,7 @@ fn mcp4_durable_proposal_persistence_on_preview_tools() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -443,6 +445,7 @@ fn mcp4_durable_proposal_persistence_on_preview_tools() {
         .to_string();
 
     let _ = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: iac_pid.clone(),
             document_id: None,
@@ -499,6 +502,7 @@ fn mcp4_durable_proposal_persistence_on_preview_tools() {
         .unwrap_or_default()
         .to_string();
     assert!(services
+        .proposal_workflow()
         .get_proposal_summary(&disc_pid, None, now + 2)
         .is_ok());
 

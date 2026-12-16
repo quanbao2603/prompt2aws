@@ -1,11 +1,15 @@
 //! Online cloud pricing quotes with transparent fallback onto the offline baseline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_ports::{CancellationCheck, CloudPricingPort, PortError, PriceQuote, PriceQuoteRequest};
 use p2a_schema::model::Node;
 use p2a_schema::{canonicalize_document, ArchitectureDocument};
 
+use super::offline::{
+    container_parent_map, resolve_node_quantity, rollup_container_ancestors,
+    shared_resource_dedup_key,
+};
 use super::{
     compare_pricing_reports, estimate_architecture_cost_offline, round2, NodeCostLine,
     OnlinePricingOutcome, PricingEstimateOptions, PricingReport, PRICING_ENGINE_VERSION,
@@ -16,6 +20,7 @@ struct OnlineAccum {
     line_items: Vec<NodeCostLine>,
     totals_by_container: BTreeMap<String, f64>,
     unpriced_node_ids: Vec<String>,
+    unknown_sku_node_ids: BTreeSet<String>,
     live_quoted_nodes: Vec<String>,
     fallback_nodes: Vec<String>,
     total_min: f64,
@@ -26,11 +31,16 @@ struct OnlineAccum {
 }
 
 impl OnlineAccum {
-    fn new(effective_date: String, online_source: String) -> Self {
+    fn new(
+        effective_date: String,
+        online_source: String,
+        unknown_sku_node_ids: BTreeSet<String>,
+    ) -> Self {
         Self {
             line_items: Vec::new(),
             totals_by_container: BTreeMap::new(),
             unpriced_node_ids: Vec::new(),
+            unknown_sku_node_ids,
             live_quoted_nodes: Vec::new(),
             fallback_nodes: Vec::new(),
             total_min: 0.0,
@@ -48,6 +58,7 @@ impl OnlineAccum {
         qty: f64,
         quote: Option<PriceQuote>,
         baseline_by_node: &BTreeMap<&str, &NodeCostLine>,
+        parent_by_container: &BTreeMap<&str, Option<&str>>,
     ) {
         if let Some(q) = quote {
             let est_v = round2(q.monthly_usd_est * qty);
@@ -62,13 +73,13 @@ impl OnlineAccum {
             if !q.source.trim().is_empty() {
                 self.online_source = q.source.clone();
             }
-            if let Some(parent) = &node.parent {
-                let entry = self
-                    .totals_by_container
-                    .entry(parent.clone())
-                    .or_insert(0.0);
-                *entry = round2(*entry + est_v);
-            }
+            self.unknown_sku_node_ids.remove(&node.id);
+            rollup_container_ancestors(
+                node.parent.as_deref(),
+                parent_by_container,
+                est_v,
+                &mut self.totals_by_container,
+            );
             self.live_quoted_nodes.push(node.id.clone());
             self.line_items.push(NodeCostLine {
                 node_id: node.id.clone(),
@@ -86,16 +97,15 @@ impl OnlineAccum {
             self.total_min += base_line.monthly_usd_min;
             self.total_est += base_line.monthly_usd_est;
             self.total_max += base_line.monthly_usd_max;
-            if let Some(parent) = &node.parent {
-                let entry = self
-                    .totals_by_container
-                    .entry(parent.clone())
-                    .or_insert(0.0);
-                *entry = round2(*entry + base_line.monthly_usd_est);
-            }
+            rollup_container_ancestors(
+                node.parent.as_deref(),
+                parent_by_container,
+                base_line.monthly_usd_est,
+                &mut self.totals_by_container,
+            );
             self.fallback_nodes.push(node.id.clone());
             self.line_items.push((*base_line).clone());
-        } else {
+        } else if !self.unknown_sku_node_ids.contains(&node.id) {
             self.unpriced_node_ids.push(node.id.clone());
         }
     }
@@ -144,9 +154,16 @@ pub async fn estimate_online_cost(
     let region = offline_baseline.region.clone();
 
     let mut quote_cache: BTreeMap<String, Option<PriceQuote>> = BTreeMap::new();
+    let mut seen_shared_resources: BTreeSet<String> = BTreeSet::new();
+    let unknown_skus: BTreeSet<String> = offline_baseline
+        .unknown_sku_node_ids
+        .iter()
+        .cloned()
+        .collect();
     let mut acc = OnlineAccum::new(
         offline_baseline.effective_date.clone(),
         format!("online_pricing:{}", pricing_port.provider_kind().as_str()),
+        unknown_skus,
     );
     let baseline_by_node: BTreeMap<&str, &NodeCostLine> = offline_baseline
         .line_items
@@ -154,10 +171,14 @@ pub async fn estimate_online_cost(
         .map(|l| (l.node_id.as_str(), l))
         .collect();
 
-    if let Some(page) = canonical.pages.first() {
+    for page in &canonical.pages {
+        let parent_by_container = container_parent_map(page);
         for node in &page.topology.nodes {
             if cancel.is_cancelled() {
                 return Err(ApplicationError::Port(PortError::cancelled()));
+            }
+            if !seen_shared_resources.insert(shared_resource_dedup_key(node)) {
+                continue;
             }
             let service_key = node
                 .catalog_ref
@@ -165,12 +186,8 @@ pub async fn estimate_online_cost(
                 .map(|c| c.slug.as_str())
                 .unwrap_or(node.id.as_str())
                 .to_string();
-            let qty = node
-                .pricing
-                .as_ref()
-                .and_then(|p| p.quantity)
-                .filter(|q| q.is_finite() && *q > 0.0)
-                .unwrap_or(1.0);
+            let qty =
+                resolve_node_quantity(node.pricing.as_ref().and_then(|p| p.quantity), &node.id)?;
             let instance_hint = node.pricing.as_ref().and_then(|p| p.sku.clone());
             let quote = fetch_cached_quote(
                 pricing_port,
@@ -181,7 +198,14 @@ pub async fn estimate_online_cost(
                 cancel,
             )
             .await?;
-            acc.apply_node_quote(node, service_key, qty, quote, &baseline_by_node);
+            acc.apply_node_quote(
+                node,
+                service_key,
+                qty,
+                quote,
+                &baseline_by_node,
+                &parent_by_container,
+            );
         }
     }
 
@@ -211,7 +235,7 @@ pub async fn estimate_online_cost(
         total_monthly_usd_est: round2(acc.total_est),
         total_monthly_usd_max: round2(acc.total_max),
         unpriced_node_ids: acc.unpriced_node_ids,
-        unknown_sku_node_ids: offline_baseline.unknown_sku_node_ids.clone(),
+        unknown_sku_node_ids: acc.unknown_sku_node_ids.into_iter().collect(),
     };
 
     let discrepancy = compare_pricing_reports(&offline_baseline, &report);
@@ -226,74 +250,9 @@ pub async fn estimate_online_cost(
 }
 
 /// Maps a `p2a-catalog` kebab-case slug (or short alias / canonical PascalCase code) to the
-/// official AWS Price List API `ServiceCode` (`CORE-P0-2`).
+/// official AWS Price List API `ServiceCode` (`CORE-P0-2`, unified SSOT `S3-4`).
 pub fn catalog_slug_to_aws_service_code(slug: &str) -> Option<&'static str> {
-    let trimmed = slug.trim();
-    let leaf = trimmed.rsplit(':').next().unwrap_or(trimmed);
-    match leaf.to_ascii_lowercase().as_str() {
-        "amazon-ec2" | "ec2" | "amazon-ec2-auto-scaling" | "amazonec2" => Some("AmazonEC2"),
-        "amazon-simple-storage-service" | "s3" | "amazons3" => Some("AmazonS3"),
-        "amazon-rds" | "rds" | "amazon-aurora" | "aurora" | "amazonrds" => Some("AmazonRDS"),
-        "aws-lambda" | "lambda" | "awslambda" => Some("AWSLambda"),
-        "amazon-dynamodb" | "dynamodb" | "amazondynamodb" => Some("AmazonDynamoDB"),
-        "amazon-elastic-container-service" | "ecs" | "aws-fargate" | "fargate" | "amazonecs" => {
-            Some("AmazonECS")
-        }
-        "amazon-elastic-kubernetes-service" | "eks" | "amazoneks" => Some("AmazonEKS"),
-        "amazon-elasticache" | "elasticache" | "amazonelasticache" => Some("AmazonElastiCache"),
-        "amazon-api-gateway" | "api-gateway" | "apigateway" | "amazonapigateway" => {
-            Some("AmazonApiGateway")
-        }
-        "amazon-cloudfront" | "cloudfront" | "amazoncloudfront" => Some("AmazonCloudFront"),
-        "amazon-simple-queue-service" | "sqs" | "amazonsqs" => Some("AmazonSQS"),
-        "amazon-simple-notification-service" | "sns" | "amazonsns" => Some("AmazonSNS"),
-        "amazon-eventbridge" | "eventbridge" | "awsevents" => Some("AWSEvents"),
-        "amazon-virtual-private-cloud" | "vpc" | "nat-gateway" | "amazonvpc" => Some("AmazonVPC"),
-        "amazon-bedrock" | "bedrock" | "amazonbedrock" => Some("AmazonBedrock"),
-        "elastic-load-balancing" | "elb" | "alb" | "nlb" | "load-balancing" | "awselb" => {
-            Some("AWSELB")
-        }
-        "aws-step-functions" | "step-functions" | "stepfunctions" | "awsstepfunctions" => {
-            Some("AWSStepFunctions")
-        }
-        "amazon-route-53" | "route-53" | "route53" | "amazonroute53" => Some("AmazonRoute53"),
-        "aws-waf" | "waf" | "awswaf" => Some("awswaf"),
-        "aws-key-management-service" | "kms" | "awskms" => Some("awskms"),
-        "aws-secrets-manager" | "secrets-manager" | "secretsmanager" | "awssecretsmanager" => {
-            Some("AWSSecretsManager")
-        }
-        "amazon-efs" | "efs" | "amazonefs" => Some("AmazonEFS"),
-        "amazon-redshift" | "redshift" | "amazonredshift" => Some("AmazonRedshift"),
-        "amazon-opensearch-service" | "opensearch" | "amazones" => Some("AmazonES"),
-        "amazon-kinesis" | "kinesis" | "amazonkinesis" => Some("AmazonKinesis"),
-        "amazon-kinesis-data-firehose" | "firehose" | "amazonkinesisfirehose" => {
-            Some("AmazonKinesisFirehose")
-        }
-        "aws-glue" | "glue" | "awsglue" => Some("AWSGlue"),
-        "amazon-athena" | "athena" | "amazonathena" => Some("AmazonAthena"),
-        "amazon-cognito" | "cognito" | "amazoncognito" => Some("AmazonCognito"),
-        "aws-appsync" | "appsync" | "awsappsync" => Some("AWSAppSync"),
-        "aws-amplify" | "amplify" | "awsamplify" => Some("AWSAmplify"),
-        "amazon-cloudwatch" | "cloudwatch" | "amazoncloudwatch" => Some("AmazonCloudWatch"),
-        "aws-config" | "config" | "awsconfig" => Some("AWSConfig"),
-        "amazon-elastic-container-registry" | "ecr" | "amazonecr" => Some("AmazonECR"),
-        "aws-codebuild" | "codebuild" => Some("CodeBuild"),
-        "amazon-sagemaker" | "sagemaker" | "amazonsagemaker" => Some("AmazonSageMaker"),
-        "amazon-neptune" | "neptune" | "amazonneptune" => Some("AmazonNeptune"),
-        "amazon-documentdb" | "documentdb" | "amazondocdb" => Some("AmazonDocDB"),
-        "aws-backup" | "backup" | "awsbackup" => Some("AWSBackup"),
-        "aws-database-migration-service" | "dms" | "awsdatabasemigrationservice" => {
-            Some("AWSDatabaseMigrationService")
-        }
-        "aws-transfer-family" | "transfer-family" | "awstransfer" => Some("AWSTransfer"),
-        "amazon-simple-email-service" | "ses" | "amazonses" => Some("AmazonSES"),
-        "aws-iot-core" | "iot-core" | "awsiot" => Some("AWSIoT"),
-        "amazon-guardduty" | "guardduty" | "amazonguardduty" => Some("AmazonGuardDuty"),
-        "amazon-timestream" | "timestream" | "amazontimestream" => Some("AmazonTimestream"),
-        "aws-datasync" | "datasync" | "awsdatasync" => Some("AWSDataSync"),
-        "aws-cloudtrail" | "cloudtrail" | "awscloudtrail" => Some("AWSCloudTrail"),
-        _ => None,
-    }
+    super::rates::lookup_aws_service_code(slug)
 }
 
 async fn fetch_cached_quote(

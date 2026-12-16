@@ -12,15 +12,16 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit};
 
 use crate::protocol::budget::MAX_RESPONSE_BYTES;
-use crate::protocol::dispatch::{is_async_work, QueuedWorkItem};
-use crate::protocol::era::{ProtocolEra, META_SUBSCRIPTION_ID_KEY};
+use crate::protocol::dispatch::is_async_work;
+use crate::protocol::dispatch::QueuedWorkItem;
+use crate::protocol::era::META_SUBSCRIPTION_ID_KEY;
 use crate::protocol::http_bridge::{McpHttpRejection, McpHttpResponse, McpHttpSseItem};
 use crate::protocol::http_bridge_validate::{cap_http_json_reply, reject, ValidatedHttpRpc};
 use crate::protocol::rpc_framing::json_rpc_error_value;
 use crate::protocol::subscriptions::SubscriptionGuard;
 use crate::protocol::subscriptions_parse::{check_subscription_targets_allowed, policy_toolsets};
 use crate::protocol::tool_router::{execute_work_async, execute_work_sync};
-use crate::protocol::{McpCancelSignal, McpExecutionContext, McpSharedState, SessionControlState};
+use crate::protocol::{McpCancelSignal, McpExecutionContext, McpSharedState};
 
 pub(crate) const SSE_CHANNEL_CAPACITY: usize = 32;
 const SSE_PROGRESS_MIN_INTERVAL_MS: u64 = 200;
@@ -116,29 +117,6 @@ impl Drop for HttpInflightGuard {
     }
 }
 
-pub(crate) fn clone_scratch_control(
-    shared: &McpSharedState,
-    client_name: &str,
-) -> Option<SessionControlState> {
-    let ctrl = shared.control.lock().ok()?;
-    Some(SessionControlState {
-        lifecycle: ctrl.lifecycle,
-        negotiated_initialize_era: ProtocolEra::Modern20260728,
-        discovery_seen: true,
-        startup_read_only: ctrl.startup_read_only,
-        read_only: ctrl.read_only,
-        enabled_toolsets: ctrl.enabled_toolsets.clone(),
-        tool_profile: ctrl.tool_profile,
-        client_name: client_name.to_string(),
-        min_log_level: ctrl.min_log_level,
-        workspace_policy: None,
-        effective_policy: ctrl.effective_policy.clone(),
-        mcp_apps_enabled: ctrl.mcp_apps_enabled,
-        client_supports_mcp_apps: false,
-        client_supports_antigravity_ui: false,
-    })
-}
-
 pub(crate) fn spawn_http_sse_work(
     work: QueuedWorkItem,
     deadline: Duration,
@@ -226,9 +204,9 @@ pub(crate) async fn handle_http_subscriptions_listen(
     let owner_key = format!("http:{client_label}");
     let lifecycle_enabled = policy.allowed_toolsets.contains("lifecycle");
     let reg = shared
-        .subscriptions
+        .subscriptions()
         .register_modern(
-            Arc::clone(&shared.services),
+            Arc::clone(shared.services()),
             owner_key,
             req_id.clone(),
             lifecycle_enabled,

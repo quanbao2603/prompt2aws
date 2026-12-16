@@ -2,29 +2,146 @@
  * Lazy-loaded document write, patch, page mutation, import, version restore, and export endpoints.
  */
 
-import { ApiClientError, docUrl, postJson, type TransportPort } from "./transport";
-import type { DocumentApiPort, DocumentMutationResult } from "./documentApi";
+import {
+  docUrl,
+  postJson,
+  requireBinaryTransport,
+  type BinaryTransportPort,
+  type JsonTransportPort
+} from "./transport";
+import type { DocumentMutationResult } from "./documentApi";
+import { DEFAULT_BUNDLE_FORMAT, getExportFormatEntry } from "./exportFormatRegistry";
 import type {
+  AddElementRequest,
   AddElementResponse,
+  ApprovalTokenDto,
+  ArchitectureDocument,
+  AutoLayoutRequest,
   AutoLayoutResponse,
   DeleteApprovalResponseDto,
   DeleteDocumentResponseDto,
+  DocumentSummary,
+  DuplicateElementsRequest,
   DuplicateElementsResponse,
   ExportArtifactResponse,
+  ExportBundleFormat,
+  ExportFormat,
   ExportThemePreset,
+  LayoutPatchRequestPayload,
+  MoveNodeParentRequest,
   PageMutationResponse,
+  ResolvedTheme,
   RestoreVersionResponse,
+  SampleId,
+  ThemePreset,
+  TopologyPatchRequestPayload,
   UndoRedoResponse,
+  ValidationReport,
   VersionDiffResponseDto,
   VersionSummary
 } from "./types";
 
-export type DocumentWriteApiPort = Omit<
-  DocumentApiPort,
-  "getHealth" | "listDocuments" | "getDocument" | "resetSample" | "getLayout" | "listVersions" | "listVersionHistory" | "getCachedHistoryCursor" | "subscribeEvents"
->;
+export interface DocumentWriteApiPort {
+  saveDocument(
+    document: ArchitectureDocument,
+    expectedDocumentRevision: number | null,
+    summary?: string,
+    options?: { approveDestructive?: boolean; approvalToken?: ApprovalTokenDto | null }
+  ): Promise<{ document: DocumentSummary; version: VersionSummary }>;
+  createFromSample(
+    sampleId: SampleId,
+    options?: { documentId?: string; title?: string }
+  ): Promise<DocumentMutationResult>;
+  saveCopy(docId: string, title?: string): Promise<DocumentMutationResult>;
+  requestDeleteApproval(docId: string, expectedRevision: number): Promise<DeleteApprovalResponseDto>;
+  deleteDocument(
+    docId: string,
+    expectedRevision: number,
+    approvalToken: ApprovalTokenDto | null
+  ): Promise<DeleteDocumentResponseDto>;
+  importYaml(
+    content: string,
+    options?: { format?: "yaml" | "json"; save?: boolean; documentIdOverride?: string }
+  ): Promise<{
+    document: ArchitectureDocument;
+    validation: ValidationReport;
+    summary?: DocumentSummary | null;
+    saved: boolean;
+  }>;
+  importDrawio(
+    xml: string,
+    options?: { documentId?: string; pageName?: string }
+  ): Promise<{
+    requires_approval: boolean;
+    fidelity: string;
+    warnings: Array<{ code?: string; message: string } | string>;
+    validation: ValidationReport;
+    document: ArchitectureDocument;
+  }>;
+  addPage(
+    docId: string,
+    expectedRevision: number,
+    name: string,
+    direction?: string
+  ): Promise<PageMutationResponse>;
+  renamePage(
+    docId: string,
+    pageId: string,
+    expectedRevision: number,
+    name: string
+  ): Promise<PageMutationResponse>;
+  deletePage(
+    docId: string,
+    pageId: string,
+    expectedRevision: number,
+    approved?: boolean
+  ): Promise<PageMutationResponse>;
+  applyLayoutPatch(
+    docId: string,
+    payload: LayoutPatchRequestPayload
+  ): Promise<Omit<DocumentMutationResult, "validation">>;
+  applyTopologyPatch(
+    docId: string,
+    payload: TopologyPatchRequestPayload
+  ): Promise<DocumentMutationResult>;
+  addElementAtomic(docId: string, payload: AddElementRequest): Promise<AddElementResponse>;
+  moveNodeParentAtomic(docId: string, payload: MoveNodeParentRequest): Promise<DocumentMutationResult>;
+  autoLayoutAtomic(docId: string, payload: AutoLayoutRequest): Promise<AutoLayoutResponse>;
+  duplicateElementsAtomic(docId: string, payload: DuplicateElementsRequest): Promise<DuplicateElementsResponse>;
+  getVersionDiff(docId: string, versionId: string): Promise<VersionDiffResponseDto>;
+  restoreVersion(
+    docId: string,
+    versionId: string,
+    expectedRevision: number,
+    activePageId?: string
+  ): Promise<RestoreVersionResponse>;
+  undoDocument(docId: string, expectedRevision: number, activePageId?: string): Promise<UndoRedoResponse>;
+  redoDocument(docId: string, expectedRevision: number, activePageId?: string): Promise<UndoRedoResponse>;
+  exportArtifact(
+    docId: string,
+    format: ExportFormat,
+    options?: {
+      theme?: ExportThemePreset | ThemePreset | ResolvedTheme;
+      scale?: number;
+      strictAws?: boolean;
+      pageId?: string;
+    }
+  ): Promise<ExportArtifactResponse>;
+  exportBundle(
+    docId: string,
+    options?: {
+      format?: ExportBundleFormat;
+      theme?: ExportThemePreset | ThemePreset | ResolvedTheme;
+      scale?: number;
+      strictAws?: boolean;
+    }
+  ): Promise<Blob>;
+}
 
-export function createDocumentWriteApi(transport: TransportPort): DocumentWriteApiPort {
+export function createDocumentWriteApi(
+  transport: JsonTransportPort & Partial<BinaryTransportPort>,
+  binary?: BinaryTransportPort
+): DocumentWriteApiPort {
   const send = <T>(path: string, method: string, body?: unknown) =>
     transport.requestJson<T>(path, {
       method,
@@ -77,20 +194,30 @@ export function createDocumentWriteApi(transport: TransportPort): DocumentWriteA
         expected_document_revision: rev,
         ...(activePageId ? { active_page_id: activePageId } : {})
       }),
-    exportArtifact: (docId, format, o) => postDoc<ExportArtifactResponse>(docId, "/export", {
-      format,
-      theme: normTheme(o?.theme),
-      scale: o?.scale ?? 1,
-      strict_aws: o?.strictAws ?? false,
-      ...(o?.pageId ? { page_id: o.pageId } : {})
-    }),
-    async exportBundle(docId, o): Promise<Blob> {
-      if (!transport.requestArrayBuffer) throw new ApiClientError(501, "TRANSPORT_BINARY_UNSUPPORTED", "Binary export unsupported");
-      const buffer = await transport.requestArrayBuffer(docUrl(docId, "/export-bundle"), {
-        method: "POST",
-        body: JSON.stringify({ format: o?.format ?? "svg_zip", theme: normTheme(o?.theme), scale: o?.scale ?? 1, strict_aws: o?.strictAws ?? false })
+    exportArtifact: (docId, format, o) => {
+      const entry = getExportFormatEntry(format);
+      return postDoc<ExportArtifactResponse>(docId, entry?.endpoint ?? "/export", {
+        format,
+        theme: normTheme(o?.theme),
+        scale: o?.scale ?? 1,
+        strict_aws: o?.strictAws ?? false,
+        ...(o?.pageId ? { page_id: o.pageId } : {})
       });
-      return new Blob([buffer], { type: "application/zip" });
+    },
+    async exportBundle(docId, o): Promise<Blob> {
+      const format = o?.format ?? DEFAULT_BUNDLE_FORMAT;
+      const entry = getExportFormatEntry(format);
+      const bin = requireBinaryTransport(transport, binary, "Binary export unsupported");
+      const buffer = await bin.requestArrayBuffer(docUrl(docId, entry?.endpoint ?? "/export-bundle"), {
+        method: "POST",
+        body: JSON.stringify({
+          format,
+          theme: normTheme(o?.theme),
+          scale: o?.scale ?? 1,
+          strict_aws: o?.strictAws ?? false
+        })
+      });
+      return new Blob([buffer], { type: entry?.mimeType ?? "application/zip" });
     }
   };
 }

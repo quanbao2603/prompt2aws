@@ -20,4 +20,5 @@ pub use model::{
     SourceProvenance, SourceToDiagramProposal,
 };
 pub use normalize::{normalize_document_to_source_graph, TRACKED_SEMANTIC_FIELDS};
+pub use p2a_schema::patch::PatchActor;
 pub use sync::{propose_diagram_to_iac_patch, propose_source_to_diagram_patch};

@@ -7,7 +7,8 @@ use axum::http::{header, Request, StatusCode};
 use p2a_application::MAX_IAC_PREVIEW_BYTES;
 use p2a_infrastructure::AppContainer;
 use p2a_schema::{fingerprint_topology, parse_json, parse_yaml};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use zip::ZipArchive;
@@ -18,7 +19,7 @@ fn setup_server(
     let dir = std::env::temp_dir().join(format!("p2a_wlp4_srv_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     Ok((build_router(state), token, dir))
 }
@@ -35,7 +36,7 @@ fn setup_server_with_services(tag: &str) -> Result<ServerHarness, Box<dyn std::e
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(std::sync::Arc::clone(&services), token.clone(), None);
     Ok((build_router(state), services, token, dir))
 }
@@ -510,75 +511,20 @@ async fn server_export_bundle_sanitizes_traversal_names_clamps_scale_and_enforce
         doc_33.pages.push(p);
     }
     struct StaticDocRepo(p2a_schema::ArchitectureDocument);
-    impl p2a_ports::DocumentRepository for StaticDocRepo {
+    impl p2a_ports::DocumentReadPort for StaticDocRepo {
         fn get_document(
             &self,
             id: &str,
         ) -> Result<Option<p2a_schema::ArchitectureDocument>, p2a_ports::PortError> {
             Ok((id == self.0.meta.id).then(|| self.0.clone()))
         }
-        fn save_document(
-            &self,
-            _expected_revision: Option<u64>,
-            _doc: &p2a_schema::ArchitectureDocument,
-            _updated_at_epoch_secs: u64,
-        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
-        }
-        fn commit_document_change_atomic(
-            &self,
-            _doc: &p2a_schema::ArchitectureDocument,
-            _expected_rev: Option<u64>,
-            _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
-            _audit_event: Option<&p2a_ports::AuditEventRecord>,
-            _run_cas: Option<(&str, &str, &str, u64)>,
-        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
-        }
         fn list_documents(&self) -> Result<Vec<p2a_ports::DocumentSummary>, p2a_ports::PortError> {
             Ok(Vec::new())
-        }
-        fn delete_document(
-            &self,
-            _expected_revision: u64,
-            _id: &str,
-        ) -> Result<(), p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
-        }
-        fn commit_document_change_with_cas_v6(
-            &self,
-            _doc: &p2a_schema::ArchitectureDocument,
-            _expected_rev: Option<u64>,
-            _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
-            _audit_event: Option<&p2a_ports::AuditEventRecord>,
-            _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
-        }
-        fn delete_document_with_receipt_atomic(
-            &self,
-            _expected_revision: u64,
-            _id: &str,
-            _audit_event: &p2a_ports::AuditEventRecord,
-            _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-            _receipt: &p2a_ports::ProposalTerminalReceipt,
-        ) -> Result<(), p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
-        }
-        fn apply_history_cursor_transition_atomic(
-            &self,
-            _doc: &p2a_schema::ArchitectureDocument,
-            _expected_rev: u64,
-            _next_cursor: &p2a_ports::DocumentHistoryCursor,
-            _audit_event: &p2a_ports::AuditEventRecord,
-            _now_epoch_secs: u64,
-        ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-            Err(p2a_ports::PortError::not_supported("stub"))
         }
     }
     let services_33 = std::sync::Arc::new(base_services.with_port_overrides(
         p2a_application::AppServicePortOverrides {
-            docs: Some(std::sync::Arc::new(StaticDocRepo(doc_33))),
+            doc_reads: Some(std::sync::Arc::new(StaticDocRepo(doc_33))),
             ..Default::default()
         },
     ));

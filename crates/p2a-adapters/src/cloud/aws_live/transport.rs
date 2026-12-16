@@ -7,11 +7,13 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::ai::http_transport::{
+use crate::shared::aws_sigv4::{sign_aws_request, AwsCredentials, SigV4Request};
+use crate::shared::http_transport::{
     read_bounded_response_bytes, send_with_cancel, validate_and_get_pooled_client, SendOutcome,
 };
-use crate::ai::retry_policy::{parse_retry_after_secs, sleep_with_cancellation};
-use crate::cloud::sigv4::{sign_aws_request, AwsCredentials, SigV4Request};
+use crate::shared::retry_policy::{
+    parse_retry_after_secs, retry_with_cancel, AttemptFailure, RetryPolicySpec,
+};
 
 use super::client::{
     classify_aws_http_status, redact_reqwest_error, scrub_port_error_credentials, AwsLiveConfig,
@@ -33,13 +35,14 @@ pub(super) struct SignedAwsHttpCall<'a> {
     pub payload: Vec<u8>,
 }
 
-/// Parameters for a signed AWS JSON-1.1 RPC POST call (CloudWatch Logs / Pricing).
+/// Parameters for a pre-resolved, signed AWS JSON-1.1 RPC POST call (CloudWatch Logs / Pricing).
 pub(super) struct AwsJsonPostSpec<'a> {
     pub service: &'a str,
     pub action: &'a str,
     pub region: &'a str,
-    pub default_host: &'a str,
-    pub override_path: &'a str,
+    pub url: String,
+    pub host: String,
+    pub canonical_uri: String,
     pub amz_target: &'a str,
     pub invalid_json_label: &'a str,
     pub payload: String,
@@ -62,102 +65,98 @@ pub(super) async fn execute_signed_aws_http(
     .await
     .map_err(|e| scrub_port_error_credentials(e, creds))?;
     let context = format!("AWS {}:{}", call.service, call.action);
-    let mut last_err = PortError::new(
-        port_error_codes::NETWORK_ERROR,
-        PortErrorCategory::Network,
-        "request failed",
-        true,
-    );
+    let spec = RetryPolicySpec {
+        provider_id: &context,
+        max_attempts: MAX_THROTTLE_ATTEMPTS as u8,
+        base_delay: Duration::from_millis(30),
+        max_retry_after: Duration::from_secs(AWS_MAX_RETRY_AFTER_SECS),
+        overall_deadline: None,
+        attempt_timeout: PER_REQUEST_TIMEOUT,
+        format_exhausted_for_ai: false,
+        observer: None,
+    };
 
-    for attempt in 0..MAX_THROTTLE_ATTEMPTS {
-        if cancel.is_cancelled() {
-            return Err(PortError::cancelled());
-        }
-        let signed = sign_aws_request(
-            creds,
-            &SigV4Request {
-                service: call.sigv4_service,
-                region: call.sigv4_region,
-                method: call.method.as_str(),
-                host: &call.host,
-                canonical_uri: &call.canonical_uri,
-                canonical_query: &call.canonical_query,
-                payload: &call.payload,
-            },
-        );
-        let mut rb = pooled_client
-            .request(call.method.clone(), &call.url)
-            .body(call.payload.clone());
-        for &(k, v) in call.extra_headers {
-            rb = rb.header(k, v);
-        }
-        for (k, v) in signed {
-            rb = rb.header(k, v);
-        }
-
-        let mut resp = match send_with_cancel(rb, PER_REQUEST_TIMEOUT, cancel).await {
-            SendOutcome::Response(r) => r,
-            SendOutcome::Cancelled => return Err(PortError::cancelled()),
-            SendOutcome::TimedOut => {
-                last_err = PortError::new(
-                    port_error_codes::TIMEOUT,
-                    PortErrorCategory::Timeout,
-                    format!("{context} request timed out"),
-                    true,
-                );
-                if attempt + 1 < MAX_THROTTLE_ATTEMPTS {
-                    let delay = Duration::from_millis(25 * (1u64 << attempt));
-                    sleep_with_cancellation(delay, cancel).await?;
-                    continue;
-                }
-                return Err(last_err);
-            }
-            SendOutcome::Transport(e) => {
-                last_err = scrub_port_error_credentials(redact_reqwest_error(&context, &e), creds);
-                if attempt + 1 < MAX_THROTTLE_ATTEMPTS {
-                    let delay = Duration::from_millis(25 * (1u64 << attempt));
-                    sleep_with_cancellation(delay, cancel).await?;
-                    continue;
-                }
-                return Err(last_err);
-            }
-        };
-
-        let status = resp.status().as_u16();
-        let retry_after = parse_retry_after_secs(resp.headers())
-            .map(|d| d.min(Duration::from_secs(AWS_MAX_RETRY_AFTER_SECS)));
-        let bytes = read_bounded_response_bytes(&context, &mut resp, config.max_body_bytes, cancel)
-            .await
-            .map_err(|e| scrub_port_error_credentials(e, creds))?;
-        if !(200..300).contains(&status) {
-            let err = scrub_port_error_credentials(
-                classify_aws_http_status(call.service, call.action, status, &bytes),
+    retry_with_cancel(&spec, cancel, |attempt_timeout| {
+        let client = &pooled_client;
+        let ctx_label = &context;
+        async move {
+            let signed = sign_aws_request(
                 creds,
+                &SigV4Request {
+                    service: call.sigv4_service,
+                    region: call.sigv4_region,
+                    method: call.method.as_str(),
+                    host: &call.host,
+                    canonical_uri: &call.canonical_uri,
+                    canonical_query: &call.canonical_query,
+                    payload: &call.payload,
+                },
             );
-            if err.is_retryable() && attempt + 1 < MAX_THROTTLE_ATTEMPTS {
-                let base = Duration::from_millis(30 * (1u64 << attempt));
-                let delay = retry_after.map_or(base, |ra| base.max(ra));
-                last_err = err;
-                sleep_with_cancellation(delay, cancel).await?;
-                continue;
+            let mut rb = client
+                .request(call.method.clone(), &call.url)
+                .body(call.payload.clone());
+            for &(k, v) in call.extra_headers {
+                rb = rb.header(k, v);
             }
-            return Err(err);
+            for (k, v) in signed {
+                rb = rb.header(k, v);
+            }
+
+            let mut resp = match send_with_cancel(rb, attempt_timeout, cancel).await {
+                SendOutcome::Response(r) => r,
+                SendOutcome::Cancelled => {
+                    return Err(AttemptFailure::new(PortError::cancelled(), None));
+                }
+                SendOutcome::TimedOut => {
+                    return Err(AttemptFailure::new(
+                        PortError::new(
+                            port_error_codes::TIMEOUT,
+                            PortErrorCategory::Timeout,
+                            format!("{ctx_label} request timed out"),
+                            true,
+                        ),
+                        None,
+                    )
+                    .with_base_delay(Duration::from_millis(25)));
+                }
+                SendOutcome::Transport(e) => {
+                    let err =
+                        scrub_port_error_credentials(redact_reqwest_error(ctx_label, &e), creds);
+                    return Err(
+                        AttemptFailure::new(err, None).with_base_delay(Duration::from_millis(25))
+                    );
+                }
+            };
+
+            let status = resp.status().as_u16();
+            let retry_after = parse_retry_after_secs(resp.headers())
+                .map(|d| d.min(Duration::from_secs(AWS_MAX_RETRY_AFTER_SECS)));
+            let bytes =
+                read_bounded_response_bytes(ctx_label, &mut resp, config.max_body_bytes, cancel)
+                    .await
+                    .map_err(|e| {
+                        AttemptFailure::new(scrub_port_error_credentials(e, creds), retry_after)
+                    })?;
+            if !(200..300).contains(&status) {
+                let err = scrub_port_error_credentials(
+                    classify_aws_http_status(call.service, call.action, status, &bytes),
+                    creds,
+                );
+                return Err(AttemptFailure::new(err, retry_after));
+            }
+            Ok(bytes)
         }
-        return Ok(bytes);
-    }
-    Err(last_err)
+    })
+    .await
 }
 
-/// Executes a DNS-checked, SigV4-signed, streaming-bounded AWS JSON-1.1 POST request.
+/// Executes a pre-resolved, SigV4-signed, streaming-bounded AWS JSON-1.1 POST request.
 pub(super) async fn execute_aws_json_post(
     config: &AwsLiveConfig,
-    client: &reqwest::Client,
     creds: &AwsCredentials,
     spec: AwsJsonPostSpec<'_>,
     cancel: &dyn CancellationCheck,
 ) -> Result<Value, PortError> {
-    let _ = client;
-    let (url, host, path) = config.resolve_target(spec.default_host, spec.override_path, None)?;
     let bytes = execute_signed_aws_http(
         config,
         creds,
@@ -167,9 +166,9 @@ pub(super) async fn execute_aws_json_post(
             sigv4_region: spec.region,
             action: spec.action,
             method: Method::POST,
-            url,
-            host,
-            canonical_uri: path,
+            url: spec.url,
+            host: spec.host,
+            canonical_uri: spec.canonical_uri,
             canonical_query: String::new(),
             extra_headers: &[
                 ("Content-Type", "application/x-amz-json-1.1"),

@@ -35,11 +35,11 @@ use p2a_ports::AtomicCancelFlag;
 
 use crate::dto::ApiError;
 use crate::eca_routes::{
-    drift_compare_handler, import_iac_preview_handler, review_autofix_preview_handler,
+    create_review_run_handler, import_iac_preview_handler, review_autofix_preview_handler,
     review_document_handler, validate_document_iac_handler,
 };
 use crate::middleware::{host_guard, security_guard};
-use crate::state::ServerState;
+use crate::state::{McpBridgeState, ServerState, SessionAuthState};
 use crate::workbench::{
     discovery::{discovery_preview_handler, discovery_targets_handler},
     events::sse_events_handler,
@@ -122,7 +122,7 @@ pub(crate) fn doc_not_found_error() -> ApiError {
     )
 }
 
-fn build_document_routes() -> Router<Arc<ServerState>> {
+fn build_document_routes() -> Router<ServerState> {
     Router::new()
         .route(
             "/documents",
@@ -249,6 +249,10 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         )
         .route("/documents/{id}/review", get(review_document_handler))
         .route(
+            "/documents/{id}/review/runs",
+            post(create_review_run_handler),
+        )
+        .route(
             "/documents/{id}/review/autofix-preview",
             post(review_autofix_preview_handler),
         )
@@ -260,7 +264,6 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
             "/documents/{id}/iac/bundle.zip",
             get(crate::workbench::iac_bundle::workbench_iac_bundle_zip_handler),
         )
-        .route("/documents/{id}/drift/compare", post(drift_compare_handler))
         .route(
             "/documents/{id}/drift/compare-path",
             post(drift_sync::drift_compare_path_handler),
@@ -271,7 +274,7 @@ fn build_document_routes() -> Router<Arc<ServerState>> {
         )
 }
 
-fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
+fn build_api_routes(session_auth: SessionAuthState) -> Router<ServerState> {
     build_document_routes()
         .route("/health", get(bootstrap::health_handler))
         .route("/session/refresh", post(bootstrap::session_refresh_handler))
@@ -325,17 +328,20 @@ fn build_api_routes(state: Arc<ServerState>) -> Router<Arc<ServerState>> {
             get(catalog::catalog_icon_handler),
         )
         .merge(crate::eca_routes::waiver_routes())
-        .layer(middleware::from_fn_with_state(state, security_guard))
+        .merge(crate::eca_routes::drift_routes())
+        .layer(middleware::from_fn_with_state(session_auth, security_guard))
         .layer(DefaultBodyLimit::max(DEFAULT_API_MAX_BODY_BYTES))
 }
 
 #[cfg(feature = "mcp-http")]
 fn attach_mcp_http_route(
-    router: Router<Arc<ServerState>>,
-    state: &Arc<ServerState>,
-) -> Router<Arc<ServerState>> {
-    if state.is_mcp_http_enabled() {
-        let legacy_enabled = state.mcp_bridge().is_some_and(|b| b.is_legacy_enabled());
+    router: Router<ServerState>,
+    mcp_bridge: &McpBridgeState,
+) -> Router<ServerState> {
+    if mcp_bridge.is_mcp_http_enabled() {
+        let legacy_enabled = mcp_bridge
+            .mcp_bridge()
+            .is_some_and(|b| b.is_legacy_enabled());
         let method_router = if legacy_enabled {
             post(mcp_http::mcp_http_post_handler)
                 .get(mcp_http::mcp_http_get_handler)
@@ -356,14 +362,15 @@ fn attach_mcp_http_route(
 
 #[cfg(not(feature = "mcp-http"))]
 fn attach_mcp_http_route(
-    router: Router<Arc<ServerState>>,
-    _state: &Arc<ServerState>,
-) -> Router<Arc<ServerState>> {
+    router: Router<ServerState>,
+    _mcp_bridge: &McpBridgeState,
+) -> Router<ServerState> {
     router
 }
 
-pub fn build_router(state: Arc<ServerState>) -> Router {
-    let api_routes = build_api_routes(Arc::clone(&state));
+pub fn build_router(state: impl Into<ServerState>) -> Router {
+    let state: ServerState = state.into();
+    let api_routes = build_api_routes(state.session_auth.clone());
     let router = Router::new()
         .route("/", get(bootstrap::index_bootstrap_handler))
         .route("/favicon.ico", get(bootstrap::favicon_handler))
@@ -373,7 +380,7 @@ pub fn build_router(state: Arc<ServerState>) -> Router {
         )
         .nest("/api/v1", api_routes);
 
-    attach_mcp_http_route(router, &state)
+    attach_mcp_http_route(router, &state.mcp_bridge)
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn(host_guard))
         .with_state(state)

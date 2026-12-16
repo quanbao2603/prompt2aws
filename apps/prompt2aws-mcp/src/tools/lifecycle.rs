@@ -1,4 +1,4 @@
-//! Lifecycle & audit MCP tool argument schemas and descriptors (`MCP-3` / `MCP-5`).
+//! Lifecycle & audit MCP tool argument schemas and descriptors (`MCP-3`, `MCP-5`, `S3-5`).
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -7,9 +7,13 @@ use super::enums::{ProposalKindFilterArg, ProposalStatusFilterArg, TopologySecti
 use super::output_schemas::{
     GetProposalOutput, ListAuditEventsOutput, ListProposalsOutput, RequestDeleteDocumentOutput,
 };
+use super::profiles::ToolProfile;
 use super::types::{
-    build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
+    build_tool, McpToolAnnotationsSpec, McpToolEntry, McpToolHandlerFn, RegisteredTool,
+    ToolExecutionPolicy, ToolToolset,
 };
+use crate::handlers::{proposals, workspace_drift};
+use crate::protocol::mcp_apps::UI_URI_PROPOSAL_DIFF;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListProposalsArgs {
@@ -75,63 +79,93 @@ pub struct ListAuditEventsArgs {
     pub limit: Option<usize>,
 }
 
+pub(crate) const LIFECYCLE_TOOL_ENTRIES: &[McpToolEntry] = &[
+    build_tool::<ListProposalsArgs>(
+        "p2a_list_proposals",
+        "List workspace or document proposals across all 5 kinds with optional terminal receipts and cursor pagination (read-only).",
+        &[ToolToolset::Lifecycle],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "List Proposals",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            proposals::list_proposals(&c.proposals(), args)
+        }),
+    )
+    .with_output_schema::<ListProposalsOutput>()
+    .with_profiles(&[ToolProfile::Reviewer]),
+    build_tool::<GetProposalArgs>(
+        "p2a_get_proposal",
+        "Inspect a proposal or terminal receipt without calling AI providers; supports section/cursor pagination for large candidates and strips approval secrets/layouts (read-only).",
+        &[ToolToolset::Lifecycle],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "Get Proposal",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            proposals::get_proposal(&c.proposals(), c.ctx.policy(), args)
+        }),
+    )
+    .with_output_schema::<GetProposalOutput>()
+    .with_profiles(&[
+        ToolProfile::Minimal,
+        ToolProfile::Reviewer,
+        ToolProfile::Architect,
+        ToolProfile::Iac,
+    ])
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+    build_tool::<RequestDeleteDocumentArgs>(
+        "p2a_request_delete_document",
+        "Request deletion of a document (persists pending_approval mcp_delete_request for human approval via Web UI or CLI; never returns approval secret or auto-deletes).",
+        &[ToolToolset::Lifecycle],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Request Delete Document",
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            proposals::request_delete_document(c.delete_document_deps(), args)
+        }),
+    )
+    .with_output_schema::<RequestDeleteDocumentOutput>()
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+    build_tool::<ListAuditEventsArgs>(
+        "p2a_list_audit_events",
+        "List whitelisted and redacted workspace audit events with optional document filter (strips token nonces and signatures, read-only).",
+        &[ToolToolset::Lifecycle],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "List Audit Events",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            workspace_drift::list_audit_events(c.ctx.policy(), args)
+        }),
+    )
+    .with_output_schema::<ListAuditEventsOutput>(),
+];
+
 pub(super) fn lifecycle_registered_tools() -> Vec<RegisteredTool> {
-    vec![
-        build_tool::<ListProposalsArgs>(
-            "p2a_list_proposals",
-            "List workspace or document proposals across all 5 kinds with optional terminal receipts and cursor pagination (read-only).",
-            vec![ToolToolset::Lifecycle],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "List Proposals".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<ListProposalsOutput>(),
-        build_tool::<GetProposalArgs>(
-            "p2a_get_proposal",
-            "Inspect a proposal or terminal receipt without calling AI providers; supports section/cursor pagination for large candidates and strips approval secrets/layouts (read-only).",
-            vec![ToolToolset::Lifecycle],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "Get Proposal".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<GetProposalOutput>(),
-        build_tool::<RequestDeleteDocumentArgs>(
-            "p2a_request_delete_document",
-            "Request deletion of a document (persists pending_approval mcp_delete_request for human approval via Web UI or CLI; never returns approval secret or auto-deletes).",
-            vec![ToolToolset::Lifecycle],
-            ToolExecutionPolicy::MutatesWorkspaceOrDb,
-            McpToolAnnotations {
-                title: "Request Delete Document".to_string(),
-                read_only_hint: false,
-                destructive_hint: true,
-                idempotent_hint: false,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<RequestDeleteDocumentOutput>(),
-        build_tool::<ListAuditEventsArgs>(
-            "p2a_list_audit_events",
-            "List whitelisted and redacted workspace audit events with optional document filter (strips token nonces and signatures, read-only).",
-            vec![ToolToolset::Lifecycle],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "List Audit Events".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<ListAuditEventsOutput>(),
-    ]
+    LIFECYCLE_TOOL_ENTRIES
+        .iter()
+        .map(McpToolEntry::to_registered_tool)
+        .collect()
 }

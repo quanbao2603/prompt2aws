@@ -1,189 +1,196 @@
-//! Proposal inspection and delete request MCP handlers (`MCP-3`).
+//! Proposal inspection and delete request MCP handlers (`MCP-3`, `S4-2`).
 
-use p2a_application::{CreateDeleteRequestProposal, ProposalInspectionSummary};
-use p2a_ports::{ProposalQueryFilter, ProposalRecord};
+use p2a_application::{
+    CreateDeleteRequestProposal, DocumentQueries, ProposalInspectionSummary, ProposalWorkflowFacade,
+};
+use p2a_ports::{ApprovalActor, ProposalQueryFilter, ProposalRecord};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
 use serde_json::{json, Map, Value};
 
+use crate::handlers::documents::open_document_or_not_found;
 use crate::handlers::topology_paging::{paginate_topology_section, summarize_page_metadata};
 use crate::protocol::budget::{insert_next_cursor, sanitize_mcp_value};
-use crate::protocol::rpc_framing::{
-    generate_random_nonce, make_hash, unix_now_secs, ToolExecError,
-};
-use crate::protocol::McpExecutionContext;
+use crate::protocol::policy_guard::McpPolicyGuard;
+use crate::protocol::rpc_framing::{make_hash, unix_now_secs, ToolExecError};
+use crate::protocol::McpEntropyHandle;
 use crate::tools::{GetProposalArgs, ListProposalsArgs, RequestDeleteDocumentArgs};
 
-impl McpExecutionContext {
-    pub(crate) fn tool_list_proposals(
-        &self,
-        args: ListProposalsArgs,
-    ) -> Result<Value, ToolExecError> {
-        let now = unix_now_secs();
-        let limit = args.limit.unwrap_or(50).clamp(1, 200);
-        let filter = ProposalQueryFilter {
-            document_id: args.document_id,
-            kinds: args
-                .kinds
-                .map(|v| v.into_iter().map(|k| k.as_str().to_string()).collect()),
-            statuses: args
-                .statuses
-                .map(|v| v.into_iter().map(|s| s.as_str().to_string()).collect()),
-            include_terminal: args.include_terminal,
-            include_receipts: args.include_receipts,
-            cursor: args.cursor,
-            limit,
-        };
-        let (items, next_cursor) = self
-            .shared
-            .services
-            .list_proposals_paged(&filter, now)
-            .map_err(ToolExecError::from_app_err)?;
-        let safe_items: Vec<Value> = items
-            .into_iter()
-            .map(|s| sanitize_summary_value(&s))
-            .collect();
-        let mut obj = Map::new();
-        obj.insert("proposals".to_string(), Value::Array(safe_items));
-        obj.insert("has_more".to_string(), json!(next_cursor.is_some()));
-        insert_next_cursor(&mut obj, next_cursor.as_deref());
-        Ok(Value::Object(obj))
+pub(crate) struct RequestDeleteDocumentDeps<'a> {
+    pub queries: DocumentQueries<'a>,
+    pub proposals: ProposalWorkflowFacade<'a>,
+    pub policy_guard: &'a McpPolicyGuard,
+    pub nonce_source: &'a McpEntropyHandle,
+    pub actor: &'a ApprovalActor,
+}
+
+pub(crate) fn list_proposals(
+    proposals: &ProposalWorkflowFacade<'_>,
+    args: ListProposalsArgs,
+) -> Result<Value, ToolExecError> {
+    let now = unix_now_secs();
+    let limit = args.limit.unwrap_or(50).clamp(1, 200);
+    let filter = ProposalQueryFilter {
+        document_id: args.document_id,
+        kinds: args
+            .kinds
+            .map(|v| v.into_iter().map(|k| k.as_str().to_string()).collect()),
+        statuses: args
+            .statuses
+            .map(|v| v.into_iter().map(|s| s.as_str().to_string()).collect()),
+        include_terminal: args.include_terminal,
+        include_receipts: args.include_receipts,
+        cursor: args.cursor,
+        limit,
+    };
+    let (items, next_cursor) = proposals
+        .list_proposals_paged(&filter, now)
+        .map_err(ToolExecError::from_app_err)?;
+    let safe_items: Vec<Value> = items
+        .into_iter()
+        .map(|s| sanitize_summary_value(&s))
+        .collect();
+    let mut obj = Map::new();
+    obj.insert("proposals".to_string(), Value::Array(safe_items));
+    obj.insert("has_more".to_string(), json!(next_cursor.is_some()));
+    insert_next_cursor(&mut obj, next_cursor.as_deref());
+    Ok(Value::Object(obj))
+}
+
+pub(crate) fn get_proposal(
+    proposals: &ProposalWorkflowFacade<'_>,
+    policy_guard: &McpPolicyGuard,
+    args: GetProposalArgs,
+) -> Result<Value, ToolExecError> {
+    let now = unix_now_secs();
+    let summary = proposals
+        .get_proposal_summary(&args.proposal_id, args.document_id.as_deref(), now)
+        .map_err(ToolExecError::from_app_err)?;
+
+    let mut obj = Map::new();
+    let summary_val = sanitize_summary_value(&summary);
+    obj.insert("proposal".to_string(), summary_val.clone());
+    obj.insert("proposal_id".to_string(), json!(summary.proposal_id));
+    obj.insert("status".to_string(), json!(summary.status));
+    obj.insert("kind".to_string(), json!(summary.kind));
+    if let Some(sub) = summary.proposal_subtype.as_deref() {
+        obj.insert("proposal_subtype".to_string(), json!(sub));
     }
-
-    pub(crate) fn tool_get_proposal(&self, args: GetProposalArgs) -> Result<Value, ToolExecError> {
-        let now = unix_now_secs();
-        let summary = self
-            .shared
-            .services
-            .get_proposal_summary(&args.proposal_id, args.document_id.as_deref(), now)
-            .map_err(ToolExecError::from_app_err)?;
-
-        let mut obj = Map::new();
-        let summary_val = sanitize_summary_value(&summary);
-        obj.insert("proposal".to_string(), summary_val.clone());
-        obj.insert("proposal_id".to_string(), json!(summary.proposal_id));
-        obj.insert("status".to_string(), json!(summary.status));
-        obj.insert("kind".to_string(), json!(summary.kind));
-        if let Some(sub) = summary.proposal_subtype.as_deref() {
-            obj.insert("proposal_subtype".to_string(), json!(sub));
-        }
-        obj.insert("document_id".to_string(), json!(summary.target_document_id));
-        obj.insert("base_revision".to_string(), json!(summary.base_revision));
-        obj.insert("state_revision".to_string(), json!(summary.state_revision));
-        if let Some(exp) = summary.expires_at_epoch_secs {
-            obj.insert("expires_at_epoch_secs".to_string(), json!(exp));
-        }
-        if let Some(ref red_sum) = summary_val.get("summary_redacted").cloned() {
-            obj.insert("diff_summary".to_string(), red_sum.clone());
-        }
-        if !summary.diff.is_null() {
-            obj.insert("diff".to_string(), sanitize_mcp_copy(summary.diff.clone()));
-        }
-        if !matches!(
-            summary.status.as_str(),
-            "committed" | "applied" | "rejected" | "deleted" | "expired"
-        ) {
-            obj.insert(
-                "review_handoff".to_string(),
-                self.build_review_handoff(Some(&summary.target_document_id), &summary.proposal_id),
-            );
-        }
-
-        if let Some(rec) = self
-            .shared
-            .services
-            .runtime_runs
-            .get_proposal_record(&args.proposal_id)
-            .map_err(ToolExecError::from_app_err)?
-        {
-            attach_whitelisted_artifact_detail(&mut obj, &rec, &args)?;
-        }
-
-        Ok(Value::Object(obj))
+    obj.insert("document_id".to_string(), json!(summary.target_document_id));
+    obj.insert("base_revision".to_string(), json!(summary.base_revision));
+    obj.insert("state_revision".to_string(), json!(summary.state_revision));
+    if let Some(exp) = summary.expires_at_epoch_secs {
+        obj.insert("expires_at_epoch_secs".to_string(), json!(exp));
     }
-
-    pub(crate) fn tool_request_delete_document(
-        &self,
-        args: RequestDeleteDocumentArgs,
-    ) -> Result<Value, ToolExecError> {
-        let now = unix_now_secs();
-        let doc = self.open_document_or_not_found(&args.document_id)?;
-        let fp = fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
-        if doc.document_revision != args.expected_document_revision {
-            return Err(ToolExecError::conflict(
-                "EDIT_GATE_CONFLICT",
-                format!(
-                    "expected revision {}, live document is at revision {}",
-                    args.expected_document_revision, doc.document_revision
-                ),
-            )
-            .with_recovery(
-                "Document revision changed concurrently. Re-read live document state via p2a_get_topology before requesting deletion.",
-                Some("p2a_get_topology"),
-                Some(json!({
-                    "document_id": doc.meta.id,
-                    "live_revision": doc.document_revision,
-                    "live_topology_fingerprint": fp
-                })),
-            ));
-        }
-
-        let nonce = generate_random_nonce()?;
-        let proposal_id = make_hash(
-            "mcp_del",
-            &[
-                &args.document_id,
-                &args.expected_document_revision.to_string(),
-                &now.to_string(),
-                &nonce,
-            ],
+    if let Some(ref red_sum) = summary_val.get("summary_redacted").cloned() {
+        obj.insert("diff_summary".to_string(), red_sum.clone());
+    }
+    if !summary.diff.is_null() {
+        obj.insert("diff".to_string(), sanitize_mcp_copy(summary.diff.clone()));
+    }
+    if !matches!(
+        summary.status.as_str(),
+        "committed" | "applied" | "rejected" | "deleted" | "expired"
+    ) {
+        obj.insert(
+            "review_handoff".to_string(),
+            policy_guard
+                .build_review_handoff(Some(&summary.target_document_id), &summary.proposal_id),
         );
-
-        let _ = self.shared.services.runtime_runs.purge_expired_runs(now);
-        let record = self
-            .shared
-            .services
-            .runtime_runs
-            .create_signed_delete_request_proposal(
-                CreateDeleteRequestProposal {
-                    proposal_id,
-                    document_id: args.document_id.clone(),
-                    expected_revision: args.expected_document_revision,
-                    proposer_actor: self.actor.clone(),
-                    approval_binding: None,
-                    created_at_epoch_secs: now,
-                    ttl_secs: 900,
-                },
-                &fp,
-            )
-            .map_err(ToolExecError::from_app_err)?;
-
-        self.audit(
-            Some(&args.document_id),
-            "mcp_request_delete_document",
-            "pending_approval",
-            json!({
-                "proposal_id": record.run_id,
-                "expected_revision": args.expected_document_revision
-            }),
-            now,
-        )?;
-
-        let review_handoff = self.build_review_handoff(Some(&args.document_id), &record.run_id);
-        Ok(json!({
-            "status": "pending_approval",
-            "committed": false,
-            "requires_human_approval": true,
-            "proposal_id": record.run_id,
-            "kind": record.kind,
-            "state_revision": record.state_revision,
-            "document_id": args.document_id,
-            "expected_document_revision": args.expected_document_revision,
-            "delete_impact": build_delete_impact_value(&record),
-            "expires_at_epoch_secs": record.expires_at_epoch_secs,
-            "review_handoff": review_handoff,
-            "approval_instructions": "Human approval required. Ask the user to approve deletion in the prompt2aws Local Web Canvas or CLI."
-        }))
     }
+
+    if let Some(rec) = proposals
+        .get_proposal_record(&args.proposal_id)
+        .map_err(ToolExecError::from_app_err)?
+    {
+        attach_whitelisted_artifact_detail(&mut obj, &rec, &args)?;
+    }
+
+    Ok(Value::Object(obj))
+}
+
+pub(crate) fn request_delete_document(
+    deps: RequestDeleteDocumentDeps<'_>,
+    args: RequestDeleteDocumentArgs,
+) -> Result<Value, ToolExecError> {
+    let now = unix_now_secs();
+    let doc = open_document_or_not_found(&deps.queries, &args.document_id)?;
+    let fp = fingerprint_topology(&doc).unwrap_or_else(|_| "empty_topo".to_string());
+    if doc.document_revision != args.expected_document_revision {
+        return Err(ToolExecError::conflict(
+            "EDIT_GATE_CONFLICT",
+            format!(
+                "expected revision {}, live document is at revision {}",
+                args.expected_document_revision, doc.document_revision
+            ),
+        )
+        .with_recovery(
+            "Document revision changed concurrently. Re-read live document state via p2a_get_topology before requesting deletion.",
+            Some("p2a_get_topology"),
+            Some(json!({
+                "document_id": doc.meta.id,
+                "live_revision": doc.document_revision,
+                "live_topology_fingerprint": fp
+            })),
+        ));
+    }
+
+    let nonce = deps.nonce_source.random_nonce_hex()?;
+    let proposal_id = make_hash(
+        "mcp_del",
+        &[
+            &args.document_id,
+            &args.expected_document_revision.to_string(),
+            &now.to_string(),
+            &nonce,
+        ],
+    );
+
+    let _ = deps.proposals.purge_expired_runs(now);
+    let record = deps
+        .proposals
+        .create_signed_delete_request_proposal(
+            CreateDeleteRequestProposal {
+                proposal_id,
+                document_id: args.document_id.clone(),
+                expected_revision: args.expected_document_revision,
+                proposer_actor: deps.actor.clone(),
+                approval_binding: None,
+                created_at_epoch_secs: now,
+                ttl_secs: 900,
+            },
+            &fp,
+        )
+        .map_err(ToolExecError::from_app_err)?;
+
+    deps.policy_guard.audit(
+        deps.actor,
+        Some(&args.document_id),
+        "mcp_request_delete_document",
+        "pending_approval",
+        json!({
+            "proposal_id": record.run_id,
+            "expected_revision": args.expected_document_revision
+        }),
+        now,
+    )?;
+
+    let review_handoff = deps
+        .policy_guard
+        .build_review_handoff(Some(&args.document_id), &record.run_id);
+    Ok(json!({
+        "status": "pending_approval",
+        "committed": false,
+        "requires_human_approval": true,
+        "proposal_id": record.run_id,
+        "kind": record.kind,
+        "state_revision": record.state_revision,
+        "document_id": args.document_id,
+        "expected_document_revision": args.expected_document_revision,
+        "delete_impact": build_delete_impact_value(&record),
+        "expires_at_epoch_secs": record.expires_at_epoch_secs,
+        "review_handoff": review_handoff,
+        "approval_instructions": "Human approval required. Ask the user to approve deletion in the prompt2aws Local Web Canvas or CLI."
+    }))
 }
 
 fn sanitize_summary_value(summary: &ProposalInspectionSummary) -> Value {

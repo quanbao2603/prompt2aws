@@ -87,16 +87,28 @@ pub(super) fn prepare_patch_prompt_and_heal_config(
     (effective_prompt, heal_cfg)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct MultiPageSynthesisInput<'a> {
+    pub svc: &'a AiArchitectureService<'a>,
+    pub provider: &'a dyn AiProviderPort,
+    pub starter: &'a ArchitectureDocument,
+    pub req: &'a GenerateTopologyRequest,
+    pub effective_mode: LongSpecMode,
+    pub cancel: &'a dyn CancellationCheck,
+    pub progress: &'a dyn AiProgressSink,
+}
+
 pub(super) async fn synthesize_multi_page_preview(
-    svc: &AiArchitectureService<'_>,
-    provider: &dyn AiProviderPort,
-    starter: &ArchitectureDocument,
-    req: &GenerateTopologyRequest,
-    effective_mode: LongSpecMode,
-    cancel: &dyn CancellationCheck,
-    progress: &dyn AiProgressSink,
+    input: MultiPageSynthesisInput<'_>,
 ) -> Result<AiProposalPreview, ApplicationError> {
+    let MultiPageSynthesisInput {
+        svc,
+        provider,
+        starter,
+        req,
+        effective_mode,
+        cancel,
+        progress,
+    } = input;
     let base_topo_fp = fingerprint_topology(starter).map_err(schema_ai_err)?;
     let base_full_fp = fingerprint_full(starter).map_err(schema_ai_err)?;
 

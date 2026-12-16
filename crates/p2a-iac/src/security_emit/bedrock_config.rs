@@ -3,11 +3,10 @@ use std::fmt::Write as _;
 use p2a_schema::Node;
 
 use super::SecCtx;
-use crate::hcl_emit::{
-    escape_hcl, hcl_ident, is_placeholder_value, json_to_hcl_literal, node_bool_arg, node_str_arg,
-    node_val_arg,
-};
+use crate::descriptors::{is_bedrock_tf_type, AwsResourceKey};
+use crate::hcl_emit::{escape_hcl, hcl_ident, json_to_hcl_literal};
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{is_placeholder_value, node_bool_arg, node_str_arg, node_val_arg};
 use crate::network_emit::allocate_unique_tf_addr;
 use crate::types::IacWarning;
 
@@ -20,7 +19,7 @@ impl<'a> SecCtx<'a> {
             let is_mapped_bedrock = self
                 .node_tf_type
                 .get(&node.id)
-                .is_some_and(|t| t.starts_with("aws_bedrock_"));
+                .is_some_and(|t| is_bedrock_tf_type(t));
             if self.bedrock_targets.contains(&node.id) || is_mapped_bedrock {
                 bedrock_ids.push(node.id.clone());
             }
@@ -86,12 +85,10 @@ impl<'a> SecCtx<'a> {
             }
         }
 
+        let gr_tf = AwsResourceKey::BedrockGuardrail.tf_type();
         let ident = hcl_ident(&node.id);
-        let (gr_ident, gr_addr) = allocate_unique_tf_addr(
-            "aws_bedrock_guardrail",
-            &format!("{ident}_guardrail"),
-            &mut self.used_addrs,
-        );
+        let (gr_ident, gr_addr) =
+            allocate_unique_tf_addr(gr_tf, &format!("{ident}_guardrail"), &mut self.used_addrs);
         let gr_name = node_str_arg(node, &["guardrail_name"])
             .filter(|s| !is_placeholder_value(s))
             .or_else(|| {
@@ -112,7 +109,7 @@ impl<'a> SecCtx<'a> {
 
         let _ = writeln!(
             self.out,
-            "resource \"aws_bedrock_guardrail\" \"{gr_ident}\" {{\n  name                      = \"{}\"\n  blocked_input_messaging   = \"{}\"\n  blocked_outputs_messaging = \"{}\"",
+            "resource \"{gr_tf}\" \"{gr_ident}\" {{\n  name                      = \"{}\"\n  blocked_input_messaging   = \"{}\"\n  blocked_outputs_messaging = \"{}\"",
             escape_hcl(&gr_name),
             escape_hcl(&blocked_in),
             escape_hcl(&blocked_out)
@@ -175,8 +172,9 @@ impl<'a> SecCtx<'a> {
             return;
         }
         let cw_peer =
-            self.find_connected_bedrock_dest(node.id.as_str(), "aws_cloudwatch_log_group");
-        let s3_peer = self.find_connected_bedrock_dest(node.id.as_str(), "aws_s3_bucket");
+            self.find_connected_bedrock_dest(node.id.as_str(), AwsResourceKey::LogGroup.tf_type());
+        let s3_peer =
+            self.find_connected_bedrock_dest(node.id.as_str(), AwsResourceKey::S3Bucket.tf_type());
 
         let explicit_dest = node_str_arg(
             node,
@@ -191,16 +189,18 @@ impl<'a> SecCtx<'a> {
             .filter(|s| !is_placeholder_value(s));
 
         let ident = hcl_ident(&node.id);
+        let log_cfg_tf = AwsResourceKey::BedrockLoggingConfig.tf_type();
+
         if let Some((_, lg_addr)) = cw_peer {
             let role_addr = self.emit_bedrock_logging_cw_role(&ident, Some(lg_addr));
             let (log_ident, log_addr) = allocate_unique_tf_addr(
-                "aws_bedrock_model_invocation_logging_configuration",
+                log_cfg_tf,
                 &format!("{ident}_invocation_logging"),
                 &mut self.used_addrs,
             );
             let _ = writeln!(
                 self.out,
-                "resource \"aws_bedrock_model_invocation_logging_configuration\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    cloudwatch_config {{\n      log_group_name = {lg_addr}.name\n      role_arn       = {role_addr}.arn\n    }}\n  }}\n}}\n"
+                "resource \"{log_cfg_tf}\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    cloudwatch_config {{\n      log_group_name = {lg_addr}.name\n      role_arn       = {role_addr}.arn\n    }}\n  }}\n}}\n"
             );
             self.emitted_resources.push(log_addr);
         } else if let Some((_, s3_addr)) = s3_peer {
@@ -218,13 +218,13 @@ impl<'a> SecCtx<'a> {
             } else {
                 let role_addr = self.emit_bedrock_logging_cw_role(&ident, None);
                 let (log_ident, log_addr) = allocate_unique_tf_addr(
-                    "aws_bedrock_model_invocation_logging_configuration",
+                    log_cfg_tf,
                     &format!("{ident}_invocation_logging"),
                     &mut self.used_addrs,
                 );
                 let _ = writeln!(
                     self.out,
-                    "resource \"aws_bedrock_model_invocation_logging_configuration\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    cloudwatch_config {{\n      log_group_name = \"{}\"\n      role_arn       = {role_addr}.arn\n    }}\n  }}\n}}\n",
+                    "resource \"{log_cfg_tf}\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    cloudwatch_config {{\n      log_group_name = \"{}\"\n      role_arn       = {role_addr}.arn\n    }}\n  }}\n}}\n",
                     escape_hcl(&safe_dest)
                 );
                 self.emitted_resources.push(log_addr);
@@ -245,25 +245,27 @@ impl<'a> SecCtx<'a> {
     }
 
     fn emit_bedrock_logging_cw_role(&mut self, ident: &str, lg_addr: Option<&str>) -> String {
+        let role_tf = AwsResourceKey::IamRole.tf_type();
+        let pol_tf = AwsResourceKey::IamRolePolicy.tf_type();
         let (role_ident, role_addr) = allocate_unique_tf_addr(
-            "aws_iam_role",
+            role_tf,
             &format!("{ident}_bedrock_log_role"),
             &mut self.used_addrs,
         );
         let _ = writeln!(
             self.out,
-            "resource \"aws_iam_role\" \"{role_ident}\" {{\n  name               = \"${{var.project_name}}-{role_ident}\"\n  assume_role_policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Effect = \"Allow\", Action = \"sts:AssumeRole\", Principal = {{ Service = \"bedrock.amazonaws.com\" }} }}] }})\n}}\n"
+            "resource \"{role_tf}\" \"{role_ident}\" {{\n  name               = \"${{var.project_name}}-{role_ident}\"\n  assume_role_policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Effect = \"Allow\", Action = \"sts:AssumeRole\", Principal = {{ Service = \"bedrock.amazonaws.com\" }} }}] }})\n}}\n"
         );
         self.emitted_resources.push(role_addr.clone());
         if let Some(addr) = lg_addr {
             let (pol_ident, pol_addr) = allocate_unique_tf_addr(
-                "aws_iam_role_policy",
+                pol_tf,
                 &format!("{ident}_bedrock_log_policy"),
                 &mut self.used_addrs,
             );
             let _ = writeln!(
                 self.out,
-                "resource \"aws_iam_role_policy\" \"{pol_ident}\" {{\n  name   = \"${{var.project_name}}-{pol_ident}\"\n  role   = {role_addr}.id\n  policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Effect = \"Allow\", Action = [\"logs:CreateLogStream\", \"logs:PutLogEvents\"], Resource = {addr}.arn }}] }})\n}}\n"
+                "resource \"{pol_tf}\" \"{pol_ident}\" {{\n  name   = \"${{var.project_name}}-{pol_ident}\"\n  role   = {role_addr}.id\n  policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Effect = \"Allow\", Action = [\"logs:CreateLogStream\", \"logs:PutLogEvents\"], Resource = {addr}.arn }}] }})\n}}\n"
             );
             self.emitted_resources.push(pol_addr);
         }
@@ -271,14 +273,15 @@ impl<'a> SecCtx<'a> {
     }
 
     fn emit_bedrock_logging_s3(&mut self, ident: &str, bucket_expr: &str) {
+        let log_cfg_tf = AwsResourceKey::BedrockLoggingConfig.tf_type();
         let (log_ident, log_addr) = allocate_unique_tf_addr(
-            "aws_bedrock_model_invocation_logging_configuration",
+            log_cfg_tf,
             &format!("{ident}_invocation_logging"),
             &mut self.used_addrs,
         );
         let _ = writeln!(
             self.out,
-            "resource \"aws_bedrock_model_invocation_logging_configuration\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    s3_config {{\n      bucket_name = {bucket_expr}\n    }}\n  }}\n}}\n"
+            "resource \"{log_cfg_tf}\" \"{log_ident}\" {{\n  logging_config {{\n    text_data_delivery_enabled      = true\n    image_data_delivery_enabled     = false\n    embedding_data_delivery_enabled = false\n    s3_config {{\n      bucket_name = {bucket_expr}\n    }}\n  }}\n}}\n"
         );
         self.emitted_resources.push(log_addr);
     }

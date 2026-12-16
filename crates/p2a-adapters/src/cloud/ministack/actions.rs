@@ -2,7 +2,7 @@ use p2a_ports::{port_error_codes, CancellationCheck, PortError, PortErrorCategor
 use p2a_security::{OutboundNetPolicy, Redactor};
 use serde_json::Value;
 
-use crate::ai::http_transport::read_bounded_response_bytes;
+use crate::shared::http_transport::read_bounded_response_bytes;
 
 const MINISTACK_DISCOVERY_MAX_BYTES: usize = 2 * 1024 * 1024;
 

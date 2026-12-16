@@ -4,8 +4,6 @@ use p2a_ports::{DocumentSummary, DocumentVersionSummary};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
-use crate::protocol::rpc_framing::ToolExecError;
-
 const FORBIDDEN_MCP_KEYS: &[&str] = &[
     "approval_binding",
     "approval_token",
@@ -133,47 +131,4 @@ pub(crate) fn whitelist_audit_details(mut val: Value) -> Value {
 pub(crate) fn whitelist_provenance(mut val: Value) -> Value {
     sanitize_mcp_value(&mut val);
     val
-}
-
-/// Normalizes and validates a workspace-relative export path without exposing OS root directories.
-pub(crate) fn normalize_relative_export_path(raw: &str) -> Result<String, ToolExecError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
-        return Err(ToolExecError::invalid_input(
-            "INVALID_EXPORT_PATH",
-            "export relative path must be non-empty and free of control characters",
-        ));
-    }
-    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err(ToolExecError::policy_denied(
-            "PATH_TRAVERSAL_BLOCKED",
-            "export path must be workspace-relative (leading slash rejected)",
-        ));
-    }
-    if trimmed.as_bytes().get(1) == Some(&b':') {
-        return Err(ToolExecError::policy_denied(
-            "PATH_TRAVERSAL_BLOCKED",
-            "export path must be workspace-relative (drive prefix rejected)",
-        ));
-    }
-    let mut segments = Vec::new();
-    for seg in trimmed.split(['/', '\\']) {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            return Err(ToolExecError::policy_denied(
-                "PATH_TRAVERSAL_BLOCKED",
-                "export path must not contain '..' traversal segments",
-            ));
-        }
-        segments.push(seg);
-    }
-    if segments.is_empty() {
-        return Err(ToolExecError::invalid_input(
-            "INVALID_EXPORT_PATH",
-            "export path must name a file inside the workspace",
-        ));
-    }
-    Ok(segments.join("/"))
 }

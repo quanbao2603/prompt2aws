@@ -3,12 +3,14 @@
 //! Pure core (zero OS, network, or runtime dependencies): answers questions about the active topology in Markdown
 //! without ever generating a `TopologyPatch` or mutating `ArchitectureDocument`.
 
+use std::sync::Arc;
+
 use p2a_ai::{
-    ai_error_codes, build_completion_request, complete_structured_with_progress,
-    select_catalog_hints, AiError, AiProgressEvent, AiProgressSink, AiProgressStage,
+    ai_error_codes, build_completion_request, complete_structured_request, select_catalog_hints,
+    AiError, AiProgressEvent, AiProgressSink, AiProgressStage, CompleteStructuredRequest,
     PromptBuildInput, DEFAULT_MAX_CATALOG_HINTS,
 };
-use p2a_ports::{AiProviderPort, CancellationCheck, PortErrorCategory};
+use p2a_ports::{AiDeltaSink, AiProviderPort, CancellationCheck, PortErrorCategory};
 use p2a_schema::{AiSelection, ArchitectureDocument};
 use p2a_security_core::Redactor;
 
@@ -39,6 +41,7 @@ impl<'a> AiArchitectureService<'a> {
         req: &AskArchitectureRequest,
         cancel: &dyn CancellationCheck,
         progress: &dyn AiProgressSink,
+        delta_sink: Option<Arc<dyn AiDeltaSink>>,
     ) -> Result<AskArchitectureResponse, ApplicationError> {
         validate_ask_question(&req.question)?;
         if cancel.is_cancelled() {
@@ -130,15 +133,17 @@ impl<'a> AiArchitectureService<'a> {
             format!("Asking {provider_id} about architecture..."),
         );
 
-        let response = match complete_structured_with_progress(
+        let response = match complete_structured_request(CompleteStructuredRequest {
             provider,
-            completion_req,
-            &req.request_id,
+            request: completion_req,
+            event_request_id: &req.request_id,
             cancel,
             progress,
-            1,
-            1,
-        )
+            delta_sink,
+            require_streaming: false,
+            round: 1,
+            max_rounds: 1,
+        })
         .await
         {
             Ok(resp) => resp,

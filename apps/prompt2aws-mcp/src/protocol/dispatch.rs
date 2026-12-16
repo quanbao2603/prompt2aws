@@ -50,37 +50,29 @@ pub(crate) fn extract_progress_token(params: &Value) -> Option<Value> {
     }
 }
 
-pub(crate) fn is_async_work(item: &QueuedWorkItem) -> bool {
-    if item.method == "resources/read" {
-        return item
-            .params
-            .get("uri")
-            .and_then(Value::as_str)
-            .is_some_and(|u| {
-                let base = u.split_once('?').map_or(u, |(b, _)| b);
-                base.ends_with("/preview.png")
-            });
+pub(crate) fn is_async_rpc_call(method: &str, params: &Value) -> bool {
+    if method == "resources/read" {
+        return params.get("uri").and_then(Value::as_str).is_some_and(|u| {
+            let base = u.split_once('?').map_or(u, |(b, _)| b);
+            base.ends_with("/preview.png")
+        });
     }
-    if item.method != "tools/call" {
+    if method != "tools/call" {
         return false;
     }
-    matches!(
-        item.params.get("name").and_then(Value::as_str),
-        Some(
-            "p2a_generate_architecture_preview"
-                | "p2a_discover_preview"
-                | "p2a_ask_architecture"
-                | "p2a_propose_ai_edit"
-                | "p2a_distill_spec"
-                | "p2a_render_preview_image"
-        )
-    )
+    params
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(crate::tools::find_tool_entry)
+        .is_some_and(|entry| entry.is_async)
+}
+
+pub(crate) fn is_async_work(item: &QueuedWorkItem) -> bool {
+    is_async_rpc_call(&item.method, &item.params)
 }
 
 pub(crate) fn finish_active_request(shared: &McpSharedState, req_key: &str) {
-    if let Ok(mut active) = shared.active_cancellations.lock() {
-        active.remove(req_key);
-    }
+    shared.progress().finish_active_request(req_key);
 }
 
 pub(crate) fn classify_rpc_item(
@@ -168,25 +160,28 @@ pub(crate) fn classify_rpc_item(
 
     let req_key = crate::protocol::rpc_framing::request_id_key(&req_id);
     let cancel_signal = McpCancelSignal::new();
-    if shared.remove_pre_cancelled(&req_key) {
+    if shared.progress().remove_pre_cancelled(&req_key) {
         cancel_signal.cancel();
     }
+    match shared
+        .progress()
+        .register_active_request(req_key.clone(), cancel_signal.clone())
     {
-        let Ok(mut active) = shared.active_cancellations.lock() else {
-            return ClassifiedRpcItem::ImmediateReply(json_rpc_error_value(
-                req_id,
-                -32603,
-                "internal active-request lock error",
-            ));
-        };
-        if active.contains_key(&req_key) {
+        Ok(true) => {}
+        Ok(false) => {
             return ClassifiedRpcItem::ImmediateReply(json_rpc_error_value(
                 req_id,
                 -32600,
                 "duplicate active JSON-RPC request id",
             ));
         }
-        active.insert(req_key.clone(), cancel_signal.clone());
+        Err(()) => {
+            return ClassifiedRpcItem::ImmediateReply(json_rpc_error_value(
+                req_id,
+                -32603,
+                "internal active-request lock error",
+            ));
+        }
     }
 
     let progress_token = extract_progress_token(&params);
@@ -220,11 +215,7 @@ fn handle_notification(shared: &McpSharedState, method: &str, params: &Value) {
         return;
     }
     if method == "notifications/initialized" {
-        if let Ok(mut ctrl) = shared.control.lock() {
-            if ctrl.lifecycle == SessionLifecycleState::Initializing {
-                ctrl.lifecycle = SessionLifecycleState::Ready;
-            }
-        }
+        shared.policy().set_lifecycle_ready_if_initializing();
     }
 }
 
@@ -234,48 +225,69 @@ fn handle_control_or_era(
     method: &str,
     params: &Value,
 ) -> Result<ProtocolEra, Value> {
-    let Ok(mut ctrl) = shared.control.lock() else {
+    enum ControlDispatchOutcome {
+        Reply(Value),
+        Era(ProtocolEra),
+        Shutdown,
+    }
+    let Some(outcome) = shared.policy().with_control_mut(|ctrl| {
+        if ctrl.lifecycle == SessionLifecycleState::Closing {
+            return ControlDispatchOutcome::Reply(json_rpc_error_value(
+                req_id.clone(),
+                -32600,
+                "MCP session has already shut down",
+            ));
+        }
+        match method {
+            "server/discover" => {
+                ControlDispatchOutcome::Reply(handle_server_discover(ctrl, req_id, params))
+            }
+            "initialize" => {
+                ControlDispatchOutcome::Reply(handle_legacy_initialize(ctrl, req_id, params))
+            }
+            "ping" => ControlDispatchOutcome::Reply(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "status": "ok" }
+            })),
+            "shutdown" => {
+                ctrl.lifecycle = SessionLifecycleState::Closing;
+                ControlDispatchOutcome::Shutdown
+            }
+            "logging/setLevel" => {
+                if let Err(err) = resolve_request_era(ctrl, req_id, params) {
+                    return ControlDispatchOutcome::Reply(err);
+                }
+                ControlDispatchOutcome::Reply(match apply_logging_set_level(ctrl, params) {
+                    Ok(val) => json!({ "jsonrpc": "2.0", "id": req_id, "result": val }),
+                    Err((code, msg)) => json_rpc_error_value(req_id.clone(), code, &msg),
+                })
+            }
+            _ => match resolve_request_era(ctrl, req_id, params) {
+                Ok(era) => ControlDispatchOutcome::Era(era),
+                Err(err) => ControlDispatchOutcome::Reply(err),
+            },
+        }
+    }) else {
         return Err(json_rpc_error_value(
             req_id.clone(),
             -32603,
             "internal session control lock error",
         ));
     };
-    if ctrl.lifecycle == SessionLifecycleState::Closing {
-        return Err(json_rpc_error_value(
-            req_id.clone(),
-            -32600,
-            "MCP session has already shut down",
-        ));
-    }
 
-    match method {
-        "server/discover" => Err(handle_server_discover(&mut ctrl, req_id, params)),
-        "initialize" => Err(handle_legacy_initialize(&mut ctrl, req_id, params)),
-        "ping" => Err(json!({
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": { "status": "ok" }
-        })),
-        "shutdown" => {
-            ctrl.lifecycle = SessionLifecycleState::Closing;
-            drop(ctrl);
+    match outcome {
+        ControlDispatchOutcome::Era(era) => Ok(era),
+        ControlDispatchOutcome::Reply(v) => Err(v),
+        ControlDispatchOutcome::Shutdown => {
             shared.cancel_all_active();
-            shared.subscriptions.begin_shutdown();
+            shared.subscriptions().begin_shutdown();
             Err(json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": { "status": "shutdown" }
             }))
         }
-        "logging/setLevel" => {
-            let _era = resolve_request_era(&ctrl, req_id, params)?;
-            Err(match apply_logging_set_level(&mut ctrl, params) {
-                Ok(val) => json!({ "jsonrpc": "2.0", "id": req_id, "result": val }),
-                Err((code, msg)) => json_rpc_error_value(req_id.clone(), code, &msg),
-            })
-        }
-        _ => resolve_request_era(&ctrl, req_id, params),
     }
 }
 

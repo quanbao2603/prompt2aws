@@ -1,39 +1,53 @@
-//! Bounded offline PNG visual preview tool (`p2a_render_preview_image`) and binary resource (`M2-1`).
+//! Bounded offline PNG visual preview tool (`p2a_render_preview_image`) and binary resource (`M2-1`, `S4-2`).
 //!
 //! Strictly zero-mutation (`ReadOnlyCompute`, zero DB/audit writes, zero filesystem writes),
-//! bounded by a `McpSharedState` concurrency semaphore, pixel cap, cancellation checks,
+//! bounded by `McpProgressTracker`'s concurrency semaphore, pixel cap, cancellation checks,
 //! and complete serialized JSON-RPC 2.0 frame size (`<= MAX_RESPONSE_BYTES` = 512 KiB).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use p2a_application::render_export_service::{PngPreviewRequest, PngPreviewResult};
-use p2a_application::ExportArchitectureService;
+use p2a_application::{
+    DocumentQueries, PngPreviewRequest, PngPreviewResult, ProposalWorkflowFacade,
+    RenderExportFacade,
+};
 use p2a_ports::CancellationCheck;
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
 use p2a_schema::ArchitectureDocument;
 use serde_json::{json, Value};
 use tokio::sync::OwnedSemaphorePermit;
 
-use crate::handlers::documents::{parse_edge_routing, parse_theme_preset};
+use crate::handlers::documents::open_document_or_not_found;
+use crate::handlers::export_bundle::{parse_edge_routing, parse_theme_preset};
+use crate::handlers::visual_preview_target::resolve_preview_target;
 use crate::protocol::budget::{
     try_build_binary_resource_frame, try_build_multimodal_tool_frame_for_era, MAX_RESPONSE_BYTES,
 };
 use crate::protocol::era::ProtocolEra;
+use crate::protocol::progress_tracker::McpProgressTracker;
 use crate::protocol::rpc_framing::ToolExecError;
 use crate::protocol::tool_router::ToolReplyPayload;
-use crate::protocol::{McpCancelSignal, McpExecutionContext, McpSharedState};
+use crate::protocol::McpCancelSignal;
 use crate::tools::{EdgeRoutingArg, RenderPreviewImageArgs, ThemePresetArg};
 
-pub(crate) const MAX_CONCURRENT_PREVIEW_RENDERS: usize = 2;
+#[cfg(test)]
+pub(crate) use crate::protocol::progress_tracker::MAX_CONCURRENT_PREVIEW_RENDERS;
+
 const PREVIEW_SEMAPHORE_WAIT_MS: u64 = 2_000;
 
+pub(crate) struct PreviewPngResourceReq<'a> {
+    pub doc_id: &'a str,
+    pub uri: &'a str,
+    pub query: &'a BTreeMap<String, String>,
+    pub req_id: &'a Value,
+}
+
 pub(crate) async fn acquire_preview_permit_async(
-    shared: &McpSharedState,
+    progress: &McpProgressTracker,
     cancel: &McpCancelSignal,
 ) -> Result<OwnedSemaphorePermit, ToolExecError> {
     acquire_from_semaphore_async(
-        &shared.preview_semaphore,
+        progress.preview_semaphore(),
         cancel,
         Duration::from_millis(PREVIEW_SEMAPHORE_WAIT_MS),
     )
@@ -71,201 +85,191 @@ async fn acquire_from_semaphore_async(
     }
 }
 
-impl McpExecutionContext {
-    pub(crate) fn tool_render_preview_image_for_era(
-        &self,
-        args: RenderPreviewImageArgs,
-        req_id: &Value,
-        era: ProtocolEra,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<ToolReplyPayload, ToolExecError> {
-        let _permit = try_acquire_preview_permit_nonblocking(&self.shared, cancel)?;
-        self.tool_render_preview_image_with_permit(args, req_id, era, cancel)
+pub(crate) fn render_preview_image_with_permit(
+    queries: &DocumentQueries<'_>,
+    proposals: &ProposalWorkflowFacade<'_>,
+    render_export: &RenderExportFacade<'_>,
+    args: RenderPreviewImageArgs,
+    req_id: &Value,
+    era: ProtocolEra,
+    cancel: &dyn CancellationCheck,
+) -> Result<ToolReplyPayload, ToolExecError> {
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled());
     }
+    let requested_scale = parse_preview_scale(args.scale)?;
+    let theme = args
+        .theme
+        .map_or(ThemePreset::AwsOfficial, ThemePresetArg::into_preset);
+    let edge_routing = args
+        .edge_routing
+        .map_or(EdgeRoutingStyle::Orthogonal, EdgeRoutingArg::into_style);
+    let page_id = args
+        .page_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
-    pub(crate) fn tool_render_preview_image_with_permit(
-        &self,
-        args: RenderPreviewImageArgs,
-        req_id: &Value,
-        era: ProtocolEra,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<ToolReplyPayload, ToolExecError> {
-        if cancel.is_cancelled() {
-            return Err(ToolExecError::cancelled());
-        }
-        let requested_scale = parse_preview_scale(args.scale)?;
-        let theme = args
-            .theme
-            .map_or(ThemePreset::AwsOfficial, ThemePresetArg::into_preset);
-        let edge_routing = args
-            .edge_routing
-            .map_or(EdgeRoutingStyle::Orthogonal, EdgeRoutingArg::into_style);
-        let page_id = args
-            .page_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+    let (doc, source_kind, proposal_id) = resolve_preview_target(
+        queries,
+        proposals,
+        args.document_id.as_deref(),
+        args.proposal_id.as_deref(),
+    )?;
+    let ladder = build_preview_scale_ladder(requested_scale);
+    let mut last_oversized = 0usize;
 
-        let (doc, source_kind, proposal_id) =
-            self.resolve_preview_target(args.document_id.as_deref(), args.proposal_id.as_deref())?;
-        let ladder = build_preview_scale_ladder(requested_scale);
-        let mut last_oversized = 0usize;
-
-        for (idx, &scale) in ladder.iter().enumerate() {
-            let rendered = match self.render_preview_png_at_scale(
-                &doc,
-                page_id.clone(),
+    for (idx, &scale) in ladder.iter().enumerate() {
+        let rendered = match render_preview_png_at_scale(
+            render_export,
+            &doc,
+            PngPreviewRequest {
+                page_id: page_id.clone(),
                 theme,
                 edge_routing,
                 scale,
-                cancel,
-            ) {
-                Ok(r) => r,
-                Err(err)
-                    if err.code == "EXPORT_LIMIT_EXCEEDED"
-                        && err.message.contains("max_output_pixels")
-                        && idx + 1 < ladder.len() =>
-                {
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
-
-            let summary = json!({
-                "source_kind": source_kind,
-                "document_id": doc.meta.id,
-                "proposal_id": proposal_id,
-                "document_revision": doc.document_revision,
-                "page_id": rendered.layout.page_id,
-                "theme": theme,
-                "edge_routing": edge_routing,
-                "scale_requested": requested_scale,
-                "scale_used": rendered.scale_used,
-                "scaled_down": (rendered.scale_used - requested_scale).abs() > 0.001,
-                "width": rendered.width_px,
-                "height": rendered.height_px,
-                "byte_len": rendered.output.bytes.len(),
-                "mime_type": "image/png"
-            });
-            match try_build_multimodal_tool_frame_for_era(
-                req_id,
-                era,
-                summary,
-                &rendered.output.bytes,
-                "image/png",
-            ) {
-                Ok(frame) => return Ok(ToolReplyPayload::PrebuiltMultimodal(frame)),
-                Err(bytes) => last_oversized = bytes,
-            }
-        }
-
-        Err(preview_too_large_error(last_oversized))
-    }
-
-    pub(crate) fn render_preview_png_resource(
-        &self,
-        doc_id: &str,
-        uri: &str,
-        query: &BTreeMap<String, String>,
-        req_id: &Value,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
-        let _permit = try_acquire_preview_permit_nonblocking(&self.shared, cancel)
-            .map_err(ToolExecError::into_rpc_pair)?;
-        self.render_preview_png_resource_with_permit(doc_id, uri, query, req_id, cancel)
-    }
-
-    pub(crate) fn render_preview_png_resource_with_permit(
-        &self,
-        doc_id: &str,
-        uri: &str,
-        query: &BTreeMap<String, String>,
-        req_id: &Value,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<Value, (i32, String)> {
-        if cancel.is_cancelled() {
-            return Err(ToolExecError::cancelled().into_rpc_pair());
-        }
-        let explicit_scale = match query.get("scale") {
-            Some(raw) => Some(raw.trim().parse::<f32>().map_err(|_| {
-                ToolExecError::invalid_input(
-                    "UNSUPPORTED_OPTION",
-                    "invalid 'scale' query parameter; expected float in 0.5..=2.0",
-                )
-                .into_rpc_pair()
-            })?),
-            None => None,
-        };
-        let requested_scale =
-            parse_preview_scale(explicit_scale).map_err(ToolExecError::into_rpc_pair)?;
-        let theme = parse_theme_preset(query.get("theme").map(String::as_str))
-            .map_err(ToolExecError::into_rpc_pair)?;
-        let edge_routing = parse_edge_routing(query.get("edge_routing").map(String::as_str))
-            .map_err(ToolExecError::into_rpc_pair)?;
-        let page_id = query
-            .get("page_id")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        let doc = self
-            .open_document_or_not_found(doc_id)
-            .map_err(ToolExecError::into_rpc_pair)?;
-        let ladder = build_preview_scale_ladder(requested_scale);
-        let mut last_oversized = 0usize;
-
-        for (idx, &scale) in ladder.iter().enumerate() {
-            let rendered = match self.render_preview_png_at_scale(
-                &doc,
-                page_id.clone(),
-                theme,
-                edge_routing,
-                scale,
-                cancel,
-            ) {
-                Ok(r) => r,
-                Err(err)
-                    if err.code == "EXPORT_LIMIT_EXCEEDED"
-                        && err.message.contains("max_output_pixels")
-                        && idx + 1 < ladder.len() =>
-                {
-                    continue;
-                }
-                Err(err) => return Err(err.into_rpc_pair()),
-            };
-
-            match try_build_binary_resource_frame(req_id, uri, "image/png", &rendered.output.bytes)
+                ..Default::default()
+            },
+            cancel,
+        ) {
+            Ok(r) => r,
+            Err(err)
+                if err.code == "EXPORT_LIMIT_EXCEEDED"
+                    && err.message.contains("max_output_pixels")
+                    && idx + 1 < ladder.len() =>
             {
-                Ok(frame) => return Ok(frame),
-                Err(bytes) => last_oversized = bytes,
+                continue;
             }
-        }
-
-        Err(preview_too_large_error(last_oversized).into_rpc_pair())
-    }
-
-    fn render_preview_png_at_scale(
-        &self,
-        doc: &ArchitectureDocument,
-        page_id: Option<String>,
-        theme: ThemePreset,
-        edge_routing: EdgeRoutingStyle,
-        scale: f32,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<PngPreviewResult, ToolExecError> {
-        let snap = self.shared.services.catalog.snapshot();
-        let assets = self.shared.services.catalog.icon_asset_provider();
-        let req = PngPreviewRequest {
-            page_id,
-            theme,
-            edge_routing,
-            scale,
-            ..Default::default()
+            Err(err) => return Err(err),
         };
-        ExportArchitectureService::new(&snap)
-            .export_png_preview_cancellable(doc, &req, &assets, cancel)
-            .map_err(ToolExecError::from_app_err)
+
+        let summary = json!({
+            "source_kind": source_kind,
+            "document_id": doc.meta.id,
+            "proposal_id": proposal_id,
+            "document_revision": doc.document_revision,
+            "page_id": rendered.layout.page_id,
+            "theme": theme,
+            "edge_routing": edge_routing,
+            "scale_requested": requested_scale,
+            "scale_used": rendered.scale_used,
+            "scaled_down": (rendered.scale_used - requested_scale).abs() > 0.001,
+            "width": rendered.width_px,
+            "height": rendered.height_px,
+            "byte_len": rendered.output.bytes.len(),
+            "mime_type": "image/png"
+        });
+        match try_build_multimodal_tool_frame_for_era(
+            req_id,
+            era,
+            summary,
+            &rendered.output.bytes,
+            "image/png",
+        ) {
+            Ok(frame) => return Ok(ToolReplyPayload::PrebuiltMultimodal(frame)),
+            Err(bytes) => last_oversized = bytes,
+        }
     }
+
+    Err(preview_too_large_error(last_oversized))
+}
+
+pub(crate) fn render_preview_png_resource(
+    queries: &DocumentQueries<'_>,
+    render_export: &RenderExportFacade<'_>,
+    progress: &McpProgressTracker,
+    req: PreviewPngResourceReq<'_>,
+    cancel: &dyn CancellationCheck,
+) -> Result<Value, (i32, String)> {
+    let _permit = try_acquire_preview_permit_nonblocking(progress, cancel)
+        .map_err(ToolExecError::into_rpc_pair)?;
+    render_preview_png_resource_with_permit(queries, render_export, req, cancel)
+}
+
+pub(crate) fn render_preview_png_resource_with_permit(
+    queries: &DocumentQueries<'_>,
+    render_export: &RenderExportFacade<'_>,
+    req: PreviewPngResourceReq<'_>,
+    cancel: &dyn CancellationCheck,
+) -> Result<Value, (i32, String)> {
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled().into_rpc_pair());
+    }
+    let explicit_scale = match req.query.get("scale") {
+        Some(raw) => Some(raw.trim().parse::<f32>().map_err(|_| {
+            ToolExecError::invalid_input(
+                "UNSUPPORTED_OPTION",
+                "invalid 'scale' query parameter; expected float in 0.5..=2.0",
+            )
+            .into_rpc_pair()
+        })?),
+        None => None,
+    };
+    let requested_scale =
+        parse_preview_scale(explicit_scale).map_err(ToolExecError::into_rpc_pair)?;
+    let theme = parse_theme_preset(req.query.get("theme").map(String::as_str))
+        .map_err(ToolExecError::into_rpc_pair)?;
+    let edge_routing = parse_edge_routing(req.query.get("edge_routing").map(String::as_str))
+        .map_err(ToolExecError::into_rpc_pair)?;
+    let page_id = req
+        .query
+        .get("page_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let doc =
+        open_document_or_not_found(queries, req.doc_id).map_err(ToolExecError::into_rpc_pair)?;
+    let ladder = build_preview_scale_ladder(requested_scale);
+    let mut last_oversized = 0usize;
+
+    for (idx, &scale) in ladder.iter().enumerate() {
+        let rendered = match render_preview_png_at_scale(
+            render_export,
+            &doc,
+            PngPreviewRequest {
+                page_id: page_id.clone(),
+                theme,
+                edge_routing,
+                scale,
+                ..Default::default()
+            },
+            cancel,
+        ) {
+            Ok(r) => r,
+            Err(err)
+                if err.code == "EXPORT_LIMIT_EXCEEDED"
+                    && err.message.contains("max_output_pixels")
+                    && idx + 1 < ladder.len() =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err.into_rpc_pair()),
+        };
+
+        match try_build_binary_resource_frame(
+            req.req_id,
+            req.uri,
+            "image/png",
+            &rendered.output.bytes,
+        ) {
+            Ok(frame) => return Ok(frame),
+            Err(bytes) => last_oversized = bytes,
+        }
+    }
+
+    Err(preview_too_large_error(last_oversized).into_rpc_pair())
+}
+
+fn render_preview_png_at_scale(
+    render_export: &RenderExportFacade<'_>,
+    doc: &ArchitectureDocument,
+    req: PngPreviewRequest,
+    cancel: &dyn CancellationCheck,
+) -> Result<PngPreviewResult, ToolExecError> {
+    render_export
+        .export_png_preview(doc, &req, cancel)
+        .map_err(ToolExecError::from_app_err)
 }
 
 fn parse_preview_scale(raw: Option<f32>) -> Result<f32, ToolExecError> {
@@ -290,14 +294,14 @@ pub(crate) fn build_preview_scale_ladder(requested: f32) -> Vec<f32> {
 }
 
 fn try_acquire_preview_permit_nonblocking(
-    shared: &McpSharedState,
+    progress: &McpProgressTracker,
     cancel: &dyn CancellationCheck,
 ) -> Result<OwnedSemaphorePermit, ToolExecError> {
     if cancel.is_cancelled() {
         return Err(ToolExecError::cancelled());
     }
-    shared
-        .preview_semaphore
+    progress
+        .preview_semaphore()
         .clone()
         .try_acquire_owned()
         .map_err(|_| {

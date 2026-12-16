@@ -3,7 +3,7 @@
  * so cold-boot proposal/token reads do not pull `workbench-views` (`W-P0-4`, `W-P0-8`).
  */
 
-import { CRUD_TIMEOUT_MS, docUrl, postJson, type TransportPort } from "./transport";
+import { CRUD_TIMEOUT_MS, docUrl, postJson, type JsonTransportPort } from "./transport";
 import type { McpProposalListResponseDto } from "./types";
 
 export interface McpTokenStatusDto {
@@ -24,7 +24,7 @@ export interface McpReadApiPort {
   rotateMcpHttpToken(): Promise<McpTokenStatusDto>;
 }
 
-export function createMcpReadApi(transport: TransportPort): McpReadApiPort {
+export function createMcpReadApi(transport: JsonTransportPort): McpReadApiPort {
   return {
     listMcpProposals(docId) {
       const path = docId ? docUrl(docId, "/mcp-proposals") : "/api/v1/mcp-proposals";

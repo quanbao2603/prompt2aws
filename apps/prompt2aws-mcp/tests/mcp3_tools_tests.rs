@@ -72,9 +72,7 @@ fn setup_mcp3(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::with_config(services.clone(), writer, None, config);
 
     let init_raw = session
@@ -160,12 +158,20 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let (_sum0, ver0) = services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "v0", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
     doc.document_revision = 1;
     doc.meta.title = "Updated Title v1".to_string();
-    let _ = services.save_document(Some(0), &doc, &ApprovalActor::CliUser, "v1", None, now + 1);
+    let _ = services.document_commands().save_document(
+        Some(0),
+        &doc,
+        &ApprovalActor::CliUser,
+        "v1",
+        None,
+        now + 1,
+    );
 
     // 1. p2a_list_pages
     let (_, pages_res) = call_raw(
@@ -249,8 +255,8 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
 
     // Still present until human decision
     assert!(services
-        .workspace()
-        .open_document(&copy_id)
+        .document_queries()
+        .get_document(&copy_id)
         .ok()
         .flatten()
         .is_some());
@@ -276,6 +282,7 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
 
     // Duplicate doesn't inherit proposals from source
     let (other_props, _) = services
+        .proposal_workflow()
         .list_proposals_paged(
             &ProposalQueryFilter {
                 document_id: Some(doc.meta.id.clone()),
@@ -303,6 +310,7 @@ fn mcp3_exact_32_tools_pages_diff_duplicate_proposals_and_delete_receipt() {
 
     // Human approves delete -> p2a_get_proposal returns terminal receipt ("deleted")
     let _ = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: del_pid.clone(),
             document_id: Some(copy_id.clone()),
@@ -343,6 +351,7 @@ fn m_p0_4_prompt_rel_path_readonly_zero_audit_and_proposal_payload_parity() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -368,7 +377,7 @@ fn m_p0_4_prompt_rel_path_readonly_zero_audit_and_proposal_payload_parity() {
 
     // 2. ReadOnlyCompute tools (`p2a_review_architecture`, `p2a_generate_terraform`) write 0 audit_events.
     let audit_before = services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(None, 200)
         .map(|v| v.len())
         .unwrap_or(0);
@@ -398,7 +407,7 @@ fn m_p0_4_prompt_rel_path_readonly_zero_audit_and_proposal_payload_parity() {
     );
     assert_eq!(tf_res["result"]["isError"], false);
     let audit_after = services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(None, 200)
         .map(|v| v.len())
         .unwrap_or(0);
@@ -495,6 +504,7 @@ fn mcp3_huge_2000_node_5000_edge_single_page_paginates_under_256k_with_zero_layo
         page.topology.edges.push(edge);
     }
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "huge", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -569,6 +579,7 @@ fn mcp3_export_multiformat_and_unsupported_option_guards() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());

@@ -2,13 +2,11 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use p2a_ai::healer::{
-    run_semantic_healing_request, LongSpecAdmissionPolicy, MonotonicClock, SemanticHealConfig,
-    SemanticHealRequest,
+    run_semantic_healing_request, LongSpecAdmissionPolicy, SemanticHealConfig, SemanticHealRequest,
 };
 use p2a_ai::prompt::{classify_workload_intent, WorkloadIntent};
 use p2a_ai::{
@@ -17,9 +15,9 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiImageAttachment,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, ClockPort, FixedClock,
+    NetworkState, NeverCancelled, PortError, TokenUsage,
 };
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Node, NodeKind, Topology};
@@ -91,21 +89,21 @@ fn workload_intent_gates_dqa5_incident_agent_rules() -> Result<(), Box<dyn Error
         image_attachments: Vec::new(),
         visual_edge_audit: false,
     })?;
-    assert!(!web_req.system_prompt.contains("GetParameter"));
-    assert!(!web_req.system_prompt.contains("Read allowlist"));
-    assert!(!web_req.system_prompt.contains("Branch + commit + PR"));
-    assert!(!web_req.system_prompt.contains("Read incident logs"));
+    assert!(!web_req.system_prompt.contains("secret/token-fetch"));
+    assert!(!web_req.system_prompt.contains("Orchestrator"));
+    assert!(!web_req.system_prompt.contains("telemetry-read"));
+    assert!(!web_req.system_prompt.contains("repo-read"));
 
-    let incident_prompt =
+    let automation_prompt =
         "Create an incident remediation orchestrator reading SSM parameter store and opening GitHub PRs";
     assert_eq!(
-        classify_workload_intent(incident_prompt, &doc, "page_main"),
-        WorkloadIntent::IncidentAgent
+        classify_workload_intent(automation_prompt, &doc, "page_main"),
+        WorkloadIntent::EventDrivenAutomation
     );
     let (inc_req, _) = build_completion_request(PromptBuildInput {
         request_id: "inc-1",
         model: None,
-        user_prompt: incident_prompt,
+        user_prompt: automation_prompt,
         document: &doc,
         page_id: "page_main",
         selection: AiSelection::default(),
@@ -117,9 +115,9 @@ fn workload_intent_gates_dqa5_incident_agent_rules() -> Result<(), Box<dyn Error
         image_attachments: Vec::new(),
         visual_edge_audit: false,
     })?;
-    assert!(inc_req.system_prompt.contains("GetParameter"));
-    assert!(inc_req.system_prompt.contains("Read allowlist"));
-    assert!(inc_req.system_prompt.contains("Branch + commit + PR"));
+    assert!(inc_req.system_prompt.contains("secret/token"));
+    assert!(inc_req.system_prompt.contains("telemetry-read"));
+    assert!(inc_req.system_prompt.contains("repo-read"));
 
     let mut orch_doc = empty_doc();
     orch_doc.pages[0].topology.nodes.push(Node {
@@ -139,7 +137,7 @@ fn workload_intent_gates_dqa5_incident_agent_rules() -> Result<(), Box<dyn Error
     });
     assert_eq!(
         classify_workload_intent("Add retry policy", &orch_doc, "page_main"),
-        WorkloadIntent::IncidentAgent
+        WorkloadIntent::EventDrivenAutomation
     );
     Ok(())
 }
@@ -185,7 +183,7 @@ fn short_bilingual_prompts_match_multi_word_and_vietnamese_catalog_hints(
 }
 
 struct VisionDeadlineProvider {
-    ticks: Arc<AtomicU64>,
+    clock: Arc<FixedClock>,
     pass1_json: String,
     pass2_json: String,
     call_count: std::sync::Mutex<u32>,
@@ -203,6 +201,7 @@ impl AiProviderPort for VisionDeadlineProvider {
             supports_structured_json: true,
             supports_vision: true,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -210,9 +209,10 @@ impl AiProviderPort for VisionDeadlineProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -222,7 +222,7 @@ impl AiProviderPort for VisionDeadlineProvider {
                 self.pass1_json.clone()
             } else {
                 // Advance simulated clock beyond deadline during Pass-2 provider call.
-                self.ticks.store(2_000, Ordering::SeqCst);
+                self.clock.set_monotonic_ms(2_000);
                 self.pass2_json.clone()
             };
             Ok(AiCompletionResponse {
@@ -272,9 +272,9 @@ fn vision_audit_records_elapsed_and_enforces_deadline_post_pass2() -> Result<(),
     })
     .to_string();
 
-    let ticks = Arc::new(AtomicU64::new(0));
+    let clock = Arc::new(FixedClock::zero());
     let provider = VisionDeadlineProvider {
-        ticks: Arc::clone(&ticks),
+        clock: Arc::clone(&clock),
         pass1_json,
         pass2_json,
         call_count: std::sync::Mutex::new(0),
@@ -283,14 +283,13 @@ fn vision_audit_records_elapsed_and_enforces_deadline_post_pass2() -> Result<(),
         mime_type: "image/png".to_string(),
         base64_data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".to_string(),
     };
+    let clock_port: Arc<dyn ClockPort> = clock;
     let cfg = SemanticHealConfig {
         max_heal_rounds: 3,
         image_attachments: vec![valid_img],
         deadline_ms: Some(1_000),
         admission_policy: LongSpecAdmissionPolicy::default(),
-        clock: Some(MonotonicClock::from_fn(move || {
-            ticks.load(Ordering::SeqCst)
-        })),
+        clock: Some(clock_port),
         validator_options: ValidatorOptions::default(),
         ..Default::default()
     };

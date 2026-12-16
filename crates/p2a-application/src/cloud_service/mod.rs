@@ -2,6 +2,7 @@
 //!
 //! Pure core: zero AWS SDK, HTTP, OS, or runtime dependencies.
 
+mod catalog_lookup;
 mod mapper;
 mod merge;
 
@@ -16,7 +17,8 @@ use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, CancellationCheck,
     CloudDiscoveryPort, CloudLogsPort, CloudTargetKind, DiscoveryRequest, DocumentSummary,
     DocumentVersionSummary, LogQueryRequest, LogQueryResponse, PolicyPort, PortError,
-    ProposedAction, MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES, MAX_LOG_EVENTS,
+    ProposedAction, VerifyApprovalTokenRequest, MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES,
+    MAX_LOG_EVENTS,
 };
 use p2a_schema::catalog::CapabilityMatrix;
 use p2a_schema::{
@@ -26,7 +28,7 @@ use p2a_security_core::Redactor;
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::workspace_service::WorkspaceDocumentService;
+use crate::workspace_service::{DocumentLifecycleService, ValidatedDocumentCommitRequest};
 use crate::ApplicationError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,27 @@ pub struct DiscoveryPreview {
     pub validation: ValidationReport,
     pub layout_preview: Option<LayoutResult>,
     pub requires_approval: bool,
+}
+
+/// Request bundle for [`CloudDiscoveryService::commit_discovery`].
+pub struct CommitDiscoveryRequest<'a> {
+    pub lifecycle: &'a DocumentLifecycleService<'a>,
+    pub policy: &'a dyn PolicyPort,
+    pub preview: &'a DiscoveryPreview,
+    pub expected_revision: Option<u64>,
+    pub actor: &'a ApprovalActor,
+    pub approval_token: &'a ApprovalToken,
+    pub verifier: &'a dyn ApprovalTokenVerifierPort,
+    pub now_epoch_secs: u64,
+}
+
+impl std::fmt::Debug for CommitDiscoveryRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitDiscoveryRequest")
+            .field("expected_revision", &self.expected_revision)
+            .field("now_epoch_secs", &self.now_epoch_secs)
+            .finish()
+    }
 }
 
 /// Application service orchestrating read-only AWS/MiniStack Discovery and redacted Cloud Logs.
@@ -152,11 +175,11 @@ impl<'a> CloudDiscoveryService<'a> {
         let redactor = Redactor::new();
         let mut total_bytes = 0usize;
         let mut kept = Vec::new();
-        let mut redactions = 0usize;
+        let mut redactions = resp.redactions_applied;
 
         for mut ev in resp.events {
             let (clean_msg, rep) = redactor.redact_text(&ev.message);
-            redactions += rep.redacted_count;
+            redactions = redactions.saturating_add(rep.redacted_count);
             ev.message = clean_msg;
             total_bytes = total_bytes.saturating_add(ev.message.len());
             if total_bytes > MAX_LOG_BYTES {
@@ -173,17 +196,9 @@ impl<'a> CloudDiscoveryService<'a> {
     /// Commits a previously previewed AWS/MiniStack discovery snapshot into workspace persistence,
     /// strictly enforcing `PolicyPort`, cryptographic `ApprovalTokenVerifierPort`, re-validation,
     /// and optimistic concurrency (`AGENTS.md` §8 & §16.0, `P1-3`).
-    #[allow(clippy::too_many_arguments)]
     pub fn commit_discovery(
         &self,
-        ws: &WorkspaceDocumentService<'_>,
-        policy: &dyn PolicyPort,
-        preview: &DiscoveryPreview,
-        expected_revision: Option<u64>,
-        actor: &ApprovalActor,
-        approval_token: &ApprovalToken,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: CommitDiscoveryRequest<'_>,
     ) -> Result<
         (
             ArchitectureDocument,
@@ -192,6 +207,16 @@ impl<'a> CloudDiscoveryService<'a> {
         ),
         ApplicationError,
     > {
+        let CommitDiscoveryRequest {
+            lifecycle,
+            policy,
+            preview,
+            expected_revision,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+        } = req;
         let doc_id = &preview.proposed_document.meta.id;
         let decision = policy.evaluate_approval(
             actor,
@@ -205,8 +230,8 @@ impl<'a> CloudDiscoveryService<'a> {
             });
         }
 
-        let _lease = ws.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
-        let live_existing = ws.open_document(doc_id)?;
+        let _lease = lifecycle.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let live_existing = lifecycle.open_document(doc_id)?;
         let (effective_expected_rev, binding_fp) = resolve_discovery_edit_gate(
             doc_id,
             live_existing.as_ref(),
@@ -222,16 +247,16 @@ impl<'a> CloudDiscoveryService<'a> {
         }
 
         verifier
-            .verify_and_consume(
-                approval_token,
-                &preview.provenance.scan_id,
-                ApprovalAction::ImportOverwrite,
-                actor,
-                doc_id,
-                effective_expected_rev.unwrap_or(0),
-                &binding_fp,
+            .verify_and_consume(&VerifyApprovalTokenRequest {
+                token: approval_token,
+                expected_proposal_id: &preview.provenance.scan_id,
+                expected_action: ApprovalAction::ImportOverwrite,
+                expected_actor: actor,
+                expected_doc_id: doc_id,
+                expected_revision: effective_expected_rev.unwrap_or(0),
+                expected_fingerprint: &binding_fp,
                 now_epoch_secs,
-            )
+            })
             .map_err(|err| ApplicationError::ApprovalRejected {
                 reason: err.message,
             })?;
@@ -247,15 +272,16 @@ impl<'a> CloudDiscoveryService<'a> {
             preview.provenance.target_kind.as_str(),
             preview.provenance.scan_id
         );
-        let (summary, version) = ws.commit_validated_document_internal(
-            effective_expected_rev,
-            &to_save,
-            actor,
-            &summary_text,
-            "save_document",
-            None,
-            now_epoch_secs,
-        )?;
+        let (summary, version) =
+            lifecycle.commit_validated_document_internal(ValidatedDocumentCommitRequest {
+                expected_revision: effective_expected_rev,
+                doc: &to_save,
+                actor,
+                summary: &summary_text,
+                audit_action: "save_document",
+                audit_details: None,
+                now_epoch_secs,
+            })?;
         Ok((to_save, summary, version))
     }
 }

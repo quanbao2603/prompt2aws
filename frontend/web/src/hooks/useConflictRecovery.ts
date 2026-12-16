@@ -45,7 +45,7 @@ function sanitizeRetryAiInput(raw?: RunAiProposalInput): { retryAiInput?: RunAiP
   };
 }
 
-export function useConflictRecovery({ refreshAll, clearStalePreviews, rerunAiProposal }: UseConflictRecoveryOptions) {
+export function useConflictState() {
   const [conflict, setConflict] = useState<ConflictContext | null>(null);
   const [resolving, setResolving] = useState(false);
 
@@ -63,6 +63,17 @@ export function useConflictRecovery({ refreshAll, clearStalePreviews, rerunAiPro
 
   const clearConflict = useCallback(() => setConflict(null), []);
 
+  return { conflict, resolving, setResolving, captureConflict, clearConflict };
+}
+
+export type ConflictStateHandle = ReturnType<typeof useConflictState>;
+
+export function useConflictResolution(
+  state: ConflictStateHandle,
+  { refreshAll, clearStalePreviews, rerunAiProposal }: UseConflictRecoveryOptions
+) {
+  const { conflict, resolving, setResolving, captureConflict, clearConflict } = state;
+
   const resolve = useCallback(
     async (rerun: boolean) => {
       if (!conflict || resolving || (rerun && (conflict.source !== "ai_commit" || !conflict.retryAiInput))) return;
@@ -73,17 +84,21 @@ export function useConflictRecovery({ refreshAll, clearStalePreviews, rerunAiPro
         setResolving,
         refreshAll,
         clearStalePreviews,
-        setConflict,
+        setConflict: () => clearConflict(),
         rerunAiProposal: async (input) => {
           await rerunAiProposal(input);
         }
       });
     },
-    [conflict, resolving, refreshAll, clearStalePreviews, rerunAiProposal]
+    [conflict, resolving, setResolving, refreshAll, clearStalePreviews, clearConflict, rerunAiProposal]
   );
 
   const reloadLatest = useCallback(() => resolve(false), [resolve]);
   const reloadAndRerunAi = useCallback(() => resolve(true), [resolve]);
 
   return { conflict, resolving, captureConflict, clearConflict, reloadLatest, reloadAndRerunAi };
+}
+
+export function useConflictRecovery(opts: UseConflictRecoveryOptions) {
+  return useConflictResolution(useConflictState(), opts);
 }

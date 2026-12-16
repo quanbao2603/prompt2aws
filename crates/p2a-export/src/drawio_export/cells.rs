@@ -9,8 +9,10 @@ use p2a_schema::layout::EdgeRoutingStyle;
 use p2a_schema::projection::DrawioProjection;
 use p2a_schema::{Annotation, AnnotationKind, Container, Edge, Node};
 
+use crate::palette::{annotation_kind_colors, drawio_container_stroke};
 use crate::report::ExportWarning;
 use crate::svg_sanitize::escape_attr;
+use p2a_schema::layout::ThemePreset;
 
 /// Accumulator for one page's Draw.io cells.
 pub(super) struct Builder<'a> {
@@ -122,15 +124,26 @@ fn write_vertex(out: &mut String, cell: &VertexCell<'_>) {
 }
 
 fn annotation_style(kind: AnnotationKind, attach_to: Option<&str>) -> String {
+    let colors = annotation_kind_colors(ThemePreset::AwsOfficial, kind);
+    let fill = colors.fill.to_ascii_lowercase();
     let base = match kind {
         AnnotationKind::Note => {
-            "shape=note;fillColor=#fff8e1;strokeColor=#d9a400;whiteSpace=wrap;html=0;p2a_annotation_kind=note;"
+            let stroke = colors.stroke.to_ascii_lowercase();
+            format!(
+                "shape=note;fillColor={fill};strokeColor={stroke};whiteSpace=wrap;html=0;p2a_annotation_kind=note;"
+            )
         }
         AnnotationKind::Callout => {
-            "rounded=1;fillColor=#eef6ff;strokeColor=#0972d3;whiteSpace=wrap;html=0;p2a_annotation_kind=callout;"
+            let stroke = colors.accent.to_ascii_lowercase();
+            format!(
+                "rounded=1;fillColor={fill};strokeColor={stroke};whiteSpace=wrap;html=0;p2a_annotation_kind=callout;"
+            )
         }
         AnnotationKind::Legend => {
-            "rounded=0;fillColor=#ffffff;strokeColor=#7d8998;align=left;verticalAlign=top;spacing=8;whiteSpace=wrap;html=0;p2a_annotation_kind=legend;"
+            let stroke = colors.stroke.to_ascii_lowercase();
+            format!(
+                "rounded=0;fillColor={fill};strokeColor={stroke};align=left;verticalAlign=top;spacing=8;whiteSpace=wrap;html=0;p2a_annotation_kind=legend;"
+            )
         }
     };
     match attach_to.filter(|t| !t.trim().is_empty()) {
@@ -140,36 +153,18 @@ fn annotation_style(kind: AnnotationKind, attach_to: Option<&str>) -> String {
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .collect();
             if safe_target.is_empty() {
-                base.to_string()
+                base
             } else {
                 format!("{base}p2a_attach_to={safe_target};")
             }
         }
-        None => base.to_string(),
+        None => base,
     }
 }
 
-/// Draw.io style for a container kind (group frames mirror AWS icon shapes).
+/// Draw.io style for a container kind (palette derived from unified [`crate::palette`]).
 fn container_style(kind: &p2a_schema::ContainerKind, dashed: bool) -> String {
-    let base = match kind {
-        p2a_schema::ContainerKind::AwsCloud => "rounded=0;fillColor=none;strokeColor=#232F3E;",
-        p2a_schema::ContainerKind::AwsAccount => "rounded=0;fillColor=none;strokeColor=#232F3E;",
-        p2a_schema::ContainerKind::Region => "rounded=0;fillColor=none;strokeColor=#00A4A6;",
-        p2a_schema::ContainerKind::Vpc => "rounded=0;fillColor=none;strokeColor=#8C4FFF;",
-        p2a_schema::ContainerKind::AvailabilityZone => {
-            "rounded=0;fillColor=none;strokeColor=#147EBA;"
-        }
-        p2a_schema::ContainerKind::PublicSubnet => "rounded=0;fillColor=none;strokeColor=#7AA116;",
-        p2a_schema::ContainerKind::PrivateSubnet => "rounded=0;fillColor=none;strokeColor=#00A4A6;",
-        p2a_schema::ContainerKind::SecurityGroup => "rounded=0;fillColor=none;strokeColor=#DD344C;",
-        p2a_schema::ContainerKind::AutoScalingGroup => {
-            "rounded=0;fillColor=none;strokeColor=#ED7100;"
-        }
-        p2a_schema::ContainerKind::OnPremises | p2a_schema::ContainerKind::ExternalZone => {
-            "rounded=0;fillColor=none;strokeColor=#7D8998;"
-        }
-        _ => "rounded=0;fillColor=none;strokeColor=#879196;",
-    };
+    let stroke = drawio_container_stroke(kind);
     let dash = if dashed {
         "dashed=1;dashPattern=6 4;"
     } else {
@@ -177,7 +172,7 @@ fn container_style(kind: &p2a_schema::ContainerKind, dashed: bool) -> String {
     };
     let kind_tag = kind.as_str();
     format!(
-        "{base}{dash}container=1;collapsible=0;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;p2a_kind={kind_tag};"
+        "rounded=0;fillColor=none;strokeColor={stroke};{dash}container=1;collapsible=0;verticalAlign=top;align=left;spacingLeft=8;spacingTop=4;p2a_kind={kind_tag};"
     )
 }
 

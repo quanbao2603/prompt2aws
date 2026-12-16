@@ -5,8 +5,6 @@
 mod offline;
 mod online;
 mod rates;
-mod rates_baseline;
-mod rates_sku;
 
 pub use offline::{
     compute_cost_delta, compute_cost_delta_with_options, estimate_architecture_cost_offline,

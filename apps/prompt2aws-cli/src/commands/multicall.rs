@@ -1,16 +1,17 @@
 //! Multicall entrypoints (`prompt2aws mcp` and `prompt2aws serve`) (`ADR-021`, `P2-1`).
 //!
 //! Preserves standalone `prompt2aws-mcp` and `prompt2aws-server` binaries for Gate 11D
-//! while routing `prompt2aws mcp` through `composition::run_multicall_mcp` (Gate 2).
+//! while routing `prompt2aws mcp` and `prompt2aws serve` through `composition::build_multicall_deps` (Gate 2).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Args;
 use p2a_application::AppServices;
 use prompt2aws_mcp::{
-    load_workspace_policy, make_workspace_waiver_loader, parse_tool_profile, parse_toolset_spec,
-    run_bounded_stdio_transport, ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig,
+    load_workspace_policy, parse_tool_profile, parse_toolset_spec, run_bounded_stdio_transport,
+    ExportWriteFn, McpSession, McpSessionConfig, McpTransportConfig, ToolProfile, ToolToolset,
     DEFAULT_DEADLINE_SECS, DEFAULT_MAX_ACTIVE,
 };
 use prompt2aws_server::cli_args::ServerArgs;
@@ -19,7 +20,17 @@ use prompt2aws_server::{
 };
 
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, McpMulticallConfig};
+use crate::composition::build_writable_runtime;
+use crate::composition::redacted_stderr_logger;
+
+pub struct McpMulticallConfig {
+    pub read_only: bool,
+    pub enabled_toolsets: BTreeSet<ToolToolset>,
+    pub tool_profile: ToolProfile,
+    pub max_active: u16,
+    pub deadline_secs: u64,
+    pub enable_mcp_apps: bool,
+}
 
 #[derive(Debug, Args)]
 pub struct McpMulticallArgs {
@@ -98,8 +109,12 @@ pub struct ServeMulticallArgs {
 pub fn run_mcp_multicall(args: McpMulticallArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let enabled_toolsets = parse_toolset_spec(&args.toolsets).map_err(CliFailure::usage)?;
     let tool_profile = parse_tool_profile(&args.profile).map_err(CliFailure::usage)?;
-    composition::run_multicall_mcp(
-        global,
+    let (services, workspace_root, export_writer) =
+        build_writable_runtime(global)?.into_multicall_parts();
+    execute_mcp_session(
+        services,
+        workspace_root,
+        export_writer,
         McpMulticallConfig {
             read_only: args.read_only,
             enabled_toolsets,
@@ -136,7 +151,17 @@ pub fn run_serve_multicall(
         mcp_max_active: args.mcp_max_active,
         mcp_deadline_secs: args.mcp_deadline_secs,
     };
-    composition::run_multicall_serve(global, server_args)
+    let _ = preflight_server_startup(&server_args, redacted_stderr_logger)
+        .map_err(CliFailure::usage)?;
+    let (services, workspace_root, write_workspace_bytes) =
+        build_writable_runtime(global)?.into_multicall_parts();
+    execute_serve_session(
+        server_args,
+        services,
+        workspace_root,
+        write_workspace_bytes,
+        redacted_stderr_logger,
+    )
 }
 
 pub(crate) fn execute_serve_session(
@@ -175,7 +200,7 @@ pub(crate) fn execute_mcp_session(
     export_writer: ExportWriteFn,
     cfg_in: McpMulticallConfig,
 ) -> Result<(), CliFailure> {
-    let policy = load_workspace_policy(&workspace_root)
+    let policy = load_workspace_policy(&services)
         .map_err(|err| CliFailure::runtime(format!("workspace MCP policy failed closed: {err}")))?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -192,9 +217,8 @@ pub(crate) fn execute_mcp_session(
             tool_profile: cfg_in.tool_profile,
         },
     )
-    .with_workspace_root(workspace_root.clone())
+    .with_workspace_root(workspace_root)
     .with_mcp_apps_enabled(cfg_in.enable_mcp_apps)
-    .with_trusted_waiver_loader(make_workspace_waiver_loader(workspace_root))
     .with_workspace_policy(policy.as_ref())
     .map_err(|err| CliFailure::runtime(format!("effective MCP policy failed closed: {err}")))?;
     eprintln!("INFO [mcp] prompt2aws mcp stdio transport ready");

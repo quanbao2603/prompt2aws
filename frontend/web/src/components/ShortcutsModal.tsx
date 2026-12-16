@@ -14,7 +14,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
     items: [
       ["Double-click label", "Inline rename"],
       ["Ctrl / Cmd + Z", "Undo"],
-      ["Ctrl / Cmd + Shift + Z / Y", "Redo"],
+      ["Ctrl / Cmd + Y", "Redo"],
       ["Ctrl / Cmd + A", "Select all"],
       ["Arrow / Shift + Arrow", "Nudge (2px / 20px)"],
       ["Ctrl / Cmd + C / V", "Copy / Paste"],

@@ -6,18 +6,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LocalCanvasApiClient } from "../api/client";
 import type { ArchitectureDocument, ArchitecturePage, LayoutResult, TopologyEdge } from "../api/types";
-import {
-  buildCrossPagePasteOps,
-  buildDuplicateTopologyAndPinOps,
-  captureClipboardSnapshot
-} from "../canvas/clipboardAlign";
+import { captureClipboardSnapshot } from "../canvas/clipboardAlign";
 import { buildReverseEdgeTopologyPatch, buildUpdateEdgeTopologyPatch } from "../canvas/topologyPatchBuilder";
 import { layoutResultToReactFlow } from "../canvas/viewModel";
-import { execApplyEdgePatch } from "../hooks/canvasMutationActions";
+import { execApplyEdgePatch, execDuplicateFromSnapshot } from "../hooks/canvasMutationActions";
 import { execRestoreVersion } from "../hooks/documentMutationActions";
 import { AwsContainerNode } from "./canvas/AwsContainerNode";
 import { AwsServiceNode } from "./canvas/AwsServiceNode";
-import { CanvasEdgeSelectContext, CanvasThemeContext } from "./canvas/canvasContext";
+import {
+  CanvasInteractionContext,
+  CanvasSelectionContext,
+  DEFAULT_CANVAS_INTERACTION,
+  DEFAULT_CANVAS_SELECTION
+} from "./canvas/canvasContext";
 import { OrthogonalRustEdge } from "./canvas/OrthogonalRustEdge";
 import { EdgePropertiesForm } from "./EdgePropertiesForm";
 import { PropertiesPanel } from "./PropertiesPanel";
@@ -206,13 +207,13 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
 
     const { container, rerender } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-          <CanvasEdgeSelectContext.Provider value={onSelectEdge}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
+          <CanvasSelectionContext.Provider value={{ ...DEFAULT_CANVAS_SELECTION, onSelectEdge }}>
             <svg>
               <OrthogonalRustEdge {...edgeProps} />
             </svg>
-          </CanvasEdgeSelectContext.Provider>
-        </CanvasThemeContext.Provider>
+          </CanvasSelectionContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 
@@ -235,13 +236,13 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
     mockInternalNodes.orch = { ...mockInternalNodes.orch, dragging: true };
     rerender(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-          <CanvasEdgeSelectContext.Provider value={onSelectEdge}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
+          <CanvasSelectionContext.Provider value={{ ...DEFAULT_CANVAS_SELECTION, onSelectEdge }}>
             <svg>
               <OrthogonalRustEdge {...edgeProps} />
             </svg>
-          </CanvasEdgeSelectContext.Provider>
-        </CanvasThemeContext.Provider>
+          </CanvasSelectionContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
     expect(container.querySelector("[data-route-source]")?.getAttribute("data-route-source")).toBe("drag-fallback");
@@ -250,7 +251,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
   it("AwsServiceNode aligns icon & card modes to Rust label_rect/label_lines and AwsContainerNode locks header height", () => {
     render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <AwsContainerNode
             id="region_1"
             type="awsContainer"
@@ -326,7 +327,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
               bottleneck: false
             }}
           />
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 
@@ -355,7 +356,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
   it("AwsContainerNode renders external_zone header with .p2a-ck wrapper, label, inline subtitle, and uppercase kind badge", () => {
     const { container } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <AwsContainerNode
             id="external_review"
             type="awsContainer"
@@ -379,7 +380,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
               pinned: false
             }}
           />
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 
@@ -536,7 +537,7 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
     expect(document.body.textContent).not.toContain("[object Object]");
   });
 
-  it("clipboardAlign preserves description, iac_dependency, and simulation_action across duplicate, cross-page paste, and reverse", () => {
+  it("clipboard snapshot & atomic duplicate preserve description, iac_dependency, and simulation_action across same-page, cross-page paste, and reverse", async () => {
     const page = SAMPLE_DOC.pages[0];
     const snap = captureClipboardSnapshot(new Set(["orch", "ssm"]), page, SAMPLE_LAYOUT);
     expect(snap?.edges[0]).toMatchObject({
@@ -545,28 +546,57 @@ describe("DQA-4 Parity: Rust Geometry, Edge.description, Inspector & Clipboard",
       simulation_action: { action_type: "read", query: "WithDecryption=true" }
     });
 
-    const dupPlan = buildDuplicateTopologyAndPinOps(snap!, page);
-    const dupAddEdge = dupPlan.topologyOperations.find((op) => op.op === "add_edge");
-    expect(dupAddEdge).toEqual({
-      op: "add_edge",
-      edge: expect.objectContaining({
-        description: "Calls ssm:GetParameter with WithDecryption=true on SecureString",
-        iac_dependency: true,
-        simulation_action: { action_type: "read", query: "WithDecryption=true" }
-      })
+    const duplicateElementsAtomic = vi.fn().mockResolvedValue({
+      document: SAMPLE_DOC,
+      summary: { id: "doc_dqa4", title: "DQA-4 Parity", document_revision: 4, topology_fingerprint: "sha256:t", full_fingerprint: "sha256:f" },
+      version: { version_id: "v4", document_revision: 4, actor: "web-user", summary: "Dup", created_at_epoch_secs: 1700000004 },
+      validation: { issues: [] },
+      topology_fingerprint: "sha256:t",
+      full_fingerprint: "sha256:f",
+      layouts: [SAMPLE_LAYOUT],
+      duplicated_ids: [{ type: "node", id: "orch_copy" }, { type: "node", id: "ssm_copy" }],
+      duplicated_edge_ids: ["e_ssm_copy"],
+      id_map: { orch: "orch_copy", ssm: "ssm_copy" },
+      fidelity_warnings: []
     });
+    const client = new LocalCanvasApiClient("http://127.0.0.1:47831", "tok");
+    client.duplicateElementsAtomic = duplicateElementsAtomic;
+    const ctx = {
+      api: client,
+      commitDocState: vi.fn(),
+      setSelected: vi.fn(),
+      setDocuments: vi.fn(),
+      setVersions: vi.fn(),
+      refreshDocLists: vi.fn().mockResolvedValue(undefined),
+      loadDocument: vi.fn().mockResolvedValue(undefined),
+      showInfo: vi.fn(),
+      showError: vi.fn()
+    };
 
+    await execDuplicateFromSnapshot(
+      ctx,
+      { docId: "doc_dqa4", revision: 3, topoFp: "sha256:topo-dqa4", fullFp: "sha256:full-dqa4", pageId: "page_main", doc: SAMPLE_DOC, layout: SAMPLE_LAYOUT },
+      snap!,
+      1,
+      false
+    );
     const emptyPage: ArchitecturePage = { id: "page_2", name: "Page 2", topology: { containers: [], nodes: [], edges: [] } };
-    const pastePlan = buildCrossPagePasteOps(snap!, emptyPage, 3, "sha256:full");
-    const pasteAddEdge = pastePlan.topologyOperations.find((op) => op.op === "add_edge");
-    expect(pasteAddEdge).toEqual({
-      op: "add_edge",
-      edge: expect.objectContaining({
+    await execDuplicateFromSnapshot(
+      ctx,
+      { docId: "doc_dqa4", revision: 3, topoFp: "sha256:topo-dqa4", fullFp: "sha256:full-dqa4", pageId: "page_2", doc: { ...SAMPLE_DOC, pages: [...SAMPLE_DOC.pages, emptyPage] }, layout: SAMPLE_LAYOUT },
+      snap!,
+      1,
+      true
+    );
+
+    expect(duplicateElementsAtomic).toHaveBeenCalledTimes(2);
+    for (const call of duplicateElementsAtomic.mock.calls) {
+      expect(call[1].snapshot.edges[0]).toMatchObject({
         description: "Calls ssm:GetParameter with WithDecryption=true on SecureString",
         iac_dependency: true,
         simulation_action: { action_type: "read", query: "WithDecryption=true" }
-      })
-    });
+      });
+    }
 
     // Reverse patch only swaps from/to, preserving description, iac_dependency, and simulation_action server-side.
     const revPatch = buildReverseEdgeTopologyPatch("page_main", 3, "sha256:topo", { id: "e_ssm", from: "orch", to: "ssm" });

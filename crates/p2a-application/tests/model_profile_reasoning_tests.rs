@@ -7,11 +7,12 @@ use p2a_application::{
     ApplicationError, ModelProfileService, ResolveAiProviderRequest, SaveModelProfileRequest,
 };
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProbeRequest, AiProbeResponse,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProbeRequest, AiProbeResponse,
     AiProviderBuildRequest, AiProviderCapabilities, AiProviderFactoryPort, AiProviderPort,
-    AiProviderProbePort, BoxFuture, CancellationCheck, ModelProfileStore, ModelStorageMode,
-    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
-    SecretString, SessionModelProfile, TokenUsage,
+    AiProviderProbePort, BoxFuture, CancellationCheck, EndpointUrlValidatorPort,
+    ModelProfileRepository, ModelStorageMode, NetworkState, PortError, PortErrorCategory,
+    ReasoningEffort, SecretKey, SecretReader, SecretString, SessionByokStore, SessionModelProfile,
+    TokenUsage,
 };
 
 struct InMemStore(Mutex<Vec<SessionModelProfile>>);
@@ -22,7 +23,7 @@ impl InMemStore {
     }
 }
 
-impl ModelProfileStore for InMemStore {
+impl ModelProfileRepository for InMemStore {
     fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, PortError> {
         Ok(self.0.lock().unwrap_or_else(|p| p.into_inner()).clone())
     }
@@ -68,6 +69,35 @@ impl ModelProfileStore for InMemStore {
     }
 }
 
+impl SessionByokStore for InMemStore {
+    fn get_session_provider_secret(
+        &self,
+        _provider: &str,
+    ) -> Result<Option<SecretString>, PortError> {
+        Ok(None)
+    }
+
+    fn set_session_provider_secret(
+        &self,
+        _provider: &str,
+        _secret: Option<&SecretString>,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn delete_session_provider_secret(&self, _provider: &str) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
+    fn set_openai_compatible_base_url(&self, _base_url: Option<&str>) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
 struct StubProvider;
 
 impl AiProviderPort for StubProvider {
@@ -80,6 +110,7 @@ impl AiProviderPort for StubProvider {
             provider_id: "stub".to_string(),
             model_id: "stub-1".to_string(),
             supports_structured_json: true,
+            supports_streaming: false,
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: 64 * 1024,
@@ -89,9 +120,10 @@ impl AiProviderPort for StubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -136,7 +168,9 @@ impl AiProviderFactoryPort for RecordingFactory {
             .push(req.clone());
         Ok(Arc::new(StubProvider))
     }
+}
 
+impl EndpointUrlValidatorPort for RecordingFactory {
     fn normalize_and_validate_endpoint(
         &self,
         _protocol: &str,
@@ -167,17 +201,9 @@ impl AiProviderProbePort for NoopProbe {
 
 struct EmptySecrets;
 
-impl SecretStore for EmptySecrets {
+impl SecretReader for EmptySecrets {
     fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         Ok(None)
-    }
-
-    fn set_secret(&self, _key: &SecretKey, _value: &SecretString) -> Result<(), PortError> {
-        Ok(())
-    }
-
-    fn delete_secret(&self, _key: &SecretKey) -> Result<(), PortError> {
-        Ok(())
     }
 }
 
@@ -186,8 +212,10 @@ fn model_profile_service_validates_normalizes_and_propagates_reasoning_controls(
     let store = Arc::new(InMemStore::new());
     let factory = Arc::new(RecordingFactory::new());
     let svc = ModelProfileService::new(
-        store,
+        Arc::clone(&store) as Arc<dyn ModelProfileRepository>,
+        store as Arc<dyn SessionByokStore>,
         Arc::clone(&factory) as Arc<dyn AiProviderFactoryPort>,
+        Arc::clone(&factory) as Arc<dyn EndpointUrlValidatorPort>,
         Arc::new(NoopProbe),
         Arc::new(EmptySecrets),
     );

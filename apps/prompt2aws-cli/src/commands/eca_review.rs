@@ -5,19 +5,45 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
+use p2a_application::{GovernanceReportService, ReviewDocumentRequest};
+
+fn sanitize_artifact_uri(target: &InputTarget<'_>) -> String {
+    match target {
+        InputTarget::File(path) => {
+            let rel_or_raw = if path.is_relative() {
+                path.to_string_lossy().into_owned()
+            } else if let Ok(cwd) = std::env::current_dir() {
+                let canon_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                canon_path
+                    .strip_prefix(&canon_cwd)
+                    .map(|rel| rel.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let fallback = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("architecture.p2a.yaml");
+            GovernanceReportService::sanitize_artifact_uri(&rel_or_raw, fallback)
+        }
+        InputTarget::Stdin => "stdin://document".to_string(),
+        InputTarget::Doc(id) => GovernanceReportService::doc_artifact_uri(id),
+    }
+}
+
 use crate::commands::eca_autofix::run_autofix_flow;
 use crate::commands::eca_batch::{
     bundle_fails_threshold, run_guardrails_dir, run_review_dir, FailOnThreshold,
 };
-use crate::commands::eca_pr_comment::render_pr_comment;
-use crate::commands::eca_sarif::{build_sarif_report, sanitize_artifact_uri};
 use crate::commands::iac_sim_tables::attach_budget_evaluation_json;
 use crate::commands::input::{BatchInputTarget, BatchInputTargetArgs, InputTarget};
 use crate::commands::output::load_document_with_global;
 use crate::commands::policy_budget::verify_policy_snapshot_unchanged;
-use crate::commands::policy_eval::resolve_governance_policy;
+use crate::commands::policy_eval::{resolve_governance_policy, ResolveGovernancePolicyRequest};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ReviewFormat {
@@ -113,43 +139,47 @@ fn single_target_label(target: &InputTarget<'_>) -> String {
 
 pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let target = args.target.resolve()?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let resolved_policy = resolve_governance_policy(
         &runtime,
-        args.use_workspace_policy,
-        args.fail_on,
-        false,
-        false,
-        args.fail_on_expired_waivers,
-        args.waivers.as_deref(),
-        args.budget,
+        ResolveGovernancePolicyRequest {
+            use_workspace_policy: args.use_workspace_policy,
+            cli_fail_on: args.fail_on,
+            is_guardrails: false,
+            guardrails_strict: false,
+            cli_fail_on_expired_waivers: args.fail_on_expired_waivers,
+            cli_waivers_path: args.waivers.as_deref(),
+            cli_budget_usd: args.budget,
+        },
     )?;
     if let Some(note) = resolved_policy.advisory_budget_note {
         if !runtime.is_quiet() {
             eprintln!("INFO: {note}");
         }
     }
+    let output_writer = args
+        .out
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
 
     match target {
         BatchInputTarget::Dir(dir) => {
             if args.autofix.is_some() || args.apply {
                 return Err(CliFailure::runtime("--autofix is not supported with --dir"));
             }
-            let approved_out = match args.out.as_deref() {
-                Some(p) => Some(runtime.prepare_output_file(
-                    p,
-                    args.yes,
-                    false,
-                    "write batch review report",
-                )?),
-                None => None,
+            let approved_out = match (output_writer.as_ref(), args.out.as_deref()) {
+                (Some(w), Some(p)) => {
+                    Some(w.prepare_output_file(p, args.yes, false, "write batch review report")?)
+                }
+                _ => None,
             };
             run_review_dir(
                 &runtime,
                 dir,
                 &args,
                 &resolved_policy,
-                approved_out.as_deref(),
+                output_writer.as_ref().zip(approved_out.as_deref()),
                 global,
             )
         }
@@ -171,31 +201,32 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             let artifact_uri = sanitize_artifact_uri(&input_target);
             let target_label = single_target_label(&input_target);
             let doc = load_document_with_global(input_target, global)?;
-            let approved_out = match args.out.as_deref() {
-                Some(p) => {
-                    Some(runtime.prepare_output_file(p, args.yes, false, "write review report")?)
+            let approved_out = match (output_writer.as_ref(), args.out.as_deref()) {
+                (Some(w), Some(p)) => {
+                    Some(w.prepare_output_file(p, args.yes, false, "write review report")?)
                 }
-                None => None,
+                _ => None,
             };
             let bundle = runtime
-                .services
-                .governance
-                .review_document_with_budget_policy(
-                    &doc,
-                    resolved_policy.policy_budget_usd,
-                    args.budget,
-                    resolved_policy.waivers,
-                    unix_now_secs(),
-                    false,
-                    args.include_na,
-                )
+                .read_services()
+                .review_document_with_budget_policy(ReviewDocumentRequest {
+                    doc: &doc,
+                    policy_budget_usd: resolved_policy.policy_budget_usd,
+                    request_budget_usd: args.budget,
+                    waivers: resolved_policy.waivers,
+                    now_epoch_secs: unix_now_secs(),
+                    strict_guardrails: false,
+                    include_not_applicable: args.include_na,
+                })
                 .map_err(|err| CliFailure::from_application_error(&err))?;
-            verify_policy_snapshot_unchanged(&runtime, resolved_policy.policy_snapshot.as_ref())?;
+            verify_policy_snapshot_unchanged(&runtime, &resolved_policy.policy_snapshot)?;
 
-            let threshold_failed = bundle_fails_threshold(&bundle, resolved_policy.fail_on);
+            let threshold_failed =
+                bundle_fails_threshold(&runtime, &bundle, resolved_policy.fail_on);
             let expired_failed = resolved_policy.fail_on_expired_waivers
                 && bundle.review.summary.expired_waivers_count > 0;
             let passed = !threshold_failed && !expired_failed;
+            let reports = runtime.read_services().governance_reports();
 
             let rendered = match args.format {
                 ReviewFormat::Markdown => bundle.markdown_report.clone(),
@@ -205,20 +236,25 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                     attach_budget_evaluation_json(val, &bundle.budget_evaluation)?
                 }
                 ReviewFormat::Sarif => {
-                    let sarif = build_sarif_report(&bundle, &artifact_uri);
+                    let sarif = reports.build_bundle_sarif(
+                        &bundle,
+                        &artifact_uri,
+                        bundle.budget_evaluation.effective_monthly_budget_usd,
+                        bundle.budget_evaluation.monthly_budget_enforced,
+                    );
                     serde_json::to_string_pretty(&sarif)
                         .map_err(|err| CliFailure::runtime(err.to_string()))?
                 }
-                ReviewFormat::PrComment => render_pr_comment(
-                    &[(target_label.as_str(), Ok(&bundle))],
+                ReviewFormat::PrComment => reports.render_single_bundle_pr_comment(
+                    &bundle,
                     &target_label,
                     bundle.budget_evaluation.effective_monthly_budget_usd,
                     passed,
                 ),
             };
 
-            if let Some(out_path) = approved_out.as_deref() {
-                runtime.write_file_atomic(out_path, rendered.as_bytes())?;
+            if let (Some(w), Some(out_path)) = (output_writer.as_ref(), approved_out.as_deref()) {
+                w.write_file_atomic(out_path, rendered.as_bytes())?;
             } else if matches!(
                 args.format,
                 ReviewFormat::Markdown | ReviewFormat::PrComment
@@ -253,27 +289,34 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
 
 pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let target = args.target.resolve()?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let resolved_policy = resolve_governance_policy(
         &runtime,
-        args.use_workspace_policy,
-        args.fail_on,
-        true,
-        args.strict,
-        args.fail_on_expired_waivers,
-        args.waivers.as_deref(),
-        args.budget,
+        ResolveGovernancePolicyRequest {
+            use_workspace_policy: args.use_workspace_policy,
+            cli_fail_on: args.fail_on,
+            is_guardrails: true,
+            guardrails_strict: args.strict,
+            cli_fail_on_expired_waivers: args.fail_on_expired_waivers,
+            cli_waivers_path: args.waivers.as_deref(),
+            cli_budget_usd: args.budget,
+        },
     )?;
     if let Some(note) = resolved_policy.advisory_budget_note {
         if !runtime.is_quiet() {
             eprintln!("INFO: {note}");
         }
     }
-    let approved_out = match args.out.as_deref() {
-        Some(p) => {
-            Some(runtime.prepare_output_file(p, args.yes, false, "write guardrails report")?)
+    let output_writer = args
+        .out
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
+    let approved_out = match (output_writer.as_ref(), args.out.as_deref()) {
+        (Some(w), Some(p)) => {
+            Some(w.prepare_output_file(p, args.yes, false, "write guardrails report")?)
         }
-        None => None,
+        _ => None,
     };
 
     if let BatchInputTarget::Dir(dir) = target {
@@ -282,7 +325,7 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
             dir,
             &args,
             &resolved_policy,
-            approved_out.as_deref(),
+            output_writer.as_ref().zip(approved_out.as_deref()),
         );
     }
 
@@ -294,21 +337,20 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
     };
     let doc = load_document_with_global(input_target, global)?;
     let bundle = runtime
-        .services
-        .governance
-        .review_document_with_budget_policy(
-            &doc,
-            resolved_policy.policy_budget_usd,
-            args.budget,
-            resolved_policy.waivers,
-            unix_now_secs(),
-            strict_engine,
-            false,
-        )
+        .read_services()
+        .review_document_with_budget_policy(ReviewDocumentRequest {
+            doc: &doc,
+            policy_budget_usd: resolved_policy.policy_budget_usd,
+            request_budget_usd: args.budget,
+            waivers: resolved_policy.waivers,
+            now_epoch_secs: unix_now_secs(),
+            strict_guardrails: strict_engine,
+            include_not_applicable: false,
+        })
         .map_err(|err| CliFailure::from_application_error(&err))?;
-    verify_policy_snapshot_unchanged(&runtime, resolved_policy.policy_snapshot.as_ref())?;
+    verify_policy_snapshot_unchanged(&runtime, &resolved_policy.policy_snapshot)?;
 
-    let threshold_failed = bundle_fails_threshold(&bundle, threshold)
+    let threshold_failed = bundle_fails_threshold(&runtime, &bundle, threshold)
         || (args.fail_on.is_none() && !bundle.review.guardrail_passed);
     let output_text = if args.json {
         let val = serde_json::to_value(&bundle.review)
@@ -345,8 +387,8 @@ pub fn run_guardrails(args: GuardrailsArgs, global: &GlobalCliArgs) -> Result<()
         s
     };
 
-    if let Some(p) = approved_out.as_deref() {
-        runtime.write_file_atomic(p, output_text.as_bytes())?;
+    if let (Some(w), Some(p)) = (output_writer.as_ref(), approved_out.as_deref()) {
+        w.write_file_atomic(p, output_text.as_bytes())?;
     } else {
         println!("{output_text}");
     }

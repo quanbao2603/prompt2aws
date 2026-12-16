@@ -7,20 +7,19 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use p2a_application::ExportFormat;
+use p2a_application::{ExportFormat, RenderExportFacade};
 
 use crate::dto::{ApiError, ExportBundleRequestDto};
-use crate::routes::export::parse_theme;
 use crate::routes::export_bundle_zip::{
     build_document_zip_bundle, sanitize_slug, BundleBuildParams,
 };
 use crate::routes::{doc_not_found_error, server_join_error, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 const BUNDLE_TIMEOUT_SECS: u64 = 30;
 
 pub async fn export_bundle_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ExportBundleRequestDto>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -50,7 +49,7 @@ pub async fn export_bundle_handler(
         bundle_fmt,
         page_fmt,
         ext,
-        theme: parse_theme(req.theme.as_deref()),
+        theme: RenderExportFacade::parse_theme(req.theme.as_deref()).map_err(ApiError::from_app)?,
         scale: req.scale.unwrap_or(1.0).clamp(1.0, 4.0),
         strict_aws: req.strict_aws,
     };
@@ -58,13 +57,13 @@ pub async fn export_bundle_handler(
     let cancel_guard = CancelOnDrop::new();
     let cancel_flag = cancel_guard.arc();
     let cancel_timeout = Arc::clone(&cancel_flag);
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let doc_id_for_hdr = id.clone();
 
     let handle = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
-            .workspace()
-            .open_document(&id)
+            .document_queries()
+            .get_document(&id)
             .map_err(ApiError::from_app)?
         else {
             return Err(doc_not_found_error());

@@ -5,16 +5,15 @@ use std::sync::Mutex;
 use std::task::Poll;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_ports::{AiProviderPort, BoxFuture, CancellationCheck};
+use p2a_ports::{AiProviderPort, BoxFuture, CancellationCheck, ClockPort};
 use p2a_schema::ArchitecturePage;
 
+use crate::budget::MonotonicBudgetTracker;
 use crate::error::AiError;
-use crate::healer::{
-    HygieneMode, MonotonicBudgetTracker, MonotonicClock, NormalizationReport, SemanticHealConfig,
-};
-use crate::long_spec::analyzer::SpecAnalysis;
+use crate::healer::{HygieneMode, NormalizationReport, SemanticHealConfig};
 use crate::long_spec::blueprint::ArchitectureBlueprint;
 use crate::progress::{AiProgressEvent, AiProgressSink, AiProgressStage};
+use crate::spec::SpecAnalysis;
 
 use super::budget::wire_err;
 use super::page_worker::synthesize_single_page;
@@ -34,7 +33,7 @@ pub(super) struct SharedPageContext<'a> {
     pub blueprint: &'a ArchitectureBlueprint,
     pub config: &'a SemanticHealConfig,
     pub tracker: Mutex<&'a mut MonotonicBudgetTracker>,
-    pub clock: &'a MonotonicClock,
+    pub clock: &'a dyn ClockPort,
     pub cancel: &'a dyn CancellationCheck,
     pub progress: &'a dyn AiProgressSink,
     pub hygiene_mode: HygieneMode,
@@ -104,7 +103,9 @@ pub(super) async fn synthesize_pages_bounded_parallel(
                 }
                 let planned = &ctx.blueprint.pages[next_idx];
                 let stage_tag = format!("synthesize_page_{}", planned.page_id);
-                if let Err(err) = check_pre_round_locked(ctx, &stage_tag, ctx.clock.elapsed_ms()) {
+                if let Err(err) =
+                    check_pre_round_locked(ctx, &stage_tag, ctx.clock.now_monotonic_ms())
+                {
                     in_flight.clear();
                     return Poll::Ready(Err(err));
                 }
@@ -140,7 +141,7 @@ pub(super) async fn synthesize_pages_bounded_parallel(
                             ctx.blueprint.pages[page_idx].page_id
                         );
                         if let Err(err) =
-                            record_elapsed_locked(ctx, &stage_done, ctx.clock.elapsed_ms())
+                            record_elapsed_locked(ctx, &stage_done, ctx.clock.now_monotonic_ms())
                         {
                             in_flight.clear();
                             return Poll::Ready(Err(err));

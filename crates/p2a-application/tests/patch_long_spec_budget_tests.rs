@@ -22,9 +22,9 @@ use p2a_application::{
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::LayoutOptions;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, ApprovalActor, BoxFuture, CancellationCheck, NetworkState, NeverCancelled,
+    PortError, TokenUsage,
 };
 use p2a_schema::{canonicalize_document, parse_yaml, AiSelection, ArchitectureDocument};
 
@@ -71,6 +71,7 @@ impl AiProviderPort for ScriptedPatchProvider {
             provider_id: "scripted-patch-mock".to_string(),
             model_id: "mock-v1".to_string(),
             supports_structured_json: true,
+            supports_streaming: false,
             supports_vision: false,
             supports_tool_calls: false,
             max_context_bytes: 256 * 1024,
@@ -80,9 +81,10 @@ impl AiProviderPort for ScriptedPatchProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         if let Ok(mut guard) = self.captured_prompts.lock() {

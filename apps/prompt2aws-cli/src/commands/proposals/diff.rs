@@ -16,10 +16,10 @@ use crate::commands::handoff::{
     build_handoff_cli_argv, build_proposal_handoff_json, inspect_runtime_descriptor,
 };
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliWorkspaceReadAccess as _};
 
 pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let now = unix_now_secs();
     let ready = check_read_existing_db_ready(&runtime)?;
     let (items, next_cursor) = if !ready {
@@ -35,7 +35,7 @@ pub(super) fn run_list(args: ListProposalsArgs, global: &GlobalCliArgs) -> Resul
             limit: args.limit.clamp(1, 200),
         };
         runtime
-            .services
+            .workspace_read_services()
             .list_proposals_paged(&filter, now)
             .map_err(|err| CliFailure::from_application_error(&err))?
     };
@@ -219,7 +219,7 @@ fn build_show_json(
 }
 
 pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let ready = check_read_existing_db_ready(&runtime)?;
     if !ready {
         return Err(CliFailure::runtime(format!(
@@ -229,12 +229,12 @@ pub(super) fn run_show(args: ShowProposalArgs, global: &GlobalCliArgs) -> Result
     }
     let now = unix_now_secs();
     let summary = runtime
-        .services
+        .workspace_read_services()
         .get_proposal_summary(&args.proposal_id, args.doc.as_deref(), now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
     let preview = runtime
-        .services
+        .workspace_read_services()
         .preview_mcp_proposal_workspace(args.doc.as_deref(), &args.proposal_id, now)
         .ok();
     let descriptor_state = inspect_runtime_descriptor(&runtime);

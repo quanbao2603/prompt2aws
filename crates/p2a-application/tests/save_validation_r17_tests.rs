@@ -7,14 +7,16 @@ use std::sync::Mutex;
 
 use p2a_application::{
     replace_document_proposal_id, ApplicationError, CatalogService, DefaultApprovalPolicy,
-    WorkspaceDocumentService,
+    DocumentLifecycleService, ImportOrReplaceDocumentRequest, PageService,
+    PreviewReplaceDocumentRequest, SaveDocumentRequest,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     port_error_codes, ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort,
-    AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary, DocumentVersionRecord,
-    DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort, PolicyPort, PortError,
-    ProposedAction, VersionRepository,
+    AuditEventRecord, AuditLogPort, DocumentReadPort, DocumentSummary, DocumentVersionRecord,
+    DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort, EntropySourcePort,
+    HistoryCursorPort, PolicyPort, PortError, ProposedAction, VerifyApprovalTokenRequest,
+    VersionSnapshotPort,
 };
 
 struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
@@ -83,18 +85,8 @@ impl InMemoryRepo {
     fn audit_events(&self) -> Vec<AuditEventRecord> {
         self.audits.lock().map(|g| g.clone()).unwrap_or_default()
     }
-}
 
-impl DocumentRepository for InMemoryRepo {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        let g = self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock poisoned"))?;
-        Ok(g.get(id).cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -126,20 +118,39 @@ impl DocumentRepository for InMemoryRepo {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        let g = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(g.get(id).cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryRepo {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported("run_cas not configured"));
+        }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .or_else(|| audit_event.map(|e| e.created_at_epoch_secs))
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut g = self
                 .versions
@@ -170,10 +181,6 @@ impl DocumentRepository for InMemoryRepo {
         Ok(summary)
     }
 
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut g = self
             .docs
@@ -187,20 +194,6 @@ impl DocumentRepository for InMemoryRepo {
         }
         g.remove(id);
         Ok(())
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if run_cas.is_some() {
-            return Err(PortError::not_supported("run_cas not configured"));
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
     }
 
     fn delete_document_with_receipt_atomic(
@@ -217,6 +210,20 @@ impl DocumentRepository for InMemoryRepo {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryRepo {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -226,13 +233,13 @@ impl DocumentRepository for InMemoryRepo {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryRepo {
+impl VersionSnapshotPort for InMemoryRepo {
     fn create_version(
         &self,
         _doc: &ArchitectureDocument,
@@ -262,29 +269,6 @@ impl VersionRepository for InMemoryRepo {
         _version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
         Ok(None)
-    }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
-    fn restore_version(
-        &self,
-        _expected_revision: u64,
-        _document_id: &str,
-        _version_id: &str,
-        _actor: &str,
-        _now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        Err(PortError::not_supported("unused"))
     }
 }
 
@@ -364,7 +348,7 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
     let repo = InMemoryRepo::new();
     let policy = DefaultApprovalPolicy;
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
     let catalog = CatalogRegistry::from_embedded()?;
     let guard = ApprovalTokenGuard::from_key_bytes([0x11u8; 32]);
 
@@ -377,16 +361,16 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
         too_many_pages.pages.push(p);
     }
     let pages_err = ws
-        .save_document(
-            None,
-            &too_many_pages,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "too many pages",
-            None,
-            &guard,
-            1_000,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: None,
+            doc: &too_many_pages,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "too many pages",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 1_000,
+        })
         .err()
         .ok_or("expected >32 pages to be rejected")?;
     assert!(matches!(
@@ -400,16 +384,16 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
     huge_edge.pages[0].topology.edges[0].description =
         Some("x".repeat(MAX_EDGE_DESCRIPTION_BYTES + 1));
     let edge_err = ws
-        .save_document(
-            None,
-            &huge_edge,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "huge edge desc",
-            None,
-            &guard,
-            1_001,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: None,
+            doc: &huge_edge,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "huge edge desc",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 1_001,
+        })
         .err()
         .ok_or("expected >16 KiB edge description to be rejected")?;
     assert!(matches!(
@@ -422,16 +406,16 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
     let mut invalid = valid_doc("doc_limits")?;
     invalid.pages[0].topology.containers[1].kind = ContainerKind::PrivateSubnet;
     let val_err = ws
-        .save_document(
-            None,
-            &invalid,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "invalid scope",
-            None,
-            &guard,
-            1_002,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: None,
+            doc: &invalid,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "invalid scope",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 1_002,
+        })
         .err()
         .ok_or("expected invalid scope to be blocked")?;
     assert!(matches!(
@@ -443,31 +427,31 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
 
     // 3. Initial valid save succeeds; non-destructive title update succeeds without approval token.
     let doc0 = valid_doc("doc_r17")?;
-    ws.save_document(
-        None,
-        &doc0,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "seed",
-        None,
-        &guard,
-        1_010,
-    )?;
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc0,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "seed",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_010,
+    })?;
     let mut meta_only = doc0.clone();
     meta_only.document_revision = 1;
     meta_only.meta.title = "Non-Destructive Title".to_string();
-    ws.save_document(
-        Some(0),
-        &meta_only,
-        &catalog,
-        &ApprovalActor::McpAgent {
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: Some(0),
+        doc: &meta_only,
+        catalog: &catalog,
+        actor: &ApprovalActor::McpAgent {
             client: "mcp-test".to_string(),
         },
-        "metadata update",
-        None,
-        &guard,
-        1_011,
-    )?;
+        summary: "metadata update",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_011,
+    })?;
 
     // 4. Stale CAS revision returns EditGateConflict with ZERO new versions/audits.
     let mut stale = meta_only.clone();
@@ -475,16 +459,16 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
     let ver_before = repo.version_count("doc_r17");
     let aud_before = repo.audit_events().len();
     let cas_err = ws
-        .save_document(
-            Some(0),
-            &stale,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "stale",
-            None,
-            &guard,
-            1_012,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: Some(0),
+            doc: &stale,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "stale",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 1_012,
+        })
         .err()
         .ok_or("expected stale CAS conflict")?;
     assert!(matches!(cas_err, ApplicationError::EditGateConflict { .. }));
@@ -500,16 +484,16 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
         .retain(|n| n.id != "fn_1");
     destructive.pages[0].topology.edges.clear();
     let unapproved = ws
-        .save_document(
-            Some(1),
-            &destructive,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "remove fn_1",
-            None,
-            &guard,
-            1_013,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: Some(1),
+            doc: &destructive,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "remove fn_1",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 1_013,
+        })
         .err()
         .ok_or("expected destructive save without token to fail")?;
     assert!(matches!(
@@ -519,15 +503,15 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
     assert_eq!(repo.version_count("doc_r17"), ver_before);
 
     // 6. preview_replace_document mints one-time HMAC token -> commit_replace_document succeeds once; replay fails!
-    let preview = ws.preview_replace_document(
-        Some(1),
-        &destructive,
-        &catalog,
-        &ApprovalActor::WebUser,
-        Some("nonce_replace_1".to_string()),
-        &guard,
-        1_014,
-    )?;
+    let preview = ws.preview_replace_document(PreviewReplaceDocumentRequest {
+        expected_revision: Some(1),
+        doc: &destructive,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        nonce: Some("nonce_replace_1".to_string()),
+        verifier: &guard,
+        now_epoch_secs: 1_014,
+    })?;
     assert!(preview.requires_approval);
     assert!(preview.diff.is_destructive);
     assert_eq!(preview.diff.removed_nodes, 1);
@@ -540,32 +524,34 @@ fn save_document_enforces_limits_validator_cas_and_destructive_approval() -> Tes
         .approval_token
         .ok_or("expected signed challenge token")?;
 
-    let (saved2, _) = ws.commit_replace_document(
-        Some(1),
-        &destructive,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "approved destructive save",
-        Some(&tok),
-        &guard,
-        1_015,
-    )?;
+    let (saved2, _) = ws.commit_replace_document(SaveDocumentRequest {
+        expected_revision: Some(1),
+        doc: &destructive,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "approved destructive save",
+        approval_token: Some(&tok),
+        verifier: &guard,
+        now_epoch_secs: 1_015,
+    })?;
     assert_eq!(saved2.document_revision, 2);
 
     // Replay of same token at revision 2 (even with matching revision=1 -> CAS fails, or re-minted rev=2 -> replay fails).
     let replay_check = ApprovalTokenVerifierPort::verify_and_consume(
         &guard,
-        &tok,
-        &replace_document_proposal_id("doc_r17", 1),
-        ApprovalAction::ImportOverwrite,
-        &ApprovalActor::WebUser,
-        "doc_r17",
-        1,
-        preview
-            .current_topology_fingerprint
-            .as_deref()
-            .unwrap_or_default(),
-        1_016,
+        &VerifyApprovalTokenRequest {
+            token: &tok,
+            expected_proposal_id: &replace_document_proposal_id("doc_r17", 1),
+            expected_action: ApprovalAction::ImportOverwrite,
+            expected_actor: &ApprovalActor::WebUser,
+            expected_doc_id: "doc_r17",
+            expected_revision: 1,
+            expected_fingerprint: preview
+                .current_topology_fingerprint
+                .as_deref()
+                .unwrap_or_default(),
+            now_epoch_secs: 1_016,
+        },
     );
     assert!(replay_check.is_err());
 
@@ -577,7 +563,8 @@ fn add_page_and_import_replace_enforce_limits_and_agent_policy() -> TestResult {
     let repo = InMemoryRepo::new();
     let policy = DenyAgentOverwritePolicy;
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let pages = PageService::new(ws.clone());
     let catalog_svc = CatalogService::from_embedded()?;
     let catalog = catalog_svc.snapshot();
     let guard = ApprovalTokenGuard::from_key_bytes([0x22u8; 32]);
@@ -590,17 +577,17 @@ fn add_page_and_import_replace_enforce_limits_and_agent_policy() -> TestResult {
         p.name = format!("Page {i}");
         doc32.pages.push(p);
     }
-    ws.save_document(
-        None,
-        &doc32,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "seed 32 pages",
-        None,
-        &guard,
-        2_000,
-    )?;
-    let add_err = ws
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc32,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "seed 32 pages",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 2_000,
+    })?;
+    let add_err = pages
         .add_page(
             "doc_32p",
             0,
@@ -621,16 +608,16 @@ fn add_page_and_import_replace_enforce_limits_and_agent_policy() -> TestResult {
     trimmed.pages[0].topology.nodes.retain(|n| n.id != "fn_1");
     trimmed.pages[0].topology.edges.clear();
     let imp_no_tok = ws
-        .import_or_replace_document(
-            &catalog_svc,
-            trimmed.clone(),
-            Some(0),
-            &ApprovalActor::CliUser,
-            "destructive import",
-            None,
-            &guard,
-            2_002,
-        )
+        .import_or_replace_document(ImportOrReplaceDocumentRequest {
+            catalog: &catalog_svc,
+            doc: trimmed.clone(),
+            expected_revision: Some(0),
+            actor: &ApprovalActor::CliUser,
+            summary: "destructive import",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 2_002,
+        })
         .err()
         .ok_or("expected destructive import without token to fail")?;
     assert!(matches!(
@@ -638,17 +625,17 @@ fn add_page_and_import_replace_enforce_limits_and_agent_policy() -> TestResult {
         ApplicationError::ApprovalRejected { .. }
     ));
 
-    let agent_preview = ws.preview_replace_document(
-        Some(0),
-        &trimmed,
-        &catalog,
-        &ApprovalActor::McpAgent {
+    let agent_preview = ws.preview_replace_document(PreviewReplaceDocumentRequest {
+        expected_revision: Some(0),
+        doc: &trimmed,
+        catalog: &catalog,
+        actor: &ApprovalActor::McpAgent {
             client: "cursor".to_string(),
         },
-        Some("agent-nonce".to_string()),
-        &guard,
-        2_003,
-    )?;
+        nonce: Some("agent-nonce".to_string()),
+        verifier: &guard,
+        now_epoch_secs: 2_003,
+    })?;
     assert!(agent_preview.approval_token.is_none());
     assert!(agent_preview.approval_denied_reason.is_some());
 
@@ -660,22 +647,23 @@ fn failing_entropy_source_aborts_save_without_predictable_fallback_or_side_effec
     let repo = InMemoryRepo::new();
     let policy = DefaultApprovalPolicy;
     let failing_entropy = FailingEntropySource;
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &failing_entropy);
+    let ws =
+        DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &failing_entropy);
     let catalog = CatalogRegistry::from_embedded()?;
     let guard = ApprovalTokenGuard::from_key_bytes([0x99u8; 32]);
     let doc = valid_doc("doc_csprng_fail")?;
 
     let err = ws
-        .save_document(
-            None,
-            &doc,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "must fail closed on CSPRNG unavailability",
-            None,
-            &guard,
-            3_000,
-        )
+        .save_document(SaveDocumentRequest {
+            expected_revision: None,
+            doc: &doc,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "must fail closed on CSPRNG unavailability",
+            approval_token: None,
+            verifier: &guard,
+            now_epoch_secs: 3_000,
+        })
         .err()
         .ok_or("expected CSPRNG failure to abort save_document")?;
     assert_eq!(err.error_code(), port_error_codes::CSPRNG_UNAVAILABLE);

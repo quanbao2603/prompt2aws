@@ -4,18 +4,8 @@ use p2a_schema::model::{Edge, EdgeDirection, EdgeRelation, Node};
 use p2a_security_core::Redactor;
 use serde_json::{json, Map, Value};
 
-use crate::hcl_emit::is_placeholder_value;
-
-pub(super) fn is_cfn_edge_genai_companion(rtype: &str) -> bool {
-    matches!(
-        rtype,
-        "AWS::CloudFront::OriginAccessControl"
-            | "AWS::S3::BucketPolicy"
-            | "AWS::ApiGatewayV2::Authorizer"
-            | "AWS::ApiGatewayV2::Stage"
-            | "AWS::EKS::Nodegroup"
-    )
-}
+use crate::descriptors::{by_cfn_type, AwsResourceKey};
+use crate::model_helpers::{is_placeholder_value, sanitize_stable_id};
 
 pub(super) fn enrich_cfn_edge_genai_metadata(
     rtype: &str,
@@ -23,8 +13,8 @@ pub(super) fn enrich_cfn_edge_genai_metadata(
     metadata: &mut BTreeMap<String, Value>,
     redactor: &Redactor,
 ) {
-    match rtype {
-        "AWS::EC2::Subnet" => {
+    match by_cfn_type(rtype).map(|d| d.key) {
+        Some(AwsResourceKey::Subnet) => {
             if let Some(az) = props.get("AvailabilityZone").and_then(Value::as_str) {
                 let (safe, _) = redactor.redact_text(az);
                 if !safe.is_empty() && !is_placeholder_value(&safe) {
@@ -32,7 +22,7 @@ pub(super) fn enrich_cfn_edge_genai_metadata(
                 }
             }
         }
-        "AWS::Bedrock::Guardrail" => {
+        Some(AwsResourceKey::BedrockGuardrail) => {
             if let Some(name) = props.get("Name").and_then(Value::as_str) {
                 let (safe, _) = redactor.redact_text(name);
                 if !is_placeholder_value(&safe) {
@@ -53,7 +43,7 @@ pub(super) fn enrich_cfn_edge_genai_metadata(
                 }
             }
         }
-        "AWS::CloudFront::Distribution" => {
+        Some(AwsResourceKey::CloudFrontDistribution) => {
             if let Some(cfg) = props.get("DistributionConfig") {
                 if let Some(acl) = cfg.get("WebACLId").and_then(Value::as_str) {
                     let (safe, _) = redactor.redact_text(acl);
@@ -83,7 +73,7 @@ pub(super) fn enrich_cfn_edge_genai_metadata(
                 }
             }
         }
-        "AWS::ECS::Service" => {
+        Some(AwsResourceKey::EcsService) => {
             if let Some(dc) = props.get("DesiredCount").and_then(Value::as_u64) {
                 metadata.insert("desired_count".to_string(), json!(dc));
             }
@@ -103,20 +93,20 @@ pub(super) fn wire_cfn_edge_relationships(
     for (lid, entry) in resources_map {
         let rtype = entry.get("Type").and_then(Value::as_str).unwrap_or("");
         let props = entry.get("Properties").unwrap_or(&Value::Null);
-        match rtype {
-            "AWS::CloudFront::OriginAccessControl" => {
+        match by_cfn_type(rtype).map(|d| d.key) {
+            Some(AwsResourceKey::CloudFrontOac) => {
                 wire_cfn_oac(resources_map, logical_to_id, lid, props, nodes, redactor);
             }
-            "AWS::S3::BucketPolicy" => {
+            Some(AwsResourceKey::S3BucketPolicy) => {
                 wire_cfn_bucket_policy(props, logical_to_id, nodes);
             }
-            "AWS::CloudFront::Distribution" => {
+            Some(AwsResourceKey::CloudFrontDistribution) => {
                 wire_cfn_cloudfront_refs(lid, props, logical_to_id, nodes, edges, edge_seen);
             }
-            "AWS::ApiGatewayV2::Authorizer" => {
+            Some(AwsResourceKey::ApiGatewayAuthorizer) => {
                 wire_cfn_apigw_auth(props, logical_to_id, nodes, edges, edge_seen, redactor);
             }
-            "AWS::ApiGatewayV2::Stage" => {
+            Some(AwsResourceKey::ApiGatewayStage) => {
                 wire_cfn_apigw_stage(props, logical_to_id, nodes);
             }
             _ => {}
@@ -140,8 +130,11 @@ fn wire_cfn_oac(
         .filter(|s| !is_placeholder_value(s))
         .unwrap_or_else(|| oac_lid.to_string());
 
+    let cf_cfn = AwsResourceKey::CloudFrontDistribution
+        .cfn_type()
+        .unwrap_or_default();
     for (cf_lid, cf_entry) in resources_map {
-        if cf_entry.get("Type").and_then(Value::as_str) != Some("AWS::CloudFront::Distribution") {
+        if cf_entry.get("Type").and_then(Value::as_str) != Some(cf_cfn) {
             continue;
         }
         let origins = cf_entry
@@ -428,7 +421,7 @@ fn push_cfn_edge(
 ) {
     if from != to && edge_seen.insert((from.to_string(), to.to_string())) {
         edges.push(Edge {
-            id: crate::tf_import::sanitize_stable_id("e_", &format!("{from}_{to}")),
+            id: sanitize_stable_id("e_", &format!("{from}_{to}")),
             from: from.to_string(),
             to: to.to_string(),
             label: label.map(str::to_string),

@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use p2a_application::{
-    estimate_offline_for_page, ApplicationError, DefaultApprovalPolicy, MoveNodeParentRequest,
-    PricingEstimateOptions, PricingWhatIfNodeOverride, WorkspaceDocumentService,
+    estimate_offline_for_page, ApplicationError, CanvasEditService, DefaultApprovalPolicy,
+    DocumentLifecycleService, MoveNodeParentRequest, PricingEstimateOptions,
+    PricingWhatIfNodeOverride, SaveDocumentRequest,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
-    NeverCancelled, PortError, VersionRepository,
+    ApprovalActor, AuditEventRecord, AuditLogPort, DocumentReadPort, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort,
+    EntropySourcePort, HistoryCursorPort, NeverCancelled, PortError, VersionSnapshotPort,
 };
 
 struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
@@ -36,9 +37,7 @@ impl EntropySourcePort for DeterministicTestEntropy {
     }
 }
 use p2a_schema::layout::Point2D;
-use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument,
-};
+use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument};
 use p2a_security_core::ApprovalTokenGuard;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -57,18 +56,8 @@ impl InMemoryWorkspaceRepo {
             audits: Mutex::new(Vec::new()),
         }
     }
-}
 
-impl DocumentRepository for InMemoryWorkspaceRepo {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        let g = self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock poisoned"))?;
-        Ok(g.get(id).cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -100,19 +89,38 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryWorkspaceRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        let g = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(g.get(id).cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryWorkspaceRepo {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported("run_cas not configured"));
+        }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut g = self
                 .versions
@@ -143,10 +151,6 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         Ok(summary)
     }
 
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut g = self
             .docs
@@ -160,20 +164,6 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         }
         g.remove(id);
         Ok(())
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if run_cas.is_some() {
-            return Err(PortError::not_supported("run_cas not configured"));
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
     }
 
     fn delete_document_with_receipt_atomic(
@@ -190,6 +180,20 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryWorkspaceRepo {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -199,13 +203,13 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryWorkspaceRepo {
+impl VersionSnapshotPort for InMemoryWorkspaceRepo {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -250,18 +254,6 @@ impl VersionRepository for InMemoryWorkspaceRepo {
             .collect())
     }
 
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
     fn get_version_snapshot(
         &self,
         document_id: &str,
@@ -274,31 +266,6 @@ impl VersionRepository for InMemoryWorkspaceRepo {
         Ok(g.iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
-    }
-
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        let snap = self
-            .get_version_snapshot(document_id, version_id)?
-            .ok_or_else(|| PortError::not_found("version not found"))?;
-        let mut restored = snap.document;
-        restored.document_revision = expected_revision.saturating_add(1);
-        let restored = canonicalize_document(&restored);
-        self.save_document(Some(expected_revision), &restored, now_epoch_secs)?;
-        let ver = self.create_version(
-            &restored,
-            Some(version_id),
-            actor,
-            "restore",
-            now_epoch_secs,
-        )?;
-        Ok((restored, ver))
     }
 }
 
@@ -420,22 +387,23 @@ fn move_node_parent_commits_atomically_preserves_pins_and_rolls_back_on_scope_er
     let catalog = CatalogRegistry::from_embedded()?;
     let policy = DefaultApprovalPolicy;
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let canvas = CanvasEditService::new(ws.clone());
     let doc = parse_yaml(MULTI_TIER_DOC)?;
     let guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
-    let (saved, _) = ws.save_document(
-        None,
-        &doc,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "seed",
-        None,
-        &guard,
-        1_700_000_000,
-    )?;
+    let (saved, _) = ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "seed",
+        approval_token: None,
+        verifier: &guard,
+        now_epoch_secs: 1_700_000_000,
+    })?;
 
     // 1. Valid reparent: ec2_app sub_priv_1 -> sub_priv_2 with pin_position; unrelated s3_logs pin preserved.
-    let res = ws.move_node_parent_atomic(
+    let res = canvas.move_node_parent_atomic(
         &doc.meta.id,
         &MoveNodeParentRequest {
             expected_document_revision: saved.document_revision,
@@ -469,7 +437,7 @@ fn move_node_parent_commits_atomically_preserves_pins_and_rolls_back_on_scope_er
     );
 
     // 2. Invalid AWS scope (Regional S3 bucket moved into Private Subnet) -> ValidationBlocked and zero DB change.
-    let err = ws
+    let err = canvas
         .move_node_parent_atomic(
             &doc.meta.id,
             &MoveNodeParentRequest {

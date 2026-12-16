@@ -1,13 +1,16 @@
-//! Approval-gated document deletion lifecycle for `WorkspaceDocumentService` (`WLP-2`).
+//! Approval-gated document deletion lifecycle for [`DocumentLifecycleService`] (`WLP-2`).
 
 use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
-    AuditEventRecord, DocumentSummary, PortError, ProposalTerminalReceipt, ProposedAction,
-    RunCasSpec, WorkspaceLeaseGuard,
+    ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, AuditEventRecord,
+    DocumentSummary, PortError, ProposedAction, VerifyApprovalTokenRequest, WorkspaceLeaseGuard,
 };
 use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 
-use super::WorkspaceDocumentService;
+use super::{
+    DeleteDocumentApprovedRequest, DeleteDocumentWithReceiptRequest, DocumentLifecycleService,
+    RequestDeleteDocumentApprovalRequest,
+};
+use crate::approval_tokens::{ApprovalTokenService, IssueActionTokenRequest};
 use crate::ApplicationError;
 
 /// Canonical `proposal_id` bound into `ApprovalToken`s for deleting a document at `expected_revision`.
@@ -20,7 +23,7 @@ pub fn delete_document_fingerprint(doc: &ArchitectureDocument) -> String {
     fingerprint_topology(doc).unwrap_or_else(|_| "empty_topo".to_string())
 }
 
-/// Signed challenge returned by `WorkspaceDocumentService::request_delete_document_approval`.
+/// Signed challenge returned by [`DocumentLifecycleService::request_delete_document_approval`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteDocumentApprovalChallenge {
     pub proposal_id: String,
@@ -29,21 +32,23 @@ pub struct DeleteDocumentApprovalChallenge {
     pub expires_at_epoch_secs: u64,
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> DocumentLifecycleService<'a> {
     /// Issues a one-time HMAC-signed `ApprovalToken` bound to `delete_doc:{doc_id}:r{expected_revision}`
     /// after verifying document existence, CAS revision, and `PolicyPort`.
-    #[allow(clippy::too_many_arguments)]
     pub fn request_delete_document_approval(
         &self,
-        document_id: &str,
-        expected_revision: u64,
-        actor: ApprovalActor,
-        nonce: String,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: RequestDeleteDocumentApprovalRequest<'_>,
     ) -> Result<DeleteDocumentApprovalChallenge, ApplicationError> {
+        let RequestDeleteDocumentApprovalRequest {
+            document_id,
+            expected_revision,
+            actor,
+            nonce,
+            verifier,
+            now_epoch_secs,
+        } = req;
         let Some(doc) = self
-            .docs
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -84,16 +89,18 @@ impl<'a> WorkspaceDocumentService<'a> {
             return Err(ApplicationError::ApprovalRejected { reason });
         }
 
-        let approval_token = Self::issue_signed_action_token(
-            &proposal_id,
-            ApprovalAction::DeleteDocument,
-            actor,
-            document_id,
-            expected_revision,
-            &fp,
-            now_epoch_secs,
-            300,
-            nonce,
+        let approval_token = ApprovalTokenService::issue_signed_action_token_req(
+            IssueActionTokenRequest {
+                proposal_id: &proposal_id,
+                action: ApprovalAction::DeleteDocument,
+                actor,
+                document_id,
+                expected_revision,
+                topology_fingerprint: &fp,
+                now_epoch_secs,
+                ttl_secs: 300,
+                nonce,
+            },
             verifier,
         )?;
         let expires_at_epoch_secs = approval_token.expires_at_epoch_secs;
@@ -107,16 +114,18 @@ impl<'a> WorkspaceDocumentService<'a> {
 
     /// Deletes a document after verifying CAS `expected_revision`, `PolicyPort`, and cryptographic
     /// one-time `ApprovalTokenVerifierPort` (`WLP-2`, `AGENTS.md` §8 & §16.0).
-    #[allow(clippy::too_many_arguments)]
     pub fn delete_document_approved(
         &self,
-        expected_revision: u64,
-        document_id: &str,
-        actor: &ApprovalActor,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: DeleteDocumentApprovedRequest<'_>,
     ) -> Result<DocumentSummary, ApplicationError> {
+        let DeleteDocumentApprovedRequest {
+            expected_revision,
+            document_id,
+            actor,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+        } = req;
         let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         if matches!(
             actor,
@@ -127,7 +136,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
         let Some(doc) = self
-            .docs
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -198,16 +207,16 @@ impl<'a> WorkspaceDocumentService<'a> {
                             .to_string(),
                     });
                 };
-                if let Err(err) = verifier.verify_and_consume(
+                if let Err(err) = verifier.verify_and_consume(&VerifyApprovalTokenRequest {
                     token,
-                    &proposal_id,
-                    ApprovalAction::DeleteDocument,
-                    actor,
-                    document_id,
+                    expected_proposal_id: &proposal_id,
+                    expected_action: ApprovalAction::DeleteDocument,
+                    expected_actor: actor,
+                    expected_doc_id: document_id,
                     expected_revision,
-                    &fp,
+                    expected_fingerprint: &fp,
                     now_epoch_secs,
-                ) {
+                }) {
                     self.record_audit(
                         Some(document_id),
                         actor,
@@ -228,7 +237,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             ApprovalDecision::Allowed => {}
         }
 
-        self.docs
+        self.doc_writes
             .delete_document(expected_revision, document_id)
             .map_err(ApplicationError::Port)?;
         self.record_audit(
@@ -248,20 +257,20 @@ impl<'a> WorkspaceDocumentService<'a> {
 
     /// Atomically deletes a document along with its terminal receipt, audit event, and `runtime_runs`
     /// `state_revision` CAS inside ONE SQLite `BEGIN IMMEDIATE` transaction (`ADR-013`).
-    #[allow(clippy::too_many_arguments)]
     pub fn delete_document_with_receipt_atomic(
         &self,
-        expected_revision: u64,
-        document_id: &str,
-        actor: &ApprovalActor,
-        approval_token: &ApprovalToken,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        run_cas: RunCasSpec<'_>,
-        receipt: &ProposalTerminalReceipt,
-        now_epoch_secs: u64,
+        req: DeleteDocumentWithReceiptRequest<'_>,
     ) -> Result<DocumentSummary, ApplicationError> {
-        let lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
-        self.delete_document_with_receipt_atomic_inner(
+        let lease = self.acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
+        self.delete_document_with_receipt_atomic_inner(req, lease.as_ref())
+    }
+
+    pub(crate) fn delete_document_with_receipt_atomic_inner(
+        &self,
+        req: DeleteDocumentWithReceiptRequest<'_>,
+        lease: Option<&WorkspaceLeaseGuard>,
+    ) -> Result<DocumentSummary, ApplicationError> {
+        let DeleteDocumentWithReceiptRequest {
             expected_revision,
             document_id,
             actor,
@@ -270,24 +279,14 @@ impl<'a> WorkspaceDocumentService<'a> {
             run_cas,
             receipt,
             now_epoch_secs,
-            lease.as_ref(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn delete_document_with_receipt_atomic_inner(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        actor: &ApprovalActor,
-        approval_token: &ApprovalToken,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        run_cas: RunCasSpec<'_>,
-        receipt: &ProposalTerminalReceipt,
-        now_epoch_secs: u64,
-        _lease: Option<&WorkspaceLeaseGuard>,
-    ) -> Result<DocumentSummary, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        } = req;
+        if let Some(held) = lease {
+            let _ = held.info();
+        } else if self.workspace_lease.is_some() {
+            return Err(ApplicationError::Port(PortError::conflict(
+                "delete_document_with_receipt_atomic_inner requires an outer workspace write lease",
+            )));
+        }
         if matches!(
             actor,
             ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant
@@ -297,7 +296,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
         let Some(doc) = self
-            .docs
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -326,23 +325,23 @@ impl<'a> WorkspaceDocumentService<'a> {
         };
         let delete_proposal_id = delete_document_proposal_id(document_id, expected_revision);
         verifier
-            .verify_and_consume(
-                approval_token,
-                &delete_proposal_id,
-                ApprovalAction::DeleteDocument,
-                &approval_token.actor,
-                document_id,
+            .verify_and_consume(&VerifyApprovalTokenRequest {
+                token: approval_token,
+                expected_proposal_id: &delete_proposal_id,
+                expected_action: ApprovalAction::DeleteDocument,
+                expected_actor: &approval_token.actor,
+                expected_doc_id: document_id,
                 expected_revision,
-                &fp,
+                expected_fingerprint: &fp,
                 now_epoch_secs,
-            )
+            })
             .map_err(|err| ApplicationError::ApprovalRejected {
                 reason: err.message,
             })?;
 
         let actor_label = actor.audit_label();
         let audit_event = AuditEventRecord {
-            event_id: super::next_audit_event_id("delete_document", self.entropy)?,
+            event_id: self.next_audit_event_id("delete_document")?,
             document_id: Some(document_id.to_string()),
             actor: actor_label,
             action: "delete_document".to_string(),
@@ -355,7 +354,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             }),
             created_at_epoch_secs: now_epoch_secs,
         };
-        self.docs
+        self.doc_writes
             .delete_document_with_receipt_atomic(
                 expected_revision,
                 document_id,

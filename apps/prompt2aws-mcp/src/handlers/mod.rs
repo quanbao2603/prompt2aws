@@ -1,7 +1,8 @@
-//! Modular MCP tool handler implementations grouped by bounded context (`AGENTS.md` §10).
+//! Standalone domain-handler functions grouped by bounded context (`AGENTS.md` §10, `S4-2`).
 //!
-//! All handlers operate on `McpSession` and delegate strictly through `Arc<AppServices>` —
-//! ZERO `p2a-infrastructure` or concrete outbound adapter imports live here.
+//! Handlers accept ONLY narrow domain facades (`DocumentQueries`, `DocumentCommands`, etc.) and
+//! narrow protocol subsystem slices (`McpPolicyGuard`, `McpProgressTracker`, `McpEntropyHandle`) —
+//! ZERO monolithic `McpSharedState`, `McpExecutionContext`, `p2a-infrastructure`, or adapter imports.
 
 pub mod ai_generate;
 pub mod ai_proposals;

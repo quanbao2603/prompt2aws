@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { execExportArtifact, execExportBundle } from "../api/artifactDownload";
 import { createDocumentApi } from "../api/documentApi";
-import type { DocumentApiPort } from "../api/client";
 import type { ArchitectureDocument, ArchitecturePage, LayoutResult } from "../api/types";
 import { SelectionAlignBar } from "../components/canvas/SelectionAlignBar";
 import {
@@ -279,7 +278,7 @@ describe("Wave U9-1..U9-4 pure logic", () => {
       content: { encoding: "utf-8", data: "<svg/>" }
     });
     const exportBundle = vi.fn().mockResolvedValue(new Blob(["zip"], { type: "application/zip" }));
-    const stubApi = { exportArtifact, exportBundle } as unknown as DocumentApiPort;
+    const stubApi = { exportArtifact, exportBundle };
 
     await execExportArtifact(stubApi, "doc_1", "svg", "dark", 1, "page_1", undefined, "minimal_bw");
     expect(exportArtifact).toHaveBeenNthCalledWith(1, "doc_1", "svg", {
@@ -311,7 +310,7 @@ describe("Wave U9-1..U9-4 pure logic", () => {
       content: { encoding: "utf-8", data: "<svg/>" }
     });
     const requestArrayBuffer = vi.fn().mockResolvedValue(new Uint8Array([1, 2]).buffer);
-    const docApi = createDocumentApi({ requestJson, requestArrayBuffer, fetchIconDataUrl: vi.fn() });
+    const docApi = createDocumentApi({ requestJson, requestArrayBuffer });
     await docApi.exportArtifact("doc_1", "svg", { theme: "minimal_bw", scale: 1 });
     expect(JSON.parse(String(requestJson.mock.calls[0]?.[1]?.body))).toMatchObject({
       format: "svg",

@@ -1,16 +1,16 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { LocalCanvasApiPort } from "../api/client";
-import { useMcpInbox } from "./useMcpInbox";
+import { useMcpInbox, type McpInboxApiPort } from "./useMcpInbox";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
 
-function makeApiStub(): LocalCanvasApiPort {
+function makeApiStub(): McpInboxApiPort {
   return {
     listMcpProposals: vi.fn().mockResolvedValue({ api_version: "v1", schema_version: 1, proposals: [] }),
     previewMcpProposal: vi.fn(),
-    decideMcpProposal: vi.fn()
-  } as unknown as LocalCanvasApiPort;
+    decideMcpProposal: vi.fn(),
+    listDocuments: vi.fn().mockResolvedValue([])
+  };
 }
 
 describe("useMcpInbox external_doc_updated defense-in-depth", () => {

@@ -68,6 +68,15 @@ impl SandboxedIacCliValidator {
     pub fn timeout(&self) -> Duration {
         self.timeout
     }
+
+    /// Computes effective execution timeout honoring `requested_secs` clamped by policy max `self.timeout`.
+    pub fn effective_timeout(&self, requested_secs: u64) -> Duration {
+        if requested_secs == 0 {
+            self.timeout
+        } else {
+            Duration::from_secs(requested_secs).min(self.timeout)
+        }
+    }
 }
 
 fn configure_sandbox_env(cmd: &mut Command, work_dir: &Path, plugin_dir: Option<&Path>) {
@@ -215,6 +224,7 @@ impl IacCliValidatorPort for SandboxedIacCliValidator {
         }
 
         let max_bytes = request.max_output_bytes.min(MAX_IAC_CLI_OUTPUT_BYTES);
+        let effective_timeout = self.effective_timeout(request.timeout_secs);
         let started = Instant::now();
 
         // 3. When a whitelisted local plugin mirror is supplied, run offline `init -backend=false -plugin-dir=...`.
@@ -228,20 +238,21 @@ impl IacCliValidatorPort for SandboxedIacCliValidator {
                 .arg("-plugin-dir")
                 .arg(mirror_dir);
             configure_sandbox_env(&mut init_cmd, workspace.path(), Some(mirror_dir));
-            let init_out = run_command_with_limits(&mut init_cmd, self.timeout, max_bytes, cancel)?;
+            let init_out =
+                run_command_with_limits(&mut init_cmd, effective_timeout, max_bytes, cancel)?;
             if !init_out.success {
                 return Ok(redact_sandbox_outcome(&init_out));
             }
         }
 
-        let remaining = self.timeout.saturating_sub(started.elapsed());
+        let remaining = effective_timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(PortError::new(
                 port_error_codes::TIMEOUT,
                 PortErrorCategory::Timeout,
                 format!(
                     "sandboxed IaC CLI validate timed out after {}ms",
-                    self.timeout.as_millis()
+                    effective_timeout.as_millis()
                 ),
                 true,
             ));

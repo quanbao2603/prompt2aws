@@ -9,13 +9,17 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use p2a_application::{ApplicationError, DefaultApprovalPolicy, WorkspaceDocumentService};
+use p2a_application::{
+    ApplicationError, ApprovalTokenService, DefaultApprovalPolicy, DocumentLifecycleService,
+    IssueActionTokenRequest, RestoreVersionRequest, SaveDocumentRequest, UndoRedoService,
+    VersionHistoryService,
+};
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     ApprovalAction, ApprovalActor, AuditEventRecord, AuditLogPort, DocumentHistoryCursor,
-    DocumentRepository, DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot,
-    DocumentVersionSummary, EntropySourcePort, PortError, RunCasSpec, VersionRepository,
-    MAX_REDO_STACK,
+    DocumentReadPort, DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot,
+    DocumentVersionSummary, DocumentWritePort, EntropySourcePort, HistoryCursorPort, PortError,
+    RunCasSpec, VersionSnapshotPort, MAX_REDO_STACK,
 };
 use p2a_schema::{
     canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument,
@@ -62,19 +66,7 @@ impl CursorInMemoryRepo {
             audits: Mutex::new(Vec::new()),
         }
     }
-}
-
-impl DocumentRepository for CursorInMemoryRepo {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        Ok(self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock"))?
-            .get(id)
-            .cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -103,19 +95,36 @@ impl DocumentRepository for CursorInMemoryRepo {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for CursorInMemoryRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        Ok(self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(id)
+            .cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for CursorInMemoryRepo {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
+        _run_cas: Option<RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut vers = self
                 .versions
@@ -157,21 +166,6 @@ impl DocumentRepository for CursorInMemoryRepo {
         Ok(summary)
     }
 
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
-    }
-
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut docs = self.docs.lock().map_err(|_| PortError::conflict("lock"))?;
         let Some(existing) = docs.get(id) else {
@@ -198,6 +192,20 @@ impl DocumentRepository for CursorInMemoryRepo {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for CursorInMemoryRepo {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<DocumentHistoryCursor>, PortError> {
+        Ok(self
+            .cursors
+            .lock()
+            .map_err(|_| PortError::conflict("lock"))?
+            .get(document_id)
+            .cloned())
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -207,7 +215,7 @@ impl DocumentRepository for CursorInMemoryRepo {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         let mut clamped = next_cursor.clone();
         clamped.clamp_redo_stack();
         self.cursors
@@ -219,7 +227,7 @@ impl DocumentRepository for CursorInMemoryRepo {
     }
 }
 
-impl VersionRepository for CursorInMemoryRepo {
+impl VersionSnapshotPort for CursorInMemoryRepo {
     fn create_version(
         &self,
         _doc: &ArchitectureDocument,
@@ -257,29 +265,6 @@ impl VersionRepository for CursorInMemoryRepo {
             .iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
-    }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<DocumentHistoryCursor>, PortError> {
-        Ok(self
-            .cursors
-            .lock()
-            .map_err(|_| PortError::conflict("lock"))?
-            .get(document_id)
-            .cloned())
-    }
-
-    fn restore_version(
-        &self,
-        _expected_revision: u64,
-        _document_id: &str,
-        _version_id: &str,
-        _actor: &str,
-        _now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        Err(PortError::not_supported("unused"))
     }
 }
 
@@ -320,7 +305,10 @@ fn logical_undo_redo_chain_restore_parent_and_policy_gates() {
     let catalog = CatalogRegistry::from_embedded()
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let lifecycle =
+        DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let history = VersionHistoryService::new(lifecycle.clone());
+    let ws = UndoRedoService::new(lifecycle.clone());
 
     let mut doc = canonicalize_document(
         &parse_yaml(GOLDEN_AWS)
@@ -329,17 +317,17 @@ fn logical_undo_redo_chain_restore_parent_and_policy_gates() {
     );
     doc.meta.id = "doc_undo_app".to_string();
     doc.meta.title = "Title v1".to_string();
-    let (_, v1) = ws
-        .save_document(
-            None,
-            &doc,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "v1",
-            None,
-            &verifier,
-            100,
-        )
+    let (_, v1) = lifecycle
+        .save_document(SaveDocumentRequest {
+            expected_revision: None,
+            doc: &doc,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "v1",
+            approval_token: None,
+            verifier: &verifier,
+            now_epoch_secs: 100,
+        })
         .ok()
         .unwrap_or_else(|| unreachable!());
 
@@ -347,17 +335,17 @@ fn logical_undo_redo_chain_restore_parent_and_policy_gates() {
     for rev in 1..=3u64 {
         doc.document_revision = rev;
         doc.meta.title = format!("Title v{}", rev + 1);
-        let (_, v) = ws
-            .save_document(
-                Some(rev - 1),
-                &doc,
-                &catalog,
-                &ApprovalActor::WebUser,
-                &format!("v{}", rev + 1),
-                None,
-                &verifier,
-                100 + rev,
-            )
+        let (_, v) = lifecycle
+            .save_document(SaveDocumentRequest {
+                expected_revision: Some(rev - 1),
+                doc: &doc,
+                catalog: &catalog,
+                actor: &ApprovalActor::WebUser,
+                summary: &format!("v{}", rev + 1),
+                approval_token: None,
+                verifier: &verifier,
+                now_epoch_secs: 100 + rev,
+            })
             .ok()
             .unwrap_or_else(|| unreachable!());
         vers.push(v.version_id);
@@ -501,17 +489,17 @@ fn logical_undo_redo_chain_restore_parent_and_policy_gates() {
     let mut branched = u_to_v2.document.clone();
     branched.document_revision = 12;
     branched.meta.title = "Title v5 (branched)".to_string();
-    let (_, v5) = ws
-        .save_document(
-            Some(11),
-            &branched,
-            &catalog,
-            &ApprovalActor::WebUser,
-            "v5",
-            None,
-            &verifier,
-            209,
-        )
+    let (_, v5) = lifecycle
+        .save_document(SaveDocumentRequest {
+            expected_revision: Some(11),
+            doc: &branched,
+            catalog: &catalog,
+            actor: &ApprovalActor::WebUser,
+            summary: "v5",
+            approval_token: None,
+            verifier: &verifier,
+            now_epoch_secs: 209,
+        })
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(v5.parent_version_id.as_deref(), Some(v2_id.as_str()));
@@ -534,30 +522,32 @@ fn logical_undo_redo_chain_restore_parent_and_policy_gates() {
     let fp_live = fingerprint_topology(&branched)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let restore_tok = WorkspaceDocumentService::issue_signed_action_token(
-        v1_id,
-        ApprovalAction::RestoreVersion,
-        ApprovalActor::WebUser,
-        "doc_undo_app",
-        12,
-        &fp_live,
-        210,
-        300,
-        "restore_nonce_1".to_string(),
+    let restore_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: v1_id,
+            action: ApprovalAction::RestoreVersion,
+            actor: ApprovalActor::WebUser,
+            document_id: "doc_undo_app",
+            expected_revision: 12,
+            topology_fingerprint: &fp_live,
+            now_epoch_secs: 210,
+            ttl_secs: 300,
+            nonce: "restore_nonce_1".to_string(),
+        },
         &verifier,
     )
     .ok()
     .unwrap_or_else(|| unreachable!());
-    let restored = ws
-        .restore_version(
-            "doc_undo_app",
-            v1_id,
-            12,
-            &ApprovalActor::WebUser,
-            &restore_tok,
-            &verifier,
-            210,
-        )
+    let restored = history
+        .restore_version(RestoreVersionRequest {
+            document_id: "doc_undo_app",
+            version_id: v1_id,
+            expected_revision: 12,
+            actor: &ApprovalActor::WebUser,
+            approval_token: &restore_tok,
+            verifier: &verifier,
+            now_epoch_secs: 210,
+        })
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(

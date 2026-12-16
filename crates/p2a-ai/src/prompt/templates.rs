@@ -2,15 +2,16 @@
 
 use p2a_schema::{AiSelection, ArchitectureDocument};
 
-use crate::long_spec::fold_vietnamese_accents;
+use crate::spec::fold_vietnamese_accents;
 
 pub const SYSTEM_PROMPT_VERSION: &str = "p2a-ai-prompt/8";
 
-/// Lightweight deterministic workload classification used to gate specialized DQA-5
-/// incident-agent rules so general web/analytics architectures are not polluted.
+/// Lightweight deterministic workload classification used to gate specialized
+/// event-driven automation and bidirectional secret/repository completeness rules
+/// so general web/analytics architectures remain concise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkloadIntent {
-    IncidentAgent,
+    EventDrivenAutomation,
     ServerlessWeb,
     DataAnalytics,
     General,
@@ -23,9 +24,9 @@ pub fn classify_workload_intent(
     page_id: &str,
 ) -> WorkloadIntent {
     if let Some(page) = doc.pages.iter().find(|p| p.id == page_id) {
-        let mut has_orchestrator_or_incident = false;
-        let mut has_secret_param = false;
-        let mut has_repo = false;
+        let mut has_orchestrator_or_agent = false;
+        let mut has_secret_store = false;
+        let mut has_vcs_repo = false;
         for node in &page.topology.nodes {
             let text = format!(
                 "{} {} {}",
@@ -41,51 +42,59 @@ pub fn classify_workload_intent(
                 || text.contains("remediation")
                 || text.contains("collector")
                 || text.contains("triage")
-                || text.contains("allowlist")
+                || text.contains("automation")
+                || text.contains("workflow")
             {
-                has_orchestrator_or_incident = true;
+                has_orchestrator_or_agent = true;
             }
-            if text.contains("ssm")
-                || text.contains("parameter store")
+            if text.contains("parameter")
                 || text.contains("secrets-manager")
                 || text.contains("secrets manager")
+                || text.contains("secret")
             {
-                has_secret_param = true;
+                has_secret_store = true;
             }
-            if text.contains("github") || text.contains("gitlab") || text.contains("codecommit") {
-                has_repo = true;
+            if text.contains("git")
+                || text.contains("codecommit")
+                || text.contains("bitbucket")
+                || text.contains("repository")
+            {
+                has_vcs_repo = true;
             }
         }
-        if has_orchestrator_or_incident || (has_secret_param && has_repo) {
-            return WorkloadIntent::IncidentAgent;
+        if has_orchestrator_or_agent || (has_secret_store && has_vcs_repo) {
+            return WorkloadIntent::EventDrivenAutomation;
         }
     }
 
     let folded = fold_vietnamese_accents(user_prompt).to_ascii_lowercase();
-    let has_incident_kw = [
+    let has_automation_kw = [
         "incident",
         "remediation",
         "triage",
         "orchestrator",
-        "allowlist",
-        "getparameter",
+        "automation",
+        "collector",
         "evidence read",
         "su co",
         "khac phuc",
-        "tu dong sua",
+        "tu dong",
     ]
     .iter()
     .any(|kw| folded.contains(kw));
-    let has_agent_repo_pair = (folded.contains("agent")
-        && (folded.contains("github")
-            || folded.contains("ssm")
-            || folded.contains("parameter store")
+    let has_secret_kw = folded.contains("secret") || folded.contains("parameter");
+    let has_repo_kw = folded.contains("git")
+        || folded.contains("repo")
+        || folded.contains("vcs")
+        || folded.contains("codecommit");
+    let has_agent_io_pair = (folded.contains("agent")
+        && (has_repo_kw
+            || has_secret_kw
             || folded.contains("cloudwatch")
             || folded.contains("logs")))
-        || ((folded.contains("ssm") || folded.contains("parameter store"))
-            && folded.contains("github"));
-    if has_incident_kw || has_agent_repo_pair {
-        return WorkloadIntent::IncidentAgent;
+        || (has_secret_kw && has_repo_kw);
+    if has_automation_kw || has_agent_io_pair {
+        return WorkloadIntent::EventDrivenAutomation;
     }
 
     if [
@@ -154,9 +163,9 @@ pub const SCOPED_PAGE_SYNTHESIS_NOTE: &str = "\n\nSCOPED PAGE SYNTHESIS: Populat
 2. Keep every `container.id`, `node.id`, and `edge.id` unique on the page (never reuse a container ID as a node ID).
 3. Keep visible labels concise (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; keep short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`, and move rich API, protocol, IAM, and hard security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).
 4. Valid container nesting: `aws_cloud` (root) -> `aws_account` -> `region` -> `vpc` -> `availability_zone` -> `public_subnet` / `private_subnet` -> `component_group`. (`aws_account` only goes at root or directly under `aws_cloud`, NEVER inside `region`; `region` goes inside `aws_account`/`aws_cloud`; `availability_zone` goes inside `region`/`vpc`; subnets go inside `vpc`/`availability_zone`.)
-5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`IAM`, `Route 53`, `amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-iam-identity-center`) inside `aws_account` (or `aws_cloud`) OUTSIDE `region`; keep External/Actor nodes (`actor`/`external_system`: callers, `GitHub`, reviewers) strictly OUTSIDE `aws_cloud` (root left for caller/input; `external_zone` outside `aws_cloud` for downstream repos/reviewers, never mixed in one external box); keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
+5. Serverless No-VPC & AWS scopes (ADR-014): place evidence-backed Regional serverless/non-VPC services (`aws-lambda`, `amazon-api-gateway`, `amazon-s3`, `amazon-dynamodb`, `amazon-sqs`, `amazon-sns`, `amazon-eventbridge`, `aws-step-functions`, `amazon-cloudwatch`, `amazon-systems-manager`, `amazon-bedrock`, `aws-key-management-service`, `aws-secrets-manager`) in `region` (NEVER inside `public_subnet`/`private_subnet` without explicit VPC evidence); place Global services (`IAM`, `Route 53`, `amazon-cloudfront`, `aws-waf`, `aws-organizations`, `aws-iam-identity-center`) inside `aws_account` (or `aws_cloud`) OUTSIDE `region`; keep External/Actor nodes (`actor`/`external_system`: callers, external repos, reviewers) strictly OUTSIDE `aws_cloud` (root left for caller/input; `external_zone` outside `aws_cloud` for downstream repos/reviewers, never mixed in one external box); keep VPC-only resources in `vpc`/subnets. NEVER invent VPC, NAT, actors, or timelines; add sequence numbers ONLY when source specifies a sequence; separate API calls from IAM permissions when evidence supports both.
 6. Observability, IAM & external edges: emit parallel observability fan-out (`Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` for native metrics; connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence); connect `IAM Roles` ONLY to compute/principal workloads (use plural label or split per-workload least-privilege roles when covering >= 2 workloads; NEVER draw edges from IAM directly to downstream target services like Bedrock, SSM, CloudWatch Logs, S3, or DynamoDB—put IAM actions in runtime `edge.description` instead); use `bidirectional` or distinct read+write edges with external repos.
-7. Secret & evidence-read edges: `SSM Parameter Store` / `Secrets Manager` strictly for `Read token / GetParameter` (`GetSecretValue`, `SecureString`), never repo/allowlist/PR text; `GitHub Repository` strictly for `Read allowlist` + `Branch + commit + PR` (paired or `bidirectional`). Any `Orchestrator` / `Collector` / `Agent` node analyzing incidents or creating patches MUST preserve BOTH `Read incident logs` + `Audit logs` (`CloudWatch Logs`) and `Read allowlist` + `Branch + PR` (`GitHub/Repo`).
+7. Secret & bidirectional repo/telemetry edges: Secret/parameter stores (e.g. Secrets Manager, parameter stores) strictly carry secret/token-fetch edges (encrypted read/decrypt), never repository source-read or change/PR labels; external VCS/repository nodes strictly carry paired or `bidirectional` source-read + write/change (branch/commit/PR) edges. Any `Orchestrator` / `Collector` / `Agent` node analyzing telemetry or generating changes MUST preserve BOTH telemetry/log-read + audit-write edges and repo-read + change-write edges.
 8. Include `\"catalog_id\": \"aws-icons\"`, `\"entry_id\"`, `\"kind\": \"service\"`, and `\"slug\"` in `catalog_ref`. Keep edges intra-page only.";
 
 /// Recovery prompt note appended when a previous response hit `RESPONSE_TRUNCATED` (`B7-1`).
@@ -182,7 +191,7 @@ STEP 1 — EXACT CONTAINER HIERARCHY & EXTERNAL ACTORS:
 - Reconstruct every visible boundary box (`aws_cloud`, `aws_account`, `region`, `vpc`, `availability_zone`, `public_subnet`, `private_subnet`, `security_group`, `auto_scaling_group`) and every dashed/grouped sub-box as `component_group`. Preserve intentionally empty boundaries shown in the image.
 - Multi-account diagrams: use `ContainerKind::AwsAccount` (`"aws_account"`). Regional serverless services inside a visible region stay inside `region` — NEVER invent `vpc`/`public_subnet`/`private_subnet`/NAT/actors/timeline not shown in the image.
 - Cross-AZ spanning blocks (`ALB`, `auto_scaling_group`, `ECS`): place shared cross-AZ resources/containers directly under `vpc` (or a `component_group` under `vpc`) — NEVER nest `availability_zone` inside `auto_scaling_group` (as `availability_zone` only allows `region` or `vpc` as parent).
-- Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients) and non-AWS tools/actors (`Git`, `GitHub Actions`, `Packer`, `Email`, `Chats`, `Developer`, `Simulated Car`) at root scope with `"parent": null` and `"kind": "external_system"` or `"kind": "actor"` with `"catalog_ref": null`.
+- Place external actors visible outside `AWS Cloud` (e.g. `Users`, clients) and non-AWS tools/actors (`Git`, `CI Actions`, `Packer`, `Email`, `Chats`, `Developer`, `Simulated Devices`) at root scope with `"parent": null` and `"kind": "external_system"` or `"kind": "actor"` with `"catalog_ref": null`.
 - Emit parent `add_container` operations BEFORE child `add_container` and `add_node` operations.
 
 STEP 2 — EVERY NODE WITH OFFICIAL SERVICE NAME & SUBTITLE:
@@ -211,10 +220,10 @@ pub(crate) fn build_system_prompt_for_intent(
     has_images: bool,
     intent: WorkloadIntent,
 ) -> String {
-    let is_incident_agent = intent == WorkloadIntent::IncidentAgent;
+    let is_automation = intent == WorkloadIntent::EventDrivenAutomation;
     let mut system_prompt = if visual_edge_audit {
-        let dqa5_audit_clause = if is_incident_agent || intent == WorkloadIntent::General {
-            " `SSM Parameter Store` strictly for `Read token / GetParameter` and `GitHub Repository` strictly for `Read allowlist` + `Branch + commit + PR` (`bidirectional` or paired);"
+        let automation_audit_clause = if is_automation || intent == WorkloadIntent::General {
+            " Secret/parameter stores strictly for secret/token-fetch edges and external VCS/repository nodes strictly for paired or `bidirectional` source-read + write/change edges;"
         } else {
             ""
         };
@@ -232,7 +241,7 @@ HARD RULES:\n\
    - Check EVERY isolated node (e.g. `Amazon ECR` / `Container image`, buckets, resolvers) for missed incoming or outgoing arrows.\n\
    - Verify arrowhead directions: `\"direction\": \"bidirectional\"` for `<-->` double-headed arrows and `\"direction\": \"one_way\"` for single-headed arrows.\n\
 5. Keep `edge.label` concise (<= 42 chars), preserve short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`, and put rich API/protocol/IAM/security constraint details into `edge.description` (<= 16 KiB/edge, <= 256 KiB/page; `update_edge` `changes.description` accepts string or `null` to clear). Separate API calls from IAM permissions; preserve visible sequence numbers only.\n\
-6. AWS & flow rules: keep External/Actor nodes outside `aws_cloud` (triggers root-left, repos/reviewers in `external_zone` outside `aws_cloud`, never mixed); Global services (`IAM`, `Route 53`, `CloudFront`, `WAF`) in `aws_account` outside `region`;{dqa5_audit_clause} parallel observability (`Lambda -> CloudWatch Logs` & `CloudWatch Alarm`; `Logs -> Alarm` ONLY w/ Metric Filter); connect `IAM Roles` ONLY to compute workloads (plural/split for >= 2 workloads; NEVER draw IAM->target service edges—put IAM actions in runtime `edge.description`).\n\
+6. AWS & flow rules: keep External/Actor nodes outside `aws_cloud` (triggers root-left, repos/reviewers in `external_zone` outside `aws_cloud`, never mixed); Global services (`IAM`, `Route 53`, `CloudFront`, `WAF`) in `aws_account` outside `region`;{automation_audit_clause} parallel observability (`Lambda -> CloudWatch Logs` & `CloudWatch Alarm`; `Logs -> Alarm` ONLY w/ Metric Filter); connect `IAM Roles` ONLY to compute workloads (plural/split for >= 2 workloads; NEVER draw IAM->target service edges—put IAM actions in runtime `edge.description`).\n\
 7. Return ONLY a surgical `TopologyPatch` operating on edges (`delete_edge` for wrong edges, `add_edge` for missing/corrected edges, `update_edge` for direction/label/description fixes).\n\
    - Do NOT delete existing containers or nodes.\n\
    - Use ONLY existing node/container IDs from `WIRE CONTEXT` for `from` and `to`.\n\
@@ -241,8 +250,8 @@ SURGICAL EDGE AUDIT EXAMPLE OUTPUT:\n\
 {FEW_SHOT_VISUAL_EDGE_AUDIT_EXAMPLE}"
         )
     } else if is_empty_generate {
-        let dqa5_empty_clause = if is_incident_agent {
-            " `SSM`: `Read token / GetParameter` only; `GitHub`: `Read allowlist` + `Branch + commit + PR`. `Orchestrator`/`Agent`: `Read incident logs` + `Audit logs` (`CW Logs`) & `Read allowlist` + `Branch + PR` (`GitHub`, `bidirectional`/paired)."
+        let automation_empty_clause = if is_automation {
+            " Secret stores: secret/token fetch only; external repos: paired/`bidirectional` source-read + write/change. `Orchestrator`/`Agent`: preserve BOTH telemetry-read + audit-write edges and repo-read + write/change edges."
         } else {
             ""
         };
@@ -253,14 +262,14 @@ RULES:\n\
 2. Non-empty operations (NEVER `operations: []`); unique IDs (containers->nodes->edges); copy `target_page_id`, `base_topology_fingerprint`.\n\
 3. §1.3: `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42`; guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; details in `edge.description` (<= 16 KiB/edge, <= 256 KiB/page).\n\
 4. ADR-014: Regional serverless (Lambda,APIGW,S3,DDB,SQS/SNS,EB,StepFn,CW,SSM,Bedrock,KMS,Secrets) in `region` (no subnets); Global (`IAM`,`R53`,`CF`,`WAF`) in `aws_account` outside `region`. NEVER invent `VPC`, `NAT`, `actors`, or `timeline`.\n\
-5. External/Actor outside `aws_cloud` (callers root-left, external sinks in `external_zone`, never in one external box).{dqa5_empty_clause}\n\
+5. External/Actor outside `aws_cloud` (callers root-left, external sinks in `external_zone`, never in one external box).{automation_empty_clause}\n\
 6. Parallel `Lambda -> CW Logs` & `Alarm` (`Logs -> Alarm` ONLY w/ Metric Filter). Connect `IAM Roles` ONLY to compute (plural/split for >=2 workloads; NEVER IAM->service edges; separate API calls from IAM permissions in `edge.description`); `catalog_ref` (`aws-icons`) via `catalog_hints` (`null` for `actor`/`external_system`); seq only if sourced.\n\
 EXAMPLE:\n\
 {FEW_SHOT_GENERATE_MULTI_TIER_EXAMPLE}"
         )
     } else {
-        let dqa5_patch_rule = if is_incident_agent {
-            "\n6. Secret & Evidence Edges: `SSM Parameter Store` strictly for `Read token / GetParameter` (`SecureString`); `GitHub Repository` strictly for `Read allowlist` + `Branch + commit + PR` (`bidirectional` or paired). Any `Orchestrator`/`Collector`/`Agent` MUST preserve BOTH `Read incident logs` w/ `Audit logs` (`CloudWatch Logs`) and `Read allowlist` w/ `Branch + PR` (`GitHub/Repo`).\n7. Prefer `catalog_hints`; keep patches minimal and surgical."
+        let automation_patch_rule = if is_automation {
+            "\n6. Secret & Bidirectional Edge Completeness: Secret/parameter stores strictly carry secret/token-fetch edges (encrypted/decrypted read), never repo-read or PR/write labels; external repositories strictly carry paired or `bidirectional` source-read + write/change edges. Any `Orchestrator`/`Collector`/`Agent` MUST preserve BOTH telemetry/log-read + audit-write edges and repo-read + write/change edges.\n7. Prefer `catalog_hints`; keep patches minimal and surgical."
         } else {
             "\n6. Prefer `catalog_hints`; keep patches minimal and surgical."
         };
@@ -272,7 +281,7 @@ HARD RULES:\n\
 2. Unique snake_case IDs; never reuse existing IDs. Copy `target_page_id` and `base_topology_fingerprint` verbatim.\n\
 3. Labels & descriptions (§1.3): `node.label <= 28`, `container.label <= 32`, `subtitle <= 24`, `edge.label <= 42` chars; keep short safety guardrails (`No auto-merge`, `Manual review`) in `subtitle`/`edge.label`; put rich API/protocol/IAM/security details in `edge.description` (`add_edge` optional, `update_edge` `changes.description` string or `null` to clear; <= 16 KiB/edge, <= 256 KiB/page).\n\
 4. Scopes & ADR-014: Regional serverless in `region` (outside subnets); Global (`IAM`, `Route 53`, `CloudFront`, `WAF`) in `aws_account` (or `aws_cloud`) outside `region`; VPC resources in valid containers. External/Actor nodes strictly outside `aws_cloud` (triggers root-left, external sinks in `external_zone` outside `aws_cloud`—never mix both in one external box). NEVER invent VPC, NAT, actors, or timelines; sequence numbers ONLY when sourced.\n\
-5. Observability & IAM: Parallel fan-out `Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` (native metrics); connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence. Connect `IAM Roles` ONLY to compute workloads (plural label or split per-workload least-privilege roles when covering >= 2 workloads; NEVER draw edges from IAM directly to downstream services like Bedrock/SSM/CW Logs/S3/DDB—separate API calls from IAM permissions by recording IAM actions in runtime `edge.description`).{dqa5_patch_rule}\n\
+5. Observability & IAM: Parallel fan-out `Lambda -> CloudWatch Logs` and `Lambda -> CloudWatch Alarm` (native metrics); connect `Logs -> Alarm` ONLY with explicit Metric Filter evidence. Connect `IAM Roles` ONLY to compute workloads (plural label or split per-workload least-privilege roles when covering >= 2 workloads; NEVER draw edges from IAM directly to downstream services like Bedrock/SSM/CW Logs/S3/DDB—separate API calls from IAM permissions by recording IAM actions in runtime `edge.description`).{automation_patch_rule}\n\
 EXAMPLE:\n\
 {FEW_SHOT_TOPOLOGY_PATCH_EXAMPLE}"
         )
@@ -347,7 +356,7 @@ pub(crate) fn build_heal_note(
         )
     } else if is_quality_refinement {
         format!(
-            "\n\nSEMANTIC QUALITY REFINEMENT (ROUND {heal_round}): The topology passed schema/scope checks but triggered high-signal architectural quality warning(s) in `validation_errors`. Apply surgical fixes ONLY for the flagged warnings onto the current topology in `WIRE CONTEXT` using source evidence (move External/Actor nodes outside `aws_cloud`, lift Global services like `IAM` into `aws_account` outside `region`, restrict `SSM Parameter Store` to `Read token / GetParameter` and `GitHub Repository` to `Read allowlist` + `Branch + commit + PR`, add `Read incident logs` or `bidirectional` flow on `CloudWatch Logs`, split mixed trigger vs sink external boxes, rename singular IAM role labels covering >= 2 compute workloads to plural (`IAM Roles`) or split per-workload roles, delete any edges flagged by `VALIDATOR_BP_IAM_DIRECT_TO_TARGET_SERVICE` from IAM to downstream services while recording those IAM action names in runtime `edge.description`, or keep parallel observability unless Metric Filter is evidenced). NEVER drop valid nodes or unflagged edges or invent unrequested services, VPC/NAT, actors, or timelines; preserve hard security constraints in bounded `edge.description`, and return a surgical `TopologyPatch` JSON operating on the current topology."
+            "\n\nSEMANTIC QUALITY REFINEMENT (ROUND {heal_round}): The topology passed schema/scope checks but triggered high-signal architectural quality warning(s) in `validation_errors`. Apply surgical fixes ONLY for the flagged warnings onto the current topology in `WIRE CONTEXT` using source evidence (move External/Actor nodes outside `aws_cloud`, lift Global services like `IAM` into `aws_account` outside `region`, restrict secret/parameter stores to secret/token-fetch edges and external repositories to paired/`bidirectional` source-read + write/change edges, add missing telemetry/evidence-read or `bidirectional` flow on log stores, split mixed trigger vs sink external boxes, rename singular IAM role labels covering >= 2 compute workloads to plural (`IAM Roles`) or split per-workload roles, delete any edges flagged by `VALIDATOR_BP_IAM_DIRECT_TO_TARGET_SERVICE` from IAM to downstream services while recording those IAM action names in runtime `edge.description`, or keep parallel observability unless Metric Filter is evidenced). NEVER drop valid nodes or unflagged edges or invent unrequested services, VPC/NAT, actors, or timelines; preserve hard security constraints in bounded `edge.description`, and return a surgical `TopologyPatch` JSON operating on the current topology."
         )
     } else {
         format!(

@@ -1,0 +1,1682 @@
+schema_version: 1
+
+classifier_rules:
+  container_image:
+    target_entry_id: "resource:containers:amazon-elastic-container-registry-image"
+    alias_query: "container-image"
+    hint_phrases:
+      - "container image"
+      - "ecr image"
+    slug_substrings:
+      - "container-registry-image"
+      - "container-image"
+    fallback_slug: "image"
+    fallback_categories:
+      - "containers"
+      - "general-icons"
+  explicit_resource_phrases:
+    - "users"
+    - "user"
+    - "client"
+    - "clients"
+    - "container image"
+    - "ecr image"
+    - "nat gateway"
+    - "internet gateway"
+    - "vpc endpoint"
+    - "vpc endpoints"
+    - "alb"
+    - "nlb"
+    - "application load balancer"
+    - "network load balancer"
+  non_aws_external:
+    exact_tools:
+      - "git"
+      - "github"
+      - "gitlab"
+      - "bitbucket"
+      - "packer"
+      - "hashicorp packer"
+      - "hashi corp packer"
+      - "email"
+      - "chats"
+      - "chat"
+      - "slack"
+      - "jira"
+      - "ci"
+    aws_bypass_prefixes:
+      - "aws "
+      - "amazon "
+    vcs_prefixes:
+      - "git "
+      - "github "
+      - "gitlab "
+      - "bitbucket "
+    synthetic_exact:
+      - "simulator"
+    synthetic_prefixes:
+      - "simulated "
+      - "synthetic "
+    synthetic_suffixes:
+      - " simulator"
+    external_prefixes:
+      - "external "
+      - "third party "
+      - "front end "
+      - "human "
+    external_suffixes:
+      - " workstation"
+      - " partner data"
+    external_exact:
+      - "streaming data"
+      - "operational data"
+    test_caller_prefix: "test "
+    test_caller_suffix: " caller"
+    other_channels_prefixes:
+      - "other "
+      - "others "
+    other_channels_suffix: " channels"
+  fallback_role_tokens:
+    aws_slug_prefixes:
+      - "aws-"
+      - "aws_"
+      - "amazon-"
+      - "amazon_"
+    repo_tokens:
+      - "github"
+      - "gitlab"
+      - "git"
+      - "repo"
+      - "repos"
+      - "repository"
+      - "repositories"
+      - "bitbucket"
+      - "terraform"
+      - "vcs"
+    code_tokens:
+      - "code"
+    user_tokens:
+      - "human"
+      - "humans"
+      - "reviewer"
+      - "reviewers"
+      - "user"
+      - "users"
+      - "caller"
+      - "callers"
+      - "developer"
+      - "developers"
+      - "operator"
+      - "operators"
+      - "admin"
+      - "admins"
+      - "client"
+      - "clients"
+  archive_service_aliases:
+    aws-iot: "aws-iot-core"
+    amazon-vpc: "amazon-virtual-private-cloud"
+    aws-identity-access-management: "aws-identity-and-access-management"
+    amazon-elastic-file-system: "amazon-efs"
+    amazon-msk: "amazon-managed-streaming-for-apache-kafka"
+    amazon-s3: "amazon-simple-storage-service"
+    amazon-ec2-instance: "amazon-ec2"
+  category_display_names:
+    application-integration: "Application Integration"
+    artificial-intelligence: "Artificial Intelligence"
+    business-applications: "Business Applications"
+    cloud-financial-management: "Cloud Financial Management"
+    customer-enablement: "Customer Enablement"
+    customer-experience: "Customer Experience"
+    developer-tools: "Developer Tools"
+    end-user-computing: "End User Computing"
+    front-end-web-mobile: "Front-End Web & Mobile"
+    general-icons: "General Icons"
+    internet-of-things: "Internet of Things"
+    management-tools: "Management & Governance"
+    media-services: "Media Services"
+    migration-modernization: "Migration & Modernization"
+    multicloud-and-hybrid: "Multicloud & Hybrid"
+    networking-content-delivery: "Networking & Content Delivery"
+    quantum-technologies: "Quantum Technologies"
+    security-identity: "Security, Identity & Compliance"
+
+container_groups:
+  - kind: "aws_cloud"
+    primary_entry_id: "group:aws-cloud-logo"
+    invert_dark_variant: true
+    fallback_light_asset: "icons/groups/aws-cloud-logo_dark.svg"
+    fallback_dark_asset: "icons/groups/aws-cloud-logo.svg"
+    secondary_entry_ids:
+      - "group:aws-cloud"
+    fallback_assets: []
+  - kind: "aws_account"
+    primary_entry_id: "group:aws-account"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/aws-account.svg"
+  - kind: "region"
+    primary_entry_id: "group:region"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/region.svg"
+  - kind: "vpc"
+    primary_entry_id: "group:virtual-private-cloud-vpc"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/virtual-private-cloud-vpc.svg"
+  - kind: "public_subnet"
+    primary_entry_id: "group:public-subnet"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/public-subnet.svg"
+  - kind: "private_subnet"
+    primary_entry_id: "group:private-subnet"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/private-subnet.svg"
+  - kind: "auto_scaling_group"
+    primary_entry_id: "group:auto-scaling-group"
+    invert_dark_variant: false
+    secondary_entry_ids: []
+    fallback_assets:
+      - "icons/groups/auto-scaling-group.svg"
+  - kind: "on_premises"
+    primary_entry_id: "group:corporate-data-center"
+    invert_dark_variant: false
+    secondary_entry_ids:
+      - "group:on-premises"
+    fallback_assets:
+      - "icons/groups/corporate-data-center.svg"
+      - "icons/groups/on-premises.svg"
+
+cloud_resource_mappings:
+  - service: "s3"
+    kind: "bucket"
+    entry_id: "service:storage:amazon-simple-storage-service"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "rds"
+    kind: "db_instance"
+    entry_id: "service:databases:amazon-rds"
+    node_kind: "database"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "aurora"
+    kind: "cluster"
+    entry_id: "service:databases:amazon-aurora"
+    node_kind: "database"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "dynamodb"
+    kind: "table"
+    entry_id: "service:databases:amazon-dynamodb"
+    node_kind: "database"
+    scope: "regional"
+    placement: "region"
+  - service: "elasticache"
+    kind: "cluster"
+    entry_id: "service:databases:amazon-elasticache"
+    node_kind: "database"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "neptune"
+    kind: "cluster"
+    entry_id: "service:databases:amazon-neptune"
+    node_kind: "database"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "documentdb"
+    kind: "cluster"
+    entry_id: "service:databases:amazon-documentdb"
+    node_kind: "database"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "lambda"
+    kind: "function"
+    entry_id: "service:compute:aws-lambda"
+    node_kind: "service"
+    scope: "regional"
+    placement: "subnet_or_vpc"
+  - service: "ec2"
+    kind: "instance"
+    entry_id: "service:compute:amazon-ec2"
+    node_kind: "service"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "ecs"
+    kind: "cluster"
+    entry_id: "service:containers:amazon-elastic-container-service"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "ecs"
+    kind: "service"
+    entry_id: "service:containers:amazon-elastic-container-service"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "eks"
+    kind: "cluster"
+    entry_id: "service:containers:amazon-elastic-kubernetes-service"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "fargate"
+    kind: "service"
+    entry_id: "service:containers:aws-fargate"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "sqs"
+    kind: "queue"
+    entry_id: "service:application-integration:amazon-simple-queue-service"
+    node_kind: "queue"
+    scope: "regional"
+    placement: "region"
+  - service: "sns"
+    kind: "topic"
+    entry_id: "service:application-integration:amazon-simple-notification-service"
+    node_kind: "queue"
+    scope: "regional"
+    placement: "region"
+  - service: "eventbridge"
+    kind: "bus"
+    entry_id: "service:application-integration:amazon-eventbridge"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "apigw"
+    kind: "api"
+    entry_id: "service:networking-content-delivery:amazon-api-gateway"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "elb"
+    kind: "alb"
+    entry_id: "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "elb"
+    kind: "nlb"
+    entry_id: "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "elb"
+    kind: "load_balancer"
+    entry_id: "service:networking-content-delivery:elastic-load-balancing"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "cloudfront"
+    kind: "distribution"
+    entry_id: "service:networking-content-delivery:amazon-cloudfront"
+    node_kind: "service"
+    scope: "global"
+    placement: "cloud"
+  - service: "route53"
+    kind: "hosted_zone"
+    entry_id: "service:networking-content-delivery:amazon-route-53"
+    node_kind: "service"
+    scope: "global"
+    placement: "cloud"
+  - service: "waf"
+    kind: "web_acl"
+    entry_id: "service:security-identity:aws-waf"
+    node_kind: "service"
+    scope: "global"
+    placement: "cloud"
+  - service: "wafv2"
+    kind: "web_acl"
+    entry_id: "service:security-identity:aws-waf"
+    node_kind: "service"
+    scope: "global"
+    placement: "cloud"
+  - service: "iam"
+    kind: "role"
+    entry_id: "service:security-identity:aws-identity-and-access-management"
+    node_kind: "service"
+    scope: "global"
+    placement: "cloud"
+  - service: "kms"
+    kind: "key"
+    entry_id: "service:security-identity:aws-key-management-service"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "secrets_manager"
+    kind: "secret"
+    entry_id: "service:security-identity:aws-secrets-manager"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "ssm"
+    kind: "parameter"
+    entry_id: "service:management-tools:aws-systems-manager"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "cloudwatch"
+    kind: "log_group"
+    entry_id: "service:management-tools:amazon-cloudwatch"
+    node_kind: "service"
+    scope: "regional"
+    placement: "region"
+  - service: "vpc"
+    kind: "nat_gateway"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-nat-gateway"
+    node_kind: "service"
+    scope: "subnet"
+    placement: "subnet_or_vpc"
+  - service: "vpc"
+    kind: "igw"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-internet-gateway"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+  - service: "vpc"
+    kind: "vpc_endpoint"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-endpoints"
+    node_kind: "service"
+    scope: "vpc"
+    placement: "subnet_or_vpc"
+
+services:
+  - id: "aws-lambda"
+    entry_id: "service:compute:aws-lambda"
+    slug: "aws-lambda"
+    aliases: ["lambda", "lambda-at-edge", "lambda-edge"]
+    service_role: "serverless_compute"
+    is_compute: true
+    pricing_service_code: "AWSLambda"
+    default_tf_type: "aws_lambda_function"
+    default_cfn_type: "AWS::Lambda::Function"
+    iac_types: ["aws_lambda_function", "AWS::Lambda::Function"]
+    classification_tags: ["lambda", "compute_caller", "serverless"]
+    default_simulation_profile:
+      latency_ms: 35.0
+      cold_start_enabled: true
+      concurrency_limit: 1000
+      requests_per_second: 1000.0
+
+  - id: "aws-lambda-permission"
+    entry_id: "service:compute:aws-lambda#permission"
+    slug: "aws-lambda-permission"
+    aliases: ["lambda-permission"]
+    service_role: "security_identity"
+    default_tf_type: "aws_lambda_permission"
+    default_cfn_type: "AWS::Lambda::Permission"
+    iac_types: ["aws_lambda_permission", "AWS::Lambda::Permission"]
+    classification_tags: ["lambda_permission"]
+
+  - id: "amazon-ec2"
+    entry_id: "service:compute:amazon-ec2"
+    slug: "amazon-ec2"
+    aliases: ["ec2", "ami", "bastion-host", "amazon-ec2-instance"]
+    service_role: "compute"
+    is_compute: true
+    pricing_service_code: "AmazonEC2"
+    default_tf_type: "aws_instance"
+    default_cfn_type: "AWS::EC2::Instance"
+    iac_types: ["aws_instance", "AWS::EC2::Instance"]
+    classification_tags: ["ec2", "compute_node", "compute_caller"]
+    default_simulation_profile:
+      latency_ms: 25.0
+      cold_start_enabled: false
+      concurrency_limit: 256
+      queue_max_depth: 128
+      requests_per_second: 500.0
+
+  - id: "amazon-ec2-auto-scaling"
+    entry_id: "service:compute:amazon-ec2-auto-scaling"
+    slug: "amazon-ec2-auto-scaling"
+    aliases: ["ec2-auto-scaling", "auto-scaling", "asg"]
+    service_role: "compute"
+    is_compute: false
+    pricing_service_code: "AmazonEC2"
+    default_tf_type: "aws_autoscaling_group"
+    default_cfn_type: "AWS::AutoScaling::AutoScalingGroup"
+    iac_types: ["aws_autoscaling_group", "AWS::AutoScaling::AutoScalingGroup"]
+    classification_tags: ["auto_scaling"]
+
+  - id: "aws-app-runner"
+    entry_id: "service:compute:aws-app-runner"
+    slug: "aws-app-runner"
+    aliases: ["app-runner", "apprunner"]
+    service_role: "container_compute"
+    is_compute: true
+    pricing_service_code: "AWSAppRunner"
+    default_tf_type: "aws_apprunner_service"
+    default_cfn_type: "AWS::AppRunner::Service"
+    iac_types: ["aws_apprunner_service", "AWS::AppRunner::Service"]
+    classification_tags: ["app_runner"]
+
+  - id: "aws-batch"
+    entry_id: "service:compute:aws-batch"
+    slug: "aws-batch"
+    aliases: ["batch"]
+    service_role: "compute"
+    is_compute: true
+    pricing_service_code: "AWSBatch"
+    default_tf_type: "aws_batch_compute_environment"
+    default_cfn_type: "AWS::Batch::ComputeEnvironment"
+    iac_types: ["aws_batch_compute_environment", "AWS::Batch::ComputeEnvironment"]
+    classification_tags: ["batch"]
+
+  - id: "amazon-elastic-container-service"
+    entry_id: "service:containers:amazon-elastic-container-service"
+    slug: "amazon-elastic-container-service"
+    aliases: ["ecs", "ecs-service", "ecs-cluster", "elastic-container-service"]
+    service_role: "container_compute"
+    is_compute: true
+    pricing_service_code: "AmazonECS"
+    default_tf_type: "aws_ecs_cluster"
+    default_cfn_type: "AWS::ECS::Cluster"
+    iac_types:
+      - "aws_ecs_cluster"
+      - "aws_ecs_service"
+      - "aws_ecs_task_definition"
+      - "AWS::ECS::Cluster"
+      - "AWS::ECS::Service"
+      - "AWS::ECS::TaskDefinition"
+    classification_tags: ["ecs", "compute_node", "compute_caller"]
+    default_simulation_profile:
+      latency_ms: 25.0
+      cold_start_enabled: false
+      concurrency_limit: 256
+      queue_max_depth: 128
+      requests_per_second: 500.0
+
+  - id: "aws-fargate"
+    entry_id: "service:containers:aws-fargate"
+    slug: "aws-fargate"
+    aliases: ["fargate"]
+    service_role: "container_compute"
+    is_compute: true
+    pricing_service_code: "AmazonECS"
+    default_tf_type: "aws_ecs_service"
+    default_cfn_type: "AWS::ECS::Service"
+    classification_tags: ["fargate", "ecs", "compute_caller"]
+    default_simulation_profile:
+      latency_ms: 25.0
+      cold_start_enabled: false
+      concurrency_limit: 256
+      queue_max_depth: 128
+      requests_per_second: 500.0
+
+  - id: "amazon-elastic-kubernetes-service"
+    entry_id: "service:containers:amazon-elastic-kubernetes-service"
+    slug: "amazon-elastic-kubernetes-service"
+    aliases: ["eks", "eks-cluster", "eks-node", "elastic-kubernetes-service"]
+    service_role: "container_compute"
+    is_compute: true
+    pricing_service_code: "AmazonEKS"
+    default_tf_type: "aws_eks_cluster"
+    default_cfn_type: "AWS::EKS::Cluster"
+    iac_types:
+      - "aws_eks_cluster"
+      - "aws_eks_node_group"
+      - "aws_eks_fargate_profile"
+      - "AWS::EKS::Cluster"
+      - "AWS::EKS::Nodegroup"
+    classification_tags: ["eks"]
+    default_simulation_profile:
+      latency_ms: 25.0
+      cold_start_enabled: false
+      concurrency_limit: 256
+      queue_max_depth: 128
+      requests_per_second: 500.0
+
+  - id: "amazon-elastic-container-registry"
+    entry_id: "service:containers:amazon-elastic-container-registry"
+    slug: "amazon-elastic-container-registry"
+    aliases: ["ecr"]
+    service_role: "storage"
+    is_storage: true
+    pricing_service_code: "AmazonECR"
+    default_tf_type: "aws_ecr_repository"
+    default_cfn_type: "AWS::ECR::Repository"
+    iac_types: ["aws_ecr_repository", "AWS::ECR::Repository"]
+    classification_tags: ["ecr", "downstream_iam_target"]
+
+  - id: "amazon-elastic-container-registry-image"
+    entry_id: "resource:containers:amazon-elastic-container-registry-image"
+    slug: "amazon-elastic-container-registry-image"
+    aliases: ["container-image", "ecr-image"]
+    service_role: "storage"
+    classification_tags: ["ecr_image"]
+
+  - id: "amazon-rds"
+    entry_id: "service:databases:amazon-rds"
+    slug: "amazon-rds"
+    aliases: ["rds"]
+    service_role: "database"
+    is_database: true
+    is_relational_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonRDS"
+    default_tf_type: "aws_db_instance"
+    default_cfn_type: "AWS::RDS::DBInstance"
+    iac_types: ["aws_db_instance", "AWS::RDS::DBInstance"]
+    classification_tags: ["rds", "database", "relational_db", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 18.0
+      cold_start_enabled: false
+      concurrency_limit: 100
+      queue_max_depth: 64
+      requests_per_second: 500.0
+
+  - id: "amazon-aurora"
+    entry_id: "service:databases:amazon-aurora"
+    slug: "amazon-aurora"
+    aliases: ["aurora"]
+    service_role: "database"
+    is_database: true
+    is_relational_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonRDS"
+    default_tf_type: "aws_rds_cluster"
+    default_cfn_type: "AWS::RDS::DBCluster"
+    iac_types: ["aws_rds_cluster", "AWS::RDS::DBCluster"]
+    classification_tags: ["aurora", "database", "relational_db", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 18.0
+      cold_start_enabled: false
+      concurrency_limit: 100
+      queue_max_depth: 64
+      requests_per_second: 500.0
+
+  - id: "amazon-dynamodb"
+    entry_id: "service:databases:amazon-dynamodb"
+    slug: "amazon-dynamodb"
+    aliases: ["dynamodb", "ddb"]
+    service_role: "database"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonDynamoDB"
+    default_tf_type: "aws_dynamodb_table"
+    default_cfn_type: "AWS::DynamoDB::Table"
+    iac_types: ["aws_dynamodb_table", "AWS::DynamoDB::Table"]
+    classification_tags: ["dynamodb", "database", "stream_or_queue", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 4.0
+      cold_start_enabled: false
+      requests_per_second: 4000.0
+
+  - id: "amazon-elasticache"
+    entry_id: "service:databases:amazon-elasticache"
+    slug: "amazon-elasticache"
+    aliases: ["elasticache", "redis"]
+    service_role: "cache"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonElastiCache"
+    default_tf_type: "aws_elasticache_replication_group"
+    default_cfn_type: "AWS::ElastiCache::ReplicationGroup"
+    iac_types: ["aws_elasticache_replication_group", "aws_elasticache_cluster", "AWS::ElastiCache::ReplicationGroup"]
+    classification_tags: ["elasticache", "database", "cache_or_queue", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 1.5
+      cold_start_enabled: false
+      cache_hit_rate_pct: 75.0
+      requests_per_second: 20000.0
+
+  - id: "amazon-neptune"
+    entry_id: "service:databases:amazon-neptune"
+    slug: "amazon-neptune"
+    aliases: ["neptune"]
+    service_role: "database"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonNeptune"
+    default_tf_type: "aws_neptune_cluster"
+    default_cfn_type: "AWS::Neptune::DBCluster"
+    iac_types: ["aws_neptune_cluster", "AWS::Neptune::DBCluster"]
+    classification_tags: ["neptune", "database", "downstream_iam_target"]
+
+  - id: "amazon-documentdb"
+    entry_id: "service:databases:amazon-documentdb"
+    slug: "amazon-documentdb"
+    aliases: ["documentdb"]
+    service_role: "database"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonDocDB"
+    default_tf_type: "aws_docdb_cluster"
+    default_cfn_type: "AWS::DocDB::DBCluster"
+    iac_types: ["aws_docdb_cluster", "AWS::DocDB::DBCluster"]
+    classification_tags: ["documentdb", "database", "downstream_iam_target"]
+
+  - id: "amazon-timestream"
+    entry_id: "service:databases:amazon-timestream"
+    slug: "amazon-timestream"
+    aliases: ["timestream"]
+    service_role: "database"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonTimestream"
+    default_tf_type: "aws_timestreamwrite_database"
+    default_cfn_type: "AWS::Timestream::Database"
+    iac_types: ["aws_timestreamwrite_database", "AWS::Timestream::Database"]
+    classification_tags: ["timestream", "database"]
+
+  - id: "amazon-redshift"
+    entry_id: "service:analytics:amazon-redshift"
+    slug: "amazon-redshift"
+    aliases: ["redshift"]
+    service_role: "database"
+    is_database: true
+    is_stateful: true
+    pricing_service_code: "AmazonRedshift"
+    default_tf_type: "aws_redshift_cluster"
+    default_cfn_type: "AWS::Redshift::Cluster"
+    iac_types: ["aws_redshift_cluster", "AWS::Redshift::Cluster"]
+    classification_tags: ["redshift", "database", "downstream_iam_target"]
+
+  - id: "amazon-simple-storage-service"
+    entry_id: "service:storage:amazon-simple-storage-service"
+    slug: "amazon-simple-storage-service"
+    aliases: ["s3", "s3-bucket", "amazon-s3"]
+    service_role: "storage"
+    is_storage: true
+    is_stateful: true
+    pricing_service_code: "AmazonS3"
+    default_tf_type: "aws_s3_bucket"
+    default_cfn_type: "AWS::S3::Bucket"
+    iac_types: ["aws_s3_bucket", "AWS::S3::Bucket"]
+    classification_tags: ["s3", "storage", "async_trigger", "log_destination", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 22.0
+      cold_start_enabled: false
+      requests_per_second: 3500.0
+
+  - id: "amazon-efs"
+    entry_id: "service:storage:amazon-efs"
+    slug: "amazon-efs"
+    aliases: ["efs", "amazon-elastic-file-system"]
+    service_role: "storage"
+    is_storage: true
+    is_stateful: true
+    pricing_service_code: "AmazonEFS"
+    default_tf_type: "aws_efs_file_system"
+    default_cfn_type: "AWS::EFS::FileSystem"
+    iac_types: ["aws_efs_file_system", "AWS::EFS::FileSystem"]
+    classification_tags: ["efs", "storage", "downstream_iam_target"]
+
+  - id: "amazon-elastic-block-store"
+    entry_id: "service:storage:amazon-elastic-block-store"
+    slug: "amazon-elastic-block-store"
+    aliases: ["ebs"]
+    service_role: "storage"
+    is_storage: true
+    pricing_service_code: "AmazonEC2"
+    default_tf_type: "aws_ebs_volume"
+    default_cfn_type: "AWS::EC2::Volume"
+    iac_types: ["aws_ebs_volume", "AWS::EC2::Volume"]
+    classification_tags: ["ebs", "storage", "downstream_iam_target"]
+
+  - id: "amazon-fsx"
+    entry_id: "service:storage:amazon-fsx"
+    slug: "amazon-fsx"
+    aliases: ["fsx"]
+    service_role: "storage"
+    is_storage: true
+    is_stateful: true
+    pricing_service_code: "AmazonFSx"
+    default_tf_type: "aws_fsx_lustre_file_system"
+    default_cfn_type: "AWS::FSx::FileSystem"
+    classification_tags: ["fsx", "storage"]
+
+  - id: "aws-backup"
+    entry_id: "service:storage:aws-backup"
+    slug: "aws-backup"
+    aliases: ["backup", "backup-vault"]
+    service_role: "storage"
+    is_storage: true
+    pricing_service_code: "AWSBackup"
+    default_tf_type: "aws_backup_vault"
+    default_cfn_type: "AWS::Backup::BackupVault"
+    classification_tags: ["backup"]
+
+  - id: "amazon-simple-queue-service"
+    entry_id: "service:application-integration:amazon-simple-queue-service"
+    slug: "amazon-simple-queue-service"
+    aliases: ["sqs", "sqs-queue", "task-queue"]
+    service_role: "queue"
+    is_messaging: true
+    is_stateful: true
+    pricing_service_code: "AWSQueueService"
+    default_tf_type: "aws_sqs_queue"
+    default_cfn_type: "AWS::SQS::Queue"
+    iac_types: ["aws_sqs_queue", "AWS::SQS::Queue"]
+    classification_tags: ["sqs", "cache_or_queue", "stream_or_queue", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 12.0
+      cold_start_enabled: false
+      queue_max_depth: 1000
+      requests_per_second: 3000.0
+
+  - id: "amazon-simple-notification-service"
+    entry_id: "service:application-integration:amazon-simple-notification-service"
+    slug: "amazon-simple-notification-service"
+    aliases: ["sns", "sns-topic"]
+    service_role: "notification"
+    is_messaging: true
+    pricing_service_code: "AmazonSNS"
+    default_tf_type: "aws_sns_topic"
+    default_cfn_type: "AWS::SNS::Topic"
+    iac_types: ["aws_sns_topic", "AWS::SNS::Topic"]
+    classification_tags: ["sns", "cache_or_queue", "async_trigger", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 12.0
+      cold_start_enabled: false
+      queue_max_depth: 1000
+      requests_per_second: 3000.0
+
+  - id: "amazon-eventbridge"
+    entry_id: "service:application-integration:amazon-eventbridge"
+    slug: "amazon-eventbridge"
+    aliases: ["eventbridge", "cloudwatch-event", "event-rule"]
+    service_role: "event_bus"
+    is_messaging: true
+    pricing_service_code: "AmazonEventBridge"
+    default_tf_type: "aws_cloudwatch_event_bus"
+    default_cfn_type: "AWS::Events::EventBus"
+    iac_types:
+      - "aws_cloudwatch_event_rule"
+      - "aws_cloudwatch_event_target"
+      - "aws_cloudwatch_event_bus"
+      - "aws_scheduler_schedule"
+      - "AWS::Events::Rule"
+      - "AWS::Events::EventBus"
+      - "AWS::Scheduler::Schedule"
+    classification_tags: ["eventbridge", "cache_or_queue", "async_trigger"]
+    default_simulation_profile:
+      latency_ms: 12.0
+      cold_start_enabled: false
+      queue_max_depth: 1000
+      requests_per_second: 3000.0
+
+  - id: "aws-step-functions"
+    entry_id: "service:application-integration:aws-step-functions"
+    slug: "aws-step-functions"
+    aliases: ["step-functions", "sfn"]
+    service_role: "compute"
+    pricing_service_code: "AWSStepFunctions"
+    default_tf_type: "aws_sfn_state_machine"
+    default_cfn_type: "AWS::StepFunctions::StateMachine"
+    classification_tags: ["step_functions"]
+
+  - id: "aws-appsync"
+    entry_id: "service:application-integration:aws-appsync"
+    slug: "aws-appsync"
+    aliases: ["appsync"]
+    service_role: "edge_network"
+    pricing_service_code: "AWSAppSync"
+    default_tf_type: "aws_appsync_graphql_api"
+    default_cfn_type: "AWS::AppSync::GraphQLApi"
+    classification_tags: ["appsync", "sync_caller"]
+
+  - id: "amazon-mq"
+    entry_id: "service:application-integration:amazon-mq"
+    slug: "amazon-mq"
+    aliases: ["mq"]
+    service_role: "queue"
+    is_messaging: true
+    pricing_service_code: "AmazonMQ"
+    default_tf_type: "aws_mq_broker"
+    default_cfn_type: "AWS::AmazonMQ::Broker"
+    classification_tags: ["mq"]
+
+  - id: "amazon-appflow"
+    entry_id: "service:application-integration:amazon-appflow"
+    slug: "amazon-appflow"
+    aliases: ["appflow"]
+    service_role: "migration"
+    pricing_service_code: "AmazonAppFlow"
+    default_tf_type: "aws_appflow_flow"
+    default_cfn_type: "AWS::AppFlow::Flow"
+    classification_tags: ["appflow"]
+
+  - id: "amazon-api-gateway"
+    entry_id: "service:networking-content-delivery:amazon-api-gateway"
+    slug: "amazon-api-gateway"
+    aliases: ["api-gateway", "apigw", "apigateway"]
+    service_role: "edge_network"
+    is_public_entry: true
+    pricing_service_code: "AmazonApiGateway"
+    default_tf_type: "aws_apigatewayv2_api"
+    default_cfn_type: "AWS::ApiGatewayV2::Api"
+    iac_types:
+      - "aws_apigatewayv2_api"
+      - "aws_api_gateway_rest_api"
+      - "aws_apigatewayv2_stage"
+      - "aws_api_gateway_stage"
+      - "AWS::ApiGatewayV2::Api"
+      - "AWS::ApiGateway::RestApi"
+    classification_tags: ["apigw", "public_entry", "sync_caller"]
+    default_simulation_profile:
+      latency_ms: 15.0
+      cold_start_enabled: false
+      concurrency_limit: 10000
+      requests_per_second: 10000.0
+
+  - id: "amazon-api-gateway-authorizer"
+    entry_id: "service:networking-content-delivery:amazon-api-gateway#authorizer"
+    slug: "amazon-api-gateway-authorizer"
+    aliases: ["apigw-authorizer", "authorizer"]
+    service_role: "security_identity"
+    default_tf_type: "aws_apigatewayv2_authorizer"
+    default_cfn_type: "AWS::ApiGatewayV2::Authorizer"
+    iac_types:
+      - "aws_apigatewayv2_authorizer"
+      - "aws_api_gateway_authorizer"
+      - "AWS::ApiGatewayV2::Authorizer"
+      - "AWS::ApiGateway::Authorizer"
+    classification_tags: ["apigw_authorizer", "cognito_or_authorizer"]
+
+  - id: "amazon-cloudfront"
+    entry_id: "service:networking-content-delivery:amazon-cloudfront"
+    slug: "amazon-cloudfront"
+    aliases: ["cloudfront", "cdn"]
+    service_role: "edge_network"
+    is_public_entry: true
+    pricing_service_code: "AmazonCloudFront"
+    default_tf_type: "aws_cloudfront_distribution"
+    default_cfn_type: "AWS::CloudFront::Distribution"
+    iac_types: ["aws_cloudfront_distribution", "AWS::CloudFront::Distribution"]
+    classification_tags: ["cloudfront", "public_entry", "sync_caller", "cache_or_queue"]
+    default_simulation_profile:
+      latency_ms: 8.0
+      cold_start_enabled: false
+      cache_hit_rate_pct: 60.0
+      requests_per_second: 50000.0
+
+  - id: "amazon-cloudfront-oac"
+    entry_id: "service:networking-content-delivery:amazon-cloudfront#oac"
+    slug: "origin-access-control"
+    aliases: ["oac", "cloudfront-oac"]
+    service_role: "security_identity"
+    default_tf_type: "aws_cloudfront_origin_access_control"
+    default_cfn_type: "AWS::CloudFront::OriginAccessControl"
+    iac_types: ["aws_cloudfront_origin_access_control", "AWS::CloudFront::OriginAccessControl"]
+    classification_tags: ["cloudfront_oac"]
+
+  - id: "elastic-load-balancing"
+    entry_id: "service:networking-content-delivery:elastic-load-balancing"
+    slug: "elastic-load-balancing"
+    aliases: ["elb", "alb", "nlb"]
+    service_role: "load_balancer"
+    is_public_entry: true
+    pricing_service_code: "AWSELB"
+    default_tf_type: "aws_lb"
+    default_cfn_type: "AWS::ElasticLoadBalancingV2::LoadBalancer"
+    iac_types: ["aws_lb", "aws_alb", "AWS::ElasticLoadBalancingV2::LoadBalancer"]
+    classification_tags: ["elb", "alb_nlb", "public_entry", "sync_caller"]
+    default_simulation_profile:
+      latency_ms: 4.0
+      cold_start_enabled: false
+      requests_per_second: 25000.0
+
+  - id: "elastic-load-balancing-application-load-balancer"
+    entry_id: "resource:networking-content-delivery:elastic-load-balancing-application-load-balancer"
+    slug: "elastic-load-balancing-application-load-balancer"
+    aliases: ["alb", "application-load-balancer"]
+    service_role: "load_balancer"
+    is_public_entry: true
+    pricing_service_code: "AWSELB"
+    default_tf_type: "aws_lb"
+    default_cfn_type: "AWS::ElasticLoadBalancingV2::LoadBalancer"
+    classification_tags: ["elb", "alb", "alb_nlb", "public_entry", "sync_caller"]
+    default_simulation_profile:
+      latency_ms: 4.0
+      cold_start_enabled: false
+      requests_per_second: 25000.0
+
+  - id: "elastic-load-balancing-network-load-balancer"
+    entry_id: "resource:networking-content-delivery:elastic-load-balancing-network-load-balancer"
+    slug: "elastic-load-balancing-network-load-balancer"
+    aliases: ["nlb", "network-load-balancer"]
+    service_role: "load_balancer"
+    is_public_entry: true
+    pricing_service_code: "AWSELB"
+    default_tf_type: "aws_lb"
+    default_cfn_type: "AWS::ElasticLoadBalancingV2::LoadBalancer"
+    classification_tags: ["elb", "nlb", "alb_nlb", "public_entry", "sync_caller"]
+    default_simulation_profile:
+      latency_ms: 4.0
+      cold_start_enabled: false
+      requests_per_second: 25000.0
+
+  - id: "amazon-route-53"
+    entry_id: "service:networking-content-delivery:amazon-route-53"
+    slug: "amazon-route-53"
+    aliases: ["route53", "route-53"]
+    service_role: "edge_network"
+    pricing_service_code: "AmazonRoute53"
+    default_tf_type: "aws_route53_zone"
+    default_cfn_type: "AWS::Route53::HostedZone"
+    classification_tags: ["route53"]
+
+  - id: "amazon-virtual-private-cloud"
+    entry_id: "service:networking-content-delivery:amazon-virtual-private-cloud"
+    slug: "amazon-virtual-private-cloud"
+    aliases: ["vpc", "amazon-vpc"]
+    service_role: "networking"
+    default_tf_type: "aws_vpc"
+    default_cfn_type: "AWS::EC2::VPC"
+    classification_tags: ["vpc"]
+
+  - id: "amazon-vpc-nat-gateway"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-nat-gateway"
+    slug: "amazon-vpc-nat-gateway"
+    aliases: ["nat", "nat-gateway", "nat_gateway"]
+    service_role: "networking"
+    is_private_egress: true
+    pricing_service_code: "AmazonEC2"
+    default_tf_type: "aws_nat_gateway"
+    default_cfn_type: "AWS::EC2::NatGateway"
+    iac_types: ["aws_nat_gateway", "AWS::EC2::NatGateway"]
+    classification_tags: ["nat", "private_egress"]
+
+  - id: "amazon-vpc-internet-gateway"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-internet-gateway"
+    slug: "amazon-vpc-internet-gateway"
+    aliases: ["igw", "internet-gateway"]
+    service_role: "networking"
+    default_tf_type: "aws_internet_gateway"
+    default_cfn_type: "AWS::EC2::InternetGateway"
+    iac_types: ["aws_internet_gateway", "AWS::EC2::InternetGateway"]
+    classification_tags: ["igw"]
+
+  - id: "amazon-vpc-endpoints"
+    entry_id: "resource:networking-content-delivery:amazon-vpc-endpoints"
+    slug: "amazon-vpc-endpoints"
+    aliases: ["vpce", "vpc-endpoint", "vpc-endpoints"]
+    service_role: "networking"
+    is_private_egress: true
+    pricing_service_code: "AmazonVPC"
+    default_tf_type: "aws_vpc_endpoint"
+    default_cfn_type: "AWS::EC2::VPCEndpoint"
+    iac_types: ["aws_vpc_endpoint", "AWS::EC2::VPCEndpoint"]
+    classification_tags: ["vpce", "private_egress"]
+
+  - id: "aws-direct-connect"
+    entry_id: "service:networking-content-delivery:aws-direct-connect"
+    slug: "aws-direct-connect"
+    aliases: ["dx", "direct-connect"]
+    service_role: "networking"
+    pricing_service_code: "AWSDirectConnect"
+    classification_tags: ["direct_connect"]
+
+  - id: "aws-global-accelerator"
+    entry_id: "service:networking-content-delivery:aws-global-accelerator"
+    slug: "aws-global-accelerator"
+    aliases: ["global-accelerator"]
+    service_role: "edge_network"
+    pricing_service_code: "AWSGlobalAccelerator"
+    classification_tags: ["global_accelerator"]
+
+  - id: "aws-privatelink"
+    entry_id: "service:networking-content-delivery:aws-privatelink"
+    slug: "aws-privatelink"
+    aliases: ["privatelink"]
+    service_role: "networking"
+    pricing_service_code: "AmazonVPC"
+    classification_tags: ["privatelink"]
+
+  - id: "aws-transit-gateway"
+    entry_id: "service:networking-content-delivery:aws-transit-gateway"
+    slug: "aws-transit-gateway"
+    aliases: ["tgw", "transit-gateway"]
+    service_role: "networking"
+    pricing_service_code: "AmazonVPC"
+    classification_tags: ["transit_gateway"]
+
+  - id: "amazon-vpc-lattice"
+    entry_id: "service:networking-content-delivery:amazon-vpc-lattice"
+    slug: "amazon-vpc-lattice"
+    aliases: ["vpc-lattice"]
+    service_role: "networking"
+    pricing_service_code: "AmazonVPCLattice"
+    classification_tags: ["vpc_lattice"]
+
+  - id: "aws-identity-and-access-management"
+    entry_id: "service:security-identity:aws-identity-and-access-management"
+    slug: "aws-identity-and-access-management"
+    aliases: ["iam", "iam-role", "aws-identity-access-management"]
+    service_role: "iam"
+    is_iam: true
+    default_tf_type: "aws_iam_role"
+    default_cfn_type: "AWS::IAM::Role"
+    iac_types:
+      - "aws_iam_role"
+      - "aws_iam_policy"
+      - "aws_iam_role_policy"
+      - "AWS::IAM::Role"
+      - "AWS::IAM::Policy"
+    classification_tags: ["iam"]
+    default_simulation_profile:
+      latency_ms: 6.0
+      cold_start_enabled: false
+
+  - id: "aws-iam-identity-center"
+    entry_id: "service:security-identity:aws-iam-identity-center"
+    slug: "aws-iam-identity-center"
+    aliases: ["sso", "single-sign-on", "iam-identity-center"]
+    service_role: "security_identity"
+    is_iam: false
+    default_tf_type: "aws_ssoadmin_permission_set"
+    default_cfn_type: "AWS::SSO::PermissionSet"
+    classification_tags: ["identity_center"]
+
+  - id: "aws-waf"
+    entry_id: "service:security-identity:aws-waf"
+    slug: "aws-waf"
+    aliases: ["waf", "wafv2", "web-acl"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSWAF"
+    default_tf_type: "aws_wafv2_web_acl"
+    default_cfn_type: "AWS::WAFv2::WebACL"
+    iac_types:
+      - "aws_wafv2_web_acl"
+      - "aws_waf_web_acl"
+      - "aws_wafregional_web_acl"
+      - "AWS::WAFv2::WebACL"
+      - "AWS::WAF::WebACL"
+    classification_tags: ["waf"]
+    default_simulation_profile:
+      latency_ms: 6.0
+      cold_start_enabled: false
+
+  - id: "amazon-cognito"
+    entry_id: "service:security-identity:amazon-cognito"
+    slug: "amazon-cognito"
+    aliases: ["cognito"]
+    service_role: "security_identity"
+    pricing_service_code: "AmazonCognito"
+    default_tf_type: "aws_cognito_user_pool"
+    default_cfn_type: "AWS::Cognito::UserPool"
+    iac_types: ["aws_cognito_user_pool", "AWS::Cognito::UserPool"]
+    classification_tags: ["cognito", "cognito_or_authorizer"]
+
+  - id: "aws-key-management-service"
+    entry_id: "service:security-identity:aws-key-management-service"
+    slug: "aws-key-management-service"
+    aliases: ["kms", "aws-kms"]
+    service_role: "security_identity"
+    pricing_service_code: "awskms"
+    default_tf_type: "aws_kms_key"
+    default_cfn_type: "AWS::KMS::Key"
+    iac_types: ["aws_kms_key", "AWS::KMS::Key"]
+    classification_tags: ["kms", "downstream_iam_target"]
+
+  - id: "aws-secrets-manager"
+    entry_id: "service:security-identity:aws-secrets-manager"
+    slug: "aws-secrets-manager"
+    aliases: ["secrets-manager"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSSecretsManager"
+    default_tf_type: "aws_secretsmanager_secret"
+    default_cfn_type: "AWS::SecretsManager::Secret"
+    iac_types: ["aws_secretsmanager_secret", "AWS::SecretsManager::Secret"]
+    classification_tags: ["secrets_manager", "secret_or_parameter", "downstream_iam_target"]
+
+  - id: "aws-certificate-manager"
+    entry_id: "service:security-identity:aws-certificate-manager"
+    slug: "aws-certificate-manager"
+    aliases: ["acm", "certificate-manager", "ssl-certificates"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSCertificateManager"
+    default_tf_type: "aws_acm_certificate"
+    default_cfn_type: "AWS::CertificateManager::Certificate"
+    classification_tags: ["acm"]
+
+  - id: "amazon-guardduty"
+    entry_id: "service:security-identity:amazon-guardduty"
+    slug: "amazon-guardduty"
+    aliases: ["guardduty"]
+    service_role: "security_identity"
+    pricing_service_code: "AmazonGuardDuty"
+    default_tf_type: "aws_guardduty_detector"
+    default_cfn_type: "AWS::GuardDuty::Detector"
+    classification_tags: ["guardduty"]
+
+  - id: "amazon-inspector"
+    entry_id: "service:security-identity:amazon-inspector"
+    slug: "amazon-inspector"
+    aliases: ["inspector"]
+    service_role: "security_identity"
+    pricing_service_code: "AmazonInspector2"
+    classification_tags: ["inspector"]
+
+  - id: "amazon-macie"
+    entry_id: "service:security-identity:amazon-macie"
+    slug: "amazon-macie"
+    aliases: ["macie"]
+    service_role: "security_identity"
+    pricing_service_code: "AmazonMacie"
+    classification_tags: ["macie"]
+
+  - id: "aws-network-firewall"
+    entry_id: "service:security-identity:aws-network-firewall"
+    slug: "aws-network-firewall"
+    aliases: ["network-firewall"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSNetworkFirewall"
+    classification_tags: ["network_firewall"]
+
+  - id: "aws-security-hub"
+    entry_id: "service:security-identity:aws-security-hub"
+    slug: "aws-security-hub"
+    aliases: ["security-hub"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSSecurityHub"
+    classification_tags: ["security_hub"]
+
+  - id: "aws-shield"
+    entry_id: "service:security-identity:aws-shield"
+    slug: "aws-shield"
+    aliases: ["shield"]
+    service_role: "security_identity"
+    pricing_service_code: "AWSShield"
+    classification_tags: ["shield"]
+
+  - id: "amazon-cloudwatch"
+    entry_id: "service:management-tools:amazon-cloudwatch"
+    slug: "amazon-cloudwatch"
+    aliases: ["cloudwatch", "cloudwatch-logs", "cloudwatch-alarms"]
+    service_role: "observability_logging"
+    is_logging: true
+    pricing_service_code: "AmazonCloudWatch"
+    default_tf_type: "aws_cloudwatch_log_group"
+    default_cfn_type: "AWS::Logs::LogGroup"
+    classification_tags: ["cloudwatch", "logging", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 6.0
+      cold_start_enabled: false
+
+  - id: "amazon-cloudwatch-logs"
+    entry_id: "service:management-tools:amazon-cloudwatch#logs"
+    slug: "cloudwatch-logs"
+    aliases: ["log-group", "log_group", "cloudwatch-log-group"]
+    service_role: "observability_logging"
+    is_logging: true
+    pricing_service_code: "AmazonCloudWatch"
+    default_tf_type: "aws_cloudwatch_log_group"
+    default_cfn_type: "AWS::Logs::LogGroup"
+    iac_types: ["aws_cloudwatch_log_group", "AWS::Logs::LogGroup"]
+    classification_tags: ["cloudwatch", "cw_logs", "log_group", "log_destination", "logging", "downstream_iam_target"]
+
+  - id: "amazon-cloudwatch-alarm"
+    entry_id: "service:management-tools:amazon-cloudwatch#alarm"
+    slug: "cloudwatch-alarm"
+    aliases: ["alarm", "metric-alarm", "cloudwatch-metric-alarm"]
+    service_role: "alarm_monitoring"
+    is_logging: false
+    pricing_service_code: "AmazonCloudWatch"
+    default_tf_type: "aws_cloudwatch_metric_alarm"
+    default_cfn_type: "AWS::CloudWatch::Alarm"
+    iac_types: ["aws_cloudwatch_metric_alarm", "AWS::CloudWatch::Alarm"]
+    classification_tags: ["cw_alarm", "metric_alarm", "downstream_iam_target"]
+
+  - id: "aws-cloudtrail"
+    entry_id: "service:management-tools:aws-cloudtrail"
+    slug: "aws-cloudtrail"
+    aliases: ["cloudtrail"]
+    service_role: "observability_logging"
+    is_logging: true
+    pricing_service_code: "AWSCloudTrail"
+    default_tf_type: "aws_cloudtrail"
+    default_cfn_type: "AWS::CloudTrail::Trail"
+    classification_tags: ["cloudtrail", "logging"]
+
+  - id: "amazon-managed-grafana"
+    entry_id: "service:management-tools:amazon-managed-grafana"
+    slug: "amazon-managed-grafana"
+    aliases: ["managed-grafana", "grafana", "managed-service-for-grafana"]
+    service_role: "observability_logging"
+    pricing_service_code: "AmazonGrafana"
+    default_tf_type: "aws_grafana_workspace"
+    default_cfn_type: "AWS::Grafana::Workspace"
+    classification_tags: ["grafana"]
+
+  - id: "aws-systems-manager"
+    entry_id: "service:management-tools:aws-systems-manager"
+    slug: "aws-systems-manager"
+    aliases: ["ssm", "aws-ssm", "systems-manager", "parameter-store"]
+    service_role: "management_config"
+    pricing_service_code: "AWSSystemsManager"
+    default_tf_type: "aws_ssm_parameter"
+    default_cfn_type: "AWS::SSM::Parameter"
+    classification_tags: ["ssm", "secret_or_parameter", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 6.0
+      cold_start_enabled: false
+
+  - id: "aws-ssm-parameter"
+    entry_id: "service:management-tools:aws-systems-manager#parameter"
+    slug: "ssm-parameter"
+    aliases: ["ssm_parameter", "parameter-store", "parameter_store"]
+    service_role: "management_config"
+    pricing_service_code: "AWSSystemsManager"
+    default_tf_type: "aws_ssm_parameter"
+    default_cfn_type: "AWS::SSM::Parameter"
+    iac_types: ["aws_ssm_parameter", "AWS::SSM::Parameter"]
+    classification_tags: ["ssm", "ssm_parameter", "secret_or_parameter", "downstream_iam_target"]
+
+  - id: "aws-config"
+    entry_id: "service:management-tools:aws-config"
+    slug: "aws-config"
+    aliases: ["config"]
+    service_role: "management_config"
+    pricing_service_code: "AWSConfig"
+    default_tf_type: "aws_config_configuration_recorder"
+    default_cfn_type: "AWS::Config::ConfigurationRecorder"
+    classification_tags: ["config"]
+
+  - id: "aws-cloudformation"
+    entry_id: "service:management-tools:aws-cloudformation"
+    slug: "aws-cloudformation"
+    aliases: ["cloudformation", "cfn"]
+    service_role: "management_config"
+    default_tf_type: "aws_cloudformation_stack"
+    default_cfn_type: "AWS::CloudFormation::Stack"
+    classification_tags: ["cloudformation"]
+
+  - id: "aws-organizations"
+    entry_id: "service:management-tools:aws-organizations"
+    slug: "aws-organizations"
+    aliases: ["organizations"]
+    service_role: "management_config"
+    default_tf_type: "aws_organizations_organization"
+    classification_tags: ["organizations"]
+
+  - id: "aws-service-catalog"
+    entry_id: "service:management-tools:aws-service-catalog"
+    slug: "aws-service-catalog"
+    aliases: ["service-catalog"]
+    service_role: "management_config"
+    default_tf_type: "aws_servicecatalog_portfolio"
+    classification_tags: ["service_catalog"]
+
+  - id: "aws-appconfig"
+    entry_id: "service:management-tools:aws-appconfig"
+    slug: "aws-appconfig"
+    aliases: ["appconfig", "app-config"]
+    service_role: "management_config"
+    pricing_service_code: "AWSAppConfig"
+    default_tf_type: "aws_appconfig_application"
+    classification_tags: ["appconfig"]
+
+  - id: "amazon-opensearch-service"
+    entry_id: "service:analytics:amazon-opensearch-service"
+    slug: "amazon-opensearch-service"
+    aliases: ["opensearch", "elasticsearch"]
+    service_role: "observability_logging"
+    is_logging: true
+    is_stateful: true
+    pricing_service_code: "AmazonES"
+    default_tf_type: "aws_opensearch_domain"
+    default_cfn_type: "AWS::OpenSearchService::Domain"
+    classification_tags: ["opensearch", "logging", "downstream_iam_target"]
+
+  - id: "amazon-athena"
+    entry_id: "service:analytics:amazon-athena"
+    slug: "amazon-athena"
+    aliases: ["athena"]
+    service_role: "analytics"
+    pricing_service_code: "AmazonAthena"
+    default_tf_type: "aws_athena_workgroup"
+    default_cfn_type: "AWS::Athena::WorkGroup"
+    classification_tags: ["athena", "downstream_iam_target"]
+
+  - id: "amazon-kinesis"
+    entry_id: "service:analytics:amazon-kinesis"
+    slug: "amazon-kinesis"
+    aliases: ["kinesis"]
+    service_role: "analytics"
+    pricing_service_code: "AmazonKinesis"
+    default_tf_type: "aws_kinesis_stream"
+    default_cfn_type: "AWS::Kinesis::Stream"
+    classification_tags: ["kinesis", "stream_or_queue", "downstream_iam_target"]
+
+  - id: "amazon-kinesis-data-firehose"
+    entry_id: "service:analytics:amazon-kinesis-data-firehose"
+    slug: "amazon-kinesis-data-firehose"
+    aliases: ["firehose", "kinesis-firehose", "kinesis-data-firehose"]
+    service_role: "analytics"
+    pricing_service_code: "AmazonKinesisFirehose"
+    default_tf_type: "aws_kinesis_firehose_delivery_stream"
+    default_cfn_type: "AWS::KinesisFirehose::DeliveryStream"
+    classification_tags: ["firehose", "kinesis", "downstream_iam_target"]
+
+  - id: "amazon-msk"
+    entry_id: "service:analytics:amazon-msk"
+    slug: "amazon-msk"
+    aliases: ["msk", "amazon-managed-streaming-for-apache-kafka"]
+    service_role: "analytics"
+    pricing_service_code: "AmazonMSK"
+    classification_tags: ["msk", "stream_or_queue"]
+
+  - id: "amazon-emr"
+    entry_id: "service:analytics:amazon-emr"
+    slug: "amazon-emr"
+    aliases: ["emr"]
+    service_role: "analytics"
+    pricing_service_code: "ElasticMapReduce"
+    classification_tags: ["emr"]
+
+  - id: "aws-glue"
+    entry_id: "service:analytics:aws-glue"
+    slug: "aws-glue"
+    aliases: ["glue"]
+    service_role: "analytics"
+    pricing_service_code: "AWSGlue"
+    default_tf_type: "aws_glue_job"
+    default_cfn_type: "AWS::Glue::Job"
+    classification_tags: ["glue"]
+
+  - id: "aws-lake-formation"
+    entry_id: "service:analytics:aws-lake-formation"
+    slug: "aws-lake-formation"
+    aliases: ["lake-formation"]
+    service_role: "analytics"
+    default_tf_type: "aws_lakeformation_permissions"
+    classification_tags: ["lake_formation"]
+
+  - id: "aws-data-exchange"
+    entry_id: "service:analytics:aws-data-exchange"
+    slug: "aws-data-exchange"
+    aliases: ["data-exchange"]
+    service_role: "analytics"
+    default_tf_type: "aws_dataexchange_data_set"
+    classification_tags: ["data_exchange"]
+
+  - id: "amazon-bedrock"
+    entry_id: "service:artificial-intelligence:amazon-bedrock"
+    slug: "amazon-bedrock"
+    aliases: ["bedrock"]
+    service_role: "ai_ml"
+    is_ai_inference: true
+    pricing_service_code: "AmazonBedrock"
+    default_tf_type: "aws_bedrock_custom_model"
+    default_cfn_type: "AWS::Bedrock::Agent"
+    iac_types:
+      - "aws_bedrock_custom_model"
+      - "aws_bedrock_inference_profile"
+      - "aws_bedrock_agent_agent"
+      - "aws_bedrock_knowledge_base"
+      - "aws_bedrockagent_agent"
+      - "aws_bedrockagent_knowledge_base"
+      - "AWS::Bedrock::Agent"
+      - "AWS::Bedrock::KnowledgeBase"
+      - "AWS::Bedrock::ApplicationInferenceProfile"
+    classification_tags: ["bedrock", "ai_inference", "downstream_iam_target"]
+    default_simulation_profile:
+      latency_ms: 320.0
+      cold_start_enabled: false
+      concurrency_limit: 50
+      queue_max_depth: 32
+      requests_per_second: 50.0
+
+  - id: "amazon-bedrock-guardrail"
+    entry_id: "service:artificial-intelligence:amazon-bedrock#guardrail"
+    slug: "bedrock-guardrail"
+    aliases: ["bedrock_guardrail", "guardrail"]
+    service_role: "ai_guardrail"
+    is_ai_inference: false
+    default_tf_type: "aws_bedrock_guardrail"
+    default_cfn_type: "AWS::Bedrock::Guardrail"
+    iac_types: ["aws_bedrock_guardrail", "AWS::Bedrock::Guardrail"]
+    classification_tags: ["bedrock_guardrail"]
+
+  - id: "amazon-sagemaker"
+    entry_id: "service:artificial-intelligence:amazon-sagemaker"
+    slug: "amazon-sagemaker"
+    aliases: ["sagemaker"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonSageMaker"
+    default_tf_type: "aws_sagemaker_notebook_instance"
+    default_cfn_type: "AWS::SageMaker::NotebookInstance"
+    classification_tags: ["sagemaker", "downstream_iam_target"]
+
+  - id: "amazon-rekognition"
+    entry_id: "service:artificial-intelligence:amazon-rekognition"
+    slug: "amazon-rekognition"
+    aliases: ["rekognition"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonRekognition"
+    classification_tags: ["rekognition", "downstream_iam_target"]
+
+  - id: "amazon-comprehend"
+    entry_id: "service:artificial-intelligence:amazon-comprehend"
+    slug: "amazon-comprehend"
+    aliases: ["comprehend"]
+    service_role: "ai_ml"
+    pricing_service_code: "Comprehend"
+    classification_tags: ["comprehend", "downstream_iam_target"]
+
+  - id: "amazon-textract"
+    entry_id: "service:artificial-intelligence:amazon-textract"
+    slug: "amazon-textract"
+    aliases: ["textract"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonTextract"
+    classification_tags: ["textract", "downstream_iam_target"]
+
+  - id: "amazon-polly"
+    entry_id: "service:artificial-intelligence:amazon-polly"
+    slug: "amazon-polly"
+    aliases: ["polly"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonPolly"
+    classification_tags: ["polly", "downstream_iam_target"]
+
+  - id: "amazon-transcribe"
+    entry_id: "service:artificial-intelligence:amazon-transcribe"
+    slug: "amazon-transcribe"
+    aliases: ["transcribe"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonTranscribe"
+    classification_tags: ["transcribe", "downstream_iam_target"]
+
+  - id: "amazon-translate"
+    entry_id: "service:artificial-intelligence:amazon-translate"
+    slug: "amazon-translate"
+    aliases: ["translate"]
+    service_role: "ai_ml"
+    pricing_service_code: "AmazonTranslate"
+    classification_tags: ["translate", "downstream_iam_target"]
+
+  - id: "aws-codebuild"
+    entry_id: "service:developer-tools:aws-codebuild"
+    slug: "aws-codebuild"
+    aliases: ["codebuild", "code-build"]
+    service_role: "developer_tools"
+    pricing_service_code: "CodeBuild"
+    default_tf_type: "aws_codebuild_project"
+    default_cfn_type: "AWS::CodeBuild::Project"
+    classification_tags: ["codebuild"]
+
+  - id: "aws-codecommit"
+    entry_id: "service:developer-tools:aws-codecommit"
+    slug: "aws-codecommit"
+    aliases: ["codecommit", "code-commit"]
+    service_role: "developer_tools"
+    pricing_service_code: "AWSCodeCommit"
+    default_tf_type: "aws_codecommit_repository"
+    default_cfn_type: "AWS::CodeCommit::Repository"
+    classification_tags: ["codecommit"]
+
+  - id: "aws-codedeploy"
+    entry_id: "service:developer-tools:aws-codedeploy"
+    slug: "aws-codedeploy"
+    aliases: ["codedeploy"]
+    service_role: "developer_tools"
+    pricing_service_code: "CodeDeploy"
+    classification_tags: ["codedeploy"]
+
+  - id: "aws-codepipeline"
+    entry_id: "service:developer-tools:aws-codepipeline"
+    slug: "aws-codepipeline"
+    aliases: ["codepipeline", "code-pipeline"]
+    service_role: "developer_tools"
+    pricing_service_code: "CodePipeline"
+    default_tf_type: "aws_codepipeline"
+    default_cfn_type: "AWS::CodePipeline::Pipeline"
+    classification_tags: ["codepipeline"]
+
+  - id: "aws-x-ray"
+    entry_id: "service:developer-tools:aws-x-ray"
+    slug: "aws-x-ray"
+    aliases: ["xray", "x-ray"]
+    service_role: "observability_logging"
+    pricing_service_code: "AWSXRay"
+    classification_tags: ["xray"]
+
+  - id: "aws-tools-and-sdks"
+    entry_id: "service:developer-tools:aws-tools-and-sdks"
+    slug: "aws-tools-and-sdks"
+    aliases: ["sdk", "aws-sdk", "tools-and-sdks"]
+    service_role: "developer_tools"
+    classification_tags: ["sdk"]
+
+  - id: "aws-amplify"
+    entry_id: "service:front-end-web-mobile:aws-amplify"
+    slug: "aws-amplify"
+    aliases: ["amplify"]
+    service_role: "edge_network"
+    pricing_service_code: "AWSAmplify"
+    default_tf_type: "aws_amplify_app"
+    default_cfn_type: "AWS::Amplify::App"
+    classification_tags: ["amplify"]
+
+  - id: "amazon-quick"
+    entry_id: "service:business-applications:amazon-quick"
+    slug: "amazon-quick"
+    aliases: ["quicksight", "amazon-quicksight", "quick"]
+    service_role: "analytics"
+    pricing_service_code: "AmazonQuickSight"
+    default_tf_type: "aws_quicksight_data_source"
+    classification_tags: ["quicksight"]
+
+  - id: "amazon-simple-email-service"
+    entry_id: "service:business-applications:amazon-simple-email-service"
+    slug: "amazon-simple-email-service"
+    aliases: ["ses", "simple-email-service"]
+    service_role: "notification"
+    pricing_service_code: "AmazonSES"
+    default_tf_type: "aws_ses_domain_identity"
+    classification_tags: ["ses", "downstream_iam_target"]
+
+  - id: "aws-chatbot"
+    entry_id: "service:business-applications:aws-chatbot"
+    slug: "aws-chatbot"
+    aliases: ["chatbot"]
+    service_role: "notification"
+    default_tf_type: "aws_chatbot_slack_channel_configuration"
+    classification_tags: ["chatbot"]
+
+  - id: "aws-cost-and-usage-report"
+    entry_id: "service:cloud-financial-management:aws-cost-and-usage-report"
+    slug: "aws-cost-and-usage-report"
+    aliases: ["cur", "cost-and-usage-report"]
+    service_role: "management_config"
+    default_tf_type: "aws_cur_report_definition"
+    classification_tags: ["cur"]
+
+  - id: "amazon-gamelift"
+    entry_id: "service:games:amazon-gamelift"
+    slug: "amazon-gamelift"
+    aliases: ["gamelift"]
+    service_role: "compute"
+    pricing_service_code: "AmazonGameLift"
+    default_tf_type: "aws_gamelift_fleet"
+    classification_tags: ["gamelift"]
+
+  - id: "aws-iot-core"
+    entry_id: "service:internet-of-things:aws-iot-core"
+    slug: "aws-iot-core"
+    aliases: ["iot-core", "aws-iot"]
+    service_role: "iot"
+    pricing_service_code: "AWSIoT"
+    default_tf_type: "aws_iot_topic_rule"
+    classification_tags: ["iot_core"]
+
+  - id: "aws-iot-sitewise"
+    entry_id: "service:internet-of-things:aws-iot-sitewise"
+    slug: "aws-iot-sitewise"
+    aliases: ["sitewise"]
+    service_role: "iot"
+    pricing_service_code: "AWSIoTSiteWise"
+    default_tf_type: "aws_iotsitewise_asset_model"
+    classification_tags: ["iot_sitewise"]
+
+  - id: "aws-iot-twinmaker"
+    entry_id: "service:internet-of-things:aws-iot-twinmaker"
+    slug: "aws-iot-twinmaker"
+    aliases: ["twinmaker"]
+    service_role: "iot"
+    pricing_service_code: "AWSIoTTwinMaker"
+    default_tf_type: "aws_iottwinmaker_workspace"
+    classification_tags: ["iot_twinmaker"]
+
+  - id: "aws-database-migration-service"
+    entry_id: "service:migration-modernization:aws-database-migration-service"
+    slug: "aws-database-migration-service"
+    aliases: ["dms", "database-migration-service", "data-migration-service"]
+    service_role: "migration"
+    pricing_service_code: "AWSDatabaseMigrationSvc"
+    default_tf_type: "aws_dms_replication_instance"
+    classification_tags: ["dms"]
+
+  - id: "aws-datasync"
+    entry_id: "service:migration-modernization:aws-datasync"
+    slug: "aws-datasync"
+    aliases: ["datasync"]
+    service_role: "migration"
+    pricing_service_code: "AWSDataSync"
+    default_tf_type: "aws_datasync_task"
+    classification_tags: ["datasync"]
+
+  - id: "aws-transfer-family"
+    entry_id: "service:migration-modernization:aws-transfer-family"
+    slug: "aws-transfer-family"
+    aliases: ["transfer-family", "sftp"]
+    service_role: "migration"
+    pricing_service_code: "AWSTransfer"
+    default_tf_type: "aws_transfer_server"
+    classification_tags: ["transfer_family"]
+
+  - id: "general-users"
+    entry_id: "resource:general-icons:users"
+    slug: "users"
+    aliases: ["user", "client", "clients"]
+    service_role: "actor"
+    is_actor: true
+    fallback_role: "actor"
+    classification_tags: ["actor", "users"]
+
+  - id: "general-alert"
+    entry_id: "resource:general-icons:alert"
+    slug: "alert"
+    aliases: []
+    service_role: "external"
+    fallback_role: "badge"
+    classification_tags: ["alert"]
+
+  - id: "general-sdk"
+    entry_id: "resource:general-icons:sdk"
+    slug: "sdk"
+    aliases: []
+    service_role: "developer_tools"
+    fallback_role: "badge"
+    classification_tags: ["sdk"]

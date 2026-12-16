@@ -285,7 +285,7 @@ fn c3_1_server_handoff_open_proposals_and_anti_spoof_guards() -> TestResult {
         doc.meta.id = "demo".to_string();
         doc.document_revision = 0;
         let now = now_secs()?;
-        container.services.save_document(
+        container.services.document_commands().save_document(
             None,
             &doc,
             &ApprovalActor::CliUser,
@@ -298,7 +298,8 @@ fn c3_1_server_handoff_open_proposals_and_anti_spoof_guards() -> TestResult {
         patched.meta.title = "Patched Demo".to_string();
         container
             .services
-            .runtime_runs
+            .proposal_workflow()
+            .dispatch()
             .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
                 proposal_id: "p1".to_string(),
                 document_id: "demo".to_string(),

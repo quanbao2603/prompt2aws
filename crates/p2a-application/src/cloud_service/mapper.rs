@@ -8,13 +8,15 @@ use p2a_ports::{CloudTargetKind, DiscoveredGraph, DiscoveredResource};
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
     ArchitecturePage, AwsRefSource, AwsResourceRef, CatalogRef, Container, ContainerKind,
-    DocumentMeta, Edge, EdgeDirection, EdgeRelation, FlowDirection, Node, NodeKind, Topology,
+    DocumentMeta, Edge, EdgeDirection, EdgeRelation, FlowDirection, Node, Topology,
 };
 use p2a_schema::profiles::DocumentProfiles;
 use p2a_schema::{
     canonicalize_document, ArchitectureDocument, AWS_CATALOG_ID, CURRENT_SCHEMA_VERSION,
     CURRENT_SPEC_REVISION,
 };
+
+use super::catalog_lookup::{resolve_mapping_and_entry, resolve_node_kind, resolve_node_parent};
 
 struct IdAllocator {
     used_ids: BTreeSet<String>,
@@ -42,14 +44,14 @@ impl IdAllocator {
     }
 }
 
-struct MappingScope<'a> {
-    aws_source: AwsRefSource,
-    cloud_id: String,
-    region_id: String,
-    vpc_map: BTreeMap<String, String>,
-    subnet_map: BTreeMap<String, String>,
-    res_id_to_canonical: BTreeMap<String, String>,
-    registry: &'a CatalogRegistry,
+pub(super) struct MappingScope<'a> {
+    pub(super) aws_source: AwsRefSource,
+    pub(super) cloud_id: String,
+    pub(super) region_id: String,
+    pub(super) vpc_map: BTreeMap<String, String>,
+    pub(super) subnet_map: BTreeMap<String, String>,
+    pub(super) res_id_to_canonical: BTreeMap<String, String>,
+    pub(super) registry: &'a CatalogRegistry,
 }
 
 /// Pure, deterministic 4-level mapper (`AwsCloud -> Region -> VPC -> Public/Private Subnet -> Nodes`)
@@ -214,11 +216,7 @@ fn map_service_node(
         .res_id_to_canonical
         .insert(r.resource_id.clone(), nid.clone());
 
-    let resolved_entry = r
-        .catalog_entry_id
-        .as_deref()
-        .and_then(|eid| scope.registry.get(eid))
-        .or_else(|| scope.registry.resolve_alias(&r.resource_kind));
+    let (kind_mapping, resolved_entry) = resolve_mapping_and_entry(r, scope.registry);
 
     let catalog_ref = match resolved_entry {
         Some(entry) => Some(CatalogRef {
@@ -238,12 +236,8 @@ fn map_service_node(
         }
     };
 
-    let parent = resolve_node_parent(r, scope);
-    let kind = match r.resource_kind.as_str() {
-        "rds" | "aurora" | "dynamodb" | "neptune" => NodeKind::Database,
-        "sqs" | "sns" => NodeKind::Queue,
-        _ => NodeKind::Service,
-    };
+    let parent = resolve_node_parent(r, kind_mapping, resolved_entry, scope);
+    let kind = resolve_node_kind(r, kind_mapping, resolved_entry, scope.registry);
 
     let mut custom_data = BTreeMap::new();
     if catalog_ref.is_none() {
@@ -267,24 +261,6 @@ fn map_service_node(
         simulation: None,
         aws_ref: Some(build_aws_ref(r, scope.aws_source)),
         custom_data,
-    }
-}
-
-fn resolve_node_parent(r: &DiscoveredResource, scope: &MappingScope<'_>) -> Option<String> {
-    let is_global = r.resource_kind == "cloudfront" || r.resource_kind == "route53";
-    let is_regional_outside_vpc =
-        matches!(r.resource_kind.as_str(), "s3" | "dynamodb" | "sqs" | "sns");
-
-    if is_global {
-        Some(scope.cloud_id.clone())
-    } else if is_regional_outside_vpc {
-        Some(scope.region_id.clone())
-    } else if let Some(sub) = r.subnet_id.as_deref().and_then(|s| scope.subnet_map.get(s)) {
-        Some(sub.clone())
-    } else if let Some(vpc) = r.vpc_id.as_deref().and_then(|v| scope.vpc_map.get(v)) {
-        Some(vpc.clone())
-    } else {
-        Some(scope.region_id.clone())
     }
 }
 

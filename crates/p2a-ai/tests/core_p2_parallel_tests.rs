@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use p2a_ai::healer::{MonotonicBudgetTracker, MonotonicClock, SemanticHealConfig};
+use p2a_ai::healer::{MonotonicBudgetTracker, SemanticHealConfig};
 use p2a_ai::long_spec::analyzer::{analyze_spec, LongSpecMode};
 use p2a_ai::long_spec::blueprint::{
     ArchitectureBlueprint, LongSpecProvenance, PlannedPage, RequirementPriority, SpecRequirement,
@@ -16,9 +16,9 @@ use p2a_ai::long_spec::planner::{synthesize_blueprint_pages, PlannerInput};
 use p2a_ai::{AiError, NoopProgressSink};
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AtomicCancelFlag, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, AtomicCancelFlag, BoxFuture, CancellationCheck, FixedClock, NetworkState,
+    NeverCancelled, PortError, TokenUsage,
 };
 use serde_json::json;
 
@@ -143,6 +143,7 @@ impl AiProviderPort for YieldOncePageProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -150,9 +151,10 @@ impl AiProviderPort for YieldOncePageProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         if cancel.is_cancelled() {
@@ -222,7 +224,7 @@ fn planner_synthesizes_pages_with_bounded_parallelism_and_preserves_order() -> T
         None,
     );
     let mut tracker = MonotonicBudgetTracker::new(budget);
-    let clock = MonotonicClock::from_fn(|| 10);
+    let clock = FixedClock::new(10, 0);
     let provider = YieldOncePageProvider::new();
 
     let (doc, _warnings) = poll_to_completion(
@@ -289,7 +291,7 @@ fn planner_parallel_synthesis_respects_cancellation() -> TestResult {
         None,
     );
     let mut tracker = MonotonicBudgetTracker::new(budget);
-    let clock = MonotonicClock::from_fn(|| 10);
+    let clock = FixedClock::new(10, 0);
     let cancel = AtomicCancelFlag::new();
     cancel.cancel();
 

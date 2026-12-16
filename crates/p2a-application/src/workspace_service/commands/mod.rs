@@ -1,23 +1,37 @@
-//! Layout & semantic topology mutation commands and approval-token signing for `WorkspaceDocumentService`.
+//! Layout & semantic topology canvas mutation commands (`CanvasEditService`, `S2-3`).
 
 mod atomic_ops;
 mod patch_ops;
 
-pub(super) use patch_ops::count_container_descendants;
+pub(crate) use patch_ops::count_container_descendants;
 
-use p2a_ports::{
-    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, PortError,
-};
+use p2a_ports::{ApprovalActor, PortError};
 use p2a_schema::{
     apply_layout_patch, canonicalize_document, fingerprint_full, fingerprint_topology, LayoutPatch,
     PatchApplyOutcome,
 };
-use sha2::{Digest, Sha256};
 
-use super::{ApplyLayoutCommandResult, WorkspaceDocumentService};
+use super::{ApplyLayoutCommandResult, DocumentLifecycleService};
 use crate::ApplicationError;
 
-impl<'a> WorkspaceDocumentService<'a> {
+/// Narrow single-responsibility application service owning manual canvas edits, atomic
+/// additions/reparenting/duplication, auto-layout, and topology/layout commands (`S2-3`).
+#[derive(Clone)]
+pub struct CanvasEditService<'a> {
+    pub(super) lifecycle: DocumentLifecycleService<'a>,
+}
+
+impl std::fmt::Debug for CanvasEditService<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CanvasEditService").finish()
+    }
+}
+
+impl<'a> CanvasEditService<'a> {
+    pub fn new(lifecycle: DocumentLifecycleService<'a>) -> Self {
+        Self { lifecycle }
+    }
+
     /// Applies a `LayoutPatch` to a stored document using optimistic concurrency.
     /// Guarantees `topology_fingerprint` never changes (`AGENTS.md` §5.2).
     pub fn apply_layout_command(
@@ -28,9 +42,12 @@ impl<'a> WorkspaceDocumentService<'a> {
         actor: &ApprovalActor,
         now_epoch_secs: u64,
     ) -> Result<ApplyLayoutCommandResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let Some(current) = self
-            .docs
+            .lifecycle
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -75,61 +92,21 @@ impl<'a> WorkspaceDocumentService<'a> {
 
         next_doc.document_revision = current.document_revision.saturating_add(1);
         let next_doc = canonicalize_document(&next_doc);
-        let (summary, version) = self.commit_validated_document_internal(
-            Some(expected_revision),
-            &next_doc,
-            actor,
-            "Layout override update",
-            "save_document",
-            None,
-            now_epoch_secs,
+        let (summary, version) = self.lifecycle.commit_validated_document_internal(
+            crate::workspace_service::ValidatedDocumentCommitRequest {
+                expected_revision: Some(expected_revision),
+                doc: &next_doc,
+                actor,
+                summary: "Layout override update",
+                audit_action: "save_document",
+                audit_details: None,
+                now_epoch_secs,
+            },
         )?;
         Ok(ApplyLayoutCommandResult {
             document: next_doc,
             summary,
             version,
         })
-    }
-
-    /// Mints and cryptographically signs an `ApprovalToken` for an arbitrary gated workspace action
-    /// (e.g., `RestoreVersion`, `DeleteContainerWithChildren`, `DeleteNodeWithEdges`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn issue_signed_action_token(
-        proposal_id: &str,
-        action: ApprovalAction,
-        actor: ApprovalActor,
-        document_id: &str,
-        expected_revision: u64,
-        topology_fingerprint: &str,
-        now_epoch_secs: u64,
-        ttl_secs: u64,
-        nonce: String,
-        verifier: &dyn ApprovalTokenVerifierPort,
-    ) -> Result<ApprovalToken, ApplicationError> {
-        let mut h = Sha256::new();
-        h.update(b"tok|");
-        h.update(proposal_id.as_bytes());
-        h.update(b"|");
-        h.update(action.as_str().as_bytes());
-        h.update(b"|");
-        h.update(actor.audit_label().as_bytes());
-        h.update(b"|");
-        h.update(nonce.as_bytes());
-        let short: String = hex::encode(h.finalize()).chars().take(16).collect();
-        let ttl = ttl_secs.clamp(60, 86_400);
-        let mut token = ApprovalToken {
-            token_id: format!("tok_{short}"),
-            proposal_id: proposal_id.to_string(),
-            action: action.as_str().to_string(),
-            actor,
-            document_id: document_id.to_string(),
-            expected_revision,
-            topology_fingerprint: topology_fingerprint.to_string(),
-            expires_at_epoch_secs: now_epoch_secs.saturating_add(ttl),
-            nonce,
-            signature: None,
-        };
-        verifier.sign_token(&mut token)?;
-        Ok(token)
     }
 }

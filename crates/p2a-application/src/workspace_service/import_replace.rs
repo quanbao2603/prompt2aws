@@ -1,36 +1,35 @@
-//! Validated create/replace document import use case for `WorkspaceDocumentService` (`CLI-2` / `MCP-1`).
+//! Validated create/replace document import use case for [`DocumentLifecycleService`] (`CLI-2` / `MCP-1`).
 
-use p2a_ports::{
-    ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, DocumentSummary,
-    DocumentVersionSummary, PortError,
-};
+use p2a_ports::{ApprovalActor, DocumentSummary, DocumentVersionSummary, PortError};
 use p2a_schema::{
-    canonicalize_document, check_document_limits, fingerprint_topology, ArchitectureDocument,
-    DocumentLimits, ValidationReport,
+    canonicalize_document, check_document_limits, fingerprint_topology, DocumentLimits,
+    ValidationReport,
 };
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
 use super::destructive_diff::compute_destructive_diff;
-use super::{AtomicCommitSpec, WorkspaceDocumentService};
-use crate::catalog_service::CatalogService;
+use super::save_replace::DestructiveSavePolicyRequest;
+use super::{AtomicCommitSpec, DocumentLifecycleService, ImportOrReplaceDocumentRequest};
 use crate::ApplicationError;
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> DocumentLifecycleService<'a> {
     /// Validates `doc` against `catalog` and `DocumentLimits`, enforces human-only overwrite
     /// policy, CAS revision rules, and destructive `ApprovalToken` + `PolicyPort` enforcement
     /// when replacing an existing document destructively.
-    #[allow(clippy::too_many_arguments)]
     pub fn import_or_replace_document(
         &self,
-        catalog: &CatalogService,
-        mut doc: ArchitectureDocument,
-        expected_revision: Option<u64>,
-        actor: &ApprovalActor,
-        summary: &str,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: ImportOrReplaceDocumentRequest<'_>,
     ) -> Result<(DocumentSummary, DocumentVersionSummary, ValidationReport), ApplicationError> {
+        let ImportOrReplaceDocumentRequest {
+            catalog,
+            mut doc,
+            expected_revision,
+            actor,
+            summary,
+            approval_token,
+            verifier,
+            now_epoch_secs,
+        } = req;
         let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         if expected_revision.is_some()
             && matches!(
@@ -60,7 +59,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             }
             Some(exp_rev) => {
                 let Some(existing) = self
-                    .docs
+                    .doc_reads
                     .get_document(&doc_id)
                     .map_err(ApplicationError::Port)?
                 else {
@@ -81,17 +80,17 @@ impl<'a> WorkspaceDocumentService<'a> {
                 }
                 let (diff, actions) = compute_destructive_diff(&cur_canonical, &pre_canonical);
                 if diff.is_destructive {
-                    self.enforce_destructive_save_policy(
-                        &doc_id,
-                        exp_rev,
-                        &actual_fp,
-                        &actions,
-                        &diff,
+                    self.enforce_destructive_save_policy(DestructiveSavePolicyRequest {
+                        document_id: &doc_id,
+                        expected_revision: exp_rev,
+                        current_topo_fp: &actual_fp,
+                        actions: &actions,
+                        diff: &diff,
                         actor,
                         approval_token,
                         verifier,
                         now_epoch_secs,
-                    )?;
+                    })?;
                 }
                 doc.document_revision = exp_rev.saturating_add(1);
             }

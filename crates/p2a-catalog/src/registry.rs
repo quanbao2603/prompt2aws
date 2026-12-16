@@ -6,6 +6,8 @@ use p2a_schema::catalog::{
 };
 
 use crate::acronym::display_name;
+use crate::descriptor_index::DescriptorIndex;
+use crate::descriptors::embedded_descriptor_document;
 use crate::error::{catalog_error_codes, CatalogError};
 use crate::rules::{compute_uncovered_services, FallbackRule, ResolvedRule, RuleCoverageStatus};
 
@@ -44,6 +46,7 @@ pub struct CatalogRegistry {
     by_id: BTreeMap<String, usize>,
     pub(crate) by_slug: BTreeMap<String, Vec<usize>>,
     pub(crate) by_aka: BTreeMap<String, Vec<usize>>,
+    pub(crate) descriptors: DescriptorIndex,
 }
 
 impl CatalogRegistry {
@@ -117,6 +120,7 @@ impl CatalogRegistry {
             by_id,
             by_slug,
             by_aka,
+            descriptors: DescriptorIndex::from_embedded_or_empty(),
         })
     }
 
@@ -132,7 +136,10 @@ impl CatalogRegistry {
             });
         }
         let rules = Self::parse_curated_rules_yaml(crate::EMBEDDED_CURATED_RULES_YAML)?;
-        Self::from_parts(catalog, rules, CatalogAssetMode::MetadataOnly)
+        let desc_doc = embedded_descriptor_document()?;
+        let mut reg = Self::from_parts(catalog, rules, CatalogAssetMode::MetadataOnly)?;
+        reg.descriptors = DescriptorIndex::from_document(desc_doc);
+        Ok(reg)
     }
 
     pub fn catalog(&self) -> &GeneratedCatalog {

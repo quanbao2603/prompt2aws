@@ -1,15 +1,15 @@
 //! Opt-in workspace repair actions for `prompt2aws doctor --fix` (`P2-2`).
 //!
 //! Strictly requires explicit `--yes` or interactive TTY confirmation; delegates all FS
-//! creation/deletion through `CliRuntime` and `composition_profiles` (Gate 4A compliant).
+//! creation/deletion through `CliOutputWriter` and `composition_profiles` (Gate 4A compliant).
 
 use p2a_application::{
     LoopbackRuntimeDescriptor, MAX_RUNTIME_DESCRIPTOR_BYTES, RUNTIME_DESCRIPTOR_REL_PATH,
 };
 
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::CliFailure;
-use crate::composition::{resolve_default_icon_cache_dir, CliRuntime};
+use crate::composition::{resolve_default_icon_cache_dir, CliOutputWriter, CliReadAccess};
 use crate::composition_profiles::ensure_dir_no_symlink;
 
 #[derive(Debug, Default)]
@@ -19,7 +19,8 @@ pub struct DoctorFixReport {
 }
 
 pub fn run_doctor_fix(
-    ro: &CliRuntime,
+    ro: &dyn CliReadAccess,
+    writer: &CliOutputWriter,
     yes: bool,
     offline_ready: bool,
 ) -> Result<DoctorFixReport, CliFailure> {
@@ -53,7 +54,7 @@ pub fn run_doctor_fix(
                 Err(_) => Some("malformed descriptor JSON"),
             };
             if let Some(reason) = stale_reason {
-                if ro.remove_workspace_cli_config(RUNTIME_DESCRIPTOR_REL_PATH)? {
+                if writer.remove_workspace_cli_config(RUNTIME_DESCRIPTOR_REL_PATH)? {
                     report.repairs.push(format!(
                         "removed stale '{RUNTIME_DESCRIPTOR_REL_PATH}' ({reason})"
                     ));
@@ -66,7 +67,7 @@ pub fn run_doctor_fix(
         }
         Ok(None) => {}
         Err(_) => {
-            if ro.remove_workspace_cli_config(RUNTIME_DESCRIPTOR_REL_PATH)? {
+            if writer.remove_workspace_cli_config(RUNTIME_DESCRIPTOR_REL_PATH)? {
                 report.repairs.push(format!(
                     "removed unreadable '{RUNTIME_DESCRIPTOR_REL_PATH}'"
                 ));

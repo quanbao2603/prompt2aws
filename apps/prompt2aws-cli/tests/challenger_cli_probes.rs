@@ -374,7 +374,8 @@ fn challenger_cli_drift_source_stale_and_non_terraform_sync_apply_unsupported() 
     for (idx, skind) in ["cloudformation", "cdk"].iter().enumerate() {
         let non_tf_pid = format!("prop_drift_nontf_{idx}");
         services
-            .runtime_runs
+            .proposal_workflow()
+            .records()
             .save_run(&RuntimeRunRecord {
                 run_id: non_tf_pid.clone(),
                 document_id: "drift-doc".to_string(),
@@ -437,6 +438,7 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
     let existing = canonicalize_document(&existing);
 
     services
+        .document_commands()
         .save_document(
             None,
             &existing,
@@ -475,6 +477,7 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 32_768,
                 max_output_tokens: 4_096,
                 network_state: NetworkState::LocalOnly,
@@ -508,7 +511,7 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
     };
 
     services
-        .runtime_runs
+        .ai_architect()
         .save_long_spec_preview_with_actor(
             &preview,
             Some(&ApprovalActor::McpAgent {
@@ -520,18 +523,20 @@ fn challenger_long_spec_preview_starter_rev0_conflict_on_existing_doc() {
 
     // SPEC §3.2: starter base_document_revision == 0 commits with expected_rev = None
     // (MUST fail with Conflict if target document already exists; NEVER silently treat starter rev 0 as live base!)
-    let res = services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: "prop_ls_existing_rev0".to_string(),
-        document_id: Some("existing-rev0-doc".to_string()),
-        decision: McpProposalDecision::ApproveAndCommit {
-            approval_token: None,
-            fallback_nonce: Some("human-nonce-1".to_string()),
-        },
-        reviewer_actor: ApprovalActor::CliUser,
-        expected_document_revision: None,
-        expected_state_revision: Some(0),
-        now_epoch_secs: now + 1,
-    });
+    let res = services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: "prop_ls_existing_rev0".to_string(),
+            document_id: Some("existing-rev0-doc".to_string()),
+            decision: McpProposalDecision::ApproveAndCommit {
+                approval_token: None,
+                fallback_nonce: Some("human-nonce-1".to_string()),
+            },
+            reviewer_actor: ApprovalActor::CliUser,
+            expected_document_revision: None,
+            expected_state_revision: Some(0),
+            now_epoch_secs: now + 1,
+        });
     assert!(
         matches!(
             res,
@@ -562,13 +567,14 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
 
     // Verify save_profile rejects URL with embedded userinfo/query (`MODEL_INVALID_URL`),
     // and clean profile is returned safely via p2a_list_model_profiles.
-    let bad_url_res = services.models.save_profile(
+    let bad_url_res = services.auth_model().save_profile(
         p2a_application::SaveModelProfileRequest {
             id: Some("prof_bad_url".to_string()),
             provider_preset: "custom".to_string(),
@@ -587,7 +593,7 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
     assert!(bad_url_res.is_err());
 
     services
-        .models
+        .auth_model()
         .save_profile(
             p2a_application::SaveModelProfileRequest {
                 id: Some("prof_clean".to_string()),
@@ -605,7 +611,7 @@ fn challenger_mcp_protocol_batch_budget_leaks_and_zero_mutation_probes() {
         .unwrap_or_else(|| unreachable!());
 
     // Seed audit event with nested nonce / token_nonce / approval_binding / secret sentinel
-    let _ = services.record_audit_event(
+    let _ = services.workspace_policy().record_audit_event(
         Some(&doc.meta.id),
         &ApprovalActor::CliUser,
         "test_audit",
@@ -838,6 +844,7 @@ fn challenger_mcp_get_proposal_exposes_paginated_section_for_mcp_proposal() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -924,6 +931,7 @@ fn challenger_mcp_workspace_flag_derives_db_path_when_db_omitted() {
         .unwrap_or_else(|| unreachable!());
     doc.meta.id = "ws_derived_unique_doc".to_string();
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());

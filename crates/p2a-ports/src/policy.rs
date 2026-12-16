@@ -187,6 +187,31 @@ pub struct ApprovalToken {
     pub signature: Option<String>,
 }
 
+/// Request parameters for [`ApprovalToken::verify_binding`].
+#[derive(Debug, Clone, Copy)]
+pub struct VerifyTokenBindingRequest<'a> {
+    pub proposal_id: &'a str,
+    pub action: &'a str,
+    pub actor: &'a ApprovalActor,
+    pub document_id: &'a str,
+    pub expected_revision: u64,
+    pub topology_fingerprint: &'a str,
+    pub now_epoch_secs: u64,
+}
+
+/// Request parameters for [`ApprovalTokenVerifierPort::verify_and_consume`].
+#[derive(Debug, Clone, Copy)]
+pub struct VerifyApprovalTokenRequest<'a> {
+    pub token: &'a ApprovalToken,
+    pub expected_proposal_id: &'a str,
+    pub expected_action: ApprovalAction,
+    pub expected_actor: &'a ApprovalActor,
+    pub expected_doc_id: &'a str,
+    pub expected_revision: u64,
+    pub expected_fingerprint: &'a str,
+    pub now_epoch_secs: u64,
+}
+
 impl ApprovalToken {
     /// Deterministic canonical signing string over all security-bound fields of this token.
     pub fn canonical_signing_payload(&self) -> String {
@@ -206,42 +231,34 @@ impl ApprovalToken {
 
     /// Verifies that this token matches the exact proposal, document revision,
     /// topology fingerprint, action, actor, and has not expired.
-    #[allow(clippy::too_many_arguments)]
-    pub fn verify_binding(
-        &self,
-        proposal_id: &str,
-        action: &str,
-        actor: &ApprovalActor,
-        document_id: &str,
-        expected_revision: u64,
-        topology_fingerprint: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(), PortError> {
-        if self.proposal_id.trim().is_empty() || self.proposal_id != proposal_id {
+    pub fn verify_binding(&self, req: &VerifyTokenBindingRequest<'_>) -> Result<(), PortError> {
+        if self.proposal_id.trim().is_empty() || self.proposal_id != req.proposal_id {
             return Err(PortError::policy_denied(format!(
-                "approval token proposal_id mismatch (expected '{proposal_id}')"
+                "approval token proposal_id mismatch (expected '{}')",
+                req.proposal_id
             )));
         }
-        if self.action != action {
+        if self.action != req.action {
             return Err(PortError::policy_denied(format!(
-                "approval token action mismatch (expected '{action}')"
+                "approval token action mismatch (expected '{}')",
+                req.action
             )));
         }
-        if &self.actor != actor {
+        if &self.actor != req.actor {
             return Err(PortError::policy_denied("approval token actor mismatch"));
         }
-        if self.document_id != document_id {
+        if self.document_id != req.document_id {
             return Err(PortError::policy_denied(
                 "approval token document_id mismatch",
             ));
         }
-        if self.expected_revision != expected_revision {
+        if self.expected_revision != req.expected_revision {
             return Err(PortError::policy_denied(format!(
-                "approval token expected_revision mismatch (expected {expected_revision}, got {})",
-                self.expected_revision
+                "approval token expected_revision mismatch (expected {}, got {})",
+                req.expected_revision, self.expected_revision
             )));
         }
-        if self.topology_fingerprint != topology_fingerprint {
+        if self.topology_fingerprint != req.topology_fingerprint {
             return Err(PortError::policy_denied(
                 "approval token topology_fingerprint mismatch",
             ));
@@ -251,7 +268,7 @@ impl ApprovalToken {
                 "approval token nonce must not be empty",
             ));
         }
-        if now_epoch_secs >= self.expires_at_epoch_secs {
+        if req.now_epoch_secs >= self.expires_at_epoch_secs {
             return Err(PortError::policy_denied("approval token has expired"));
         }
         Ok(())
@@ -269,18 +286,7 @@ pub trait ApprovalTokenVerifierPort: Send + Sync {
 
     /// Verifies cryptographic signature, semantic bindings, expiry, and atomically consumes
     /// the token nonce so replay attempts are rejected.
-    #[allow(clippy::too_many_arguments)]
-    fn verify_and_consume(
-        &self,
-        token: &ApprovalToken,
-        expected_proposal_id: &str,
-        expected_action: ApprovalAction,
-        expected_actor: &ApprovalActor,
-        expected_doc_id: &str,
-        expected_revision: u64,
-        expected_fingerprint: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(), PortError>;
+    fn verify_and_consume(&self, req: &VerifyApprovalTokenRequest<'_>) -> Result<(), PortError>;
 }
 
 /// Port evaluating whether an action may proceed or requires explicit human approval.

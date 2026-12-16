@@ -36,9 +36,7 @@ fn setup_mcp6(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let session =
         McpSession::with_config(services.clone(), writer, None, McpSessionConfig::default());
     (session, services, dir)
@@ -62,6 +60,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -188,7 +187,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
     );
 
     let audit_before = services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(None, 200)
         .map(|v| v.len())
         .unwrap_or(0);
@@ -228,7 +227,7 @@ fn mcp6_capabilities_prompts_10_resources_zero_mutation_and_logging_levels() {
     }
 
     let audit_after = services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(None, 200)
         .map(|v| v.len())
         .unwrap_or(0);
@@ -300,9 +299,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut core_only = McpSession::with_config(
         services.clone(),
         writer.clone(),
@@ -329,6 +326,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
         .unwrap_or_else(|| unreachable!());
     let now = now_secs();
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -437,6 +435,7 @@ fn mcp6_toolsets_filter_resources_and_prompts_and_large_autofix_respects_budget(
         doc.pages[0].topology.nodes.push(n);
     }
     services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "huge", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());

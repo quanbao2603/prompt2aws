@@ -8,7 +8,7 @@ use super::distill_extract::{
     bound_chars, contains_whole_phrase, matches_non_goal_heuristic, non_fence_trimmed_lines,
     parse_any_heading, strip_markdown_prefix,
 };
-use crate::long_spec::{fold_vietnamese_accents, normalize_for_matching, SpecAnalysis, SpecTier};
+use crate::spec::{fold_vietnamese_accents, normalize_for_matching, SpecAnalysis, SpecTier};
 
 const FLOW_KEYWORDS: &[&str] = &[
     "->",

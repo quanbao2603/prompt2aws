@@ -6,8 +6,8 @@ use p2a_schema::model::CatalogEntryKind;
 use crate::registry::CatalogRegistry;
 use crate::text_match::{
     contains_whole_phrase, is_container_image_hint, is_explicit_resource_query,
-    is_non_aws_external_tool, kind_from_entry_id_prefix, kind_rank, longest_icon_phrase_match,
-    normalize_slug, normalize_words, update_best_phrase,
+    kind_from_entry_id_prefix, kind_rank, longest_icon_phrase_match, normalize_slug,
+    normalize_words, update_best_phrase,
 };
 
 impl CatalogRegistry {
@@ -55,18 +55,19 @@ impl CatalogRegistry {
         label: &str,
         subtitle: Option<&str>,
     ) -> Option<&CatalogIconEntry> {
-        if is_container_image_hint(label, subtitle) {
+        let rules = self.classifier_rules();
+        if is_container_image_hint(rules, label, subtitle) {
             if let Some(entry) = self.resolve_container_image_resource() {
                 return Some(entry);
             }
         }
 
-        let prefer_resource = is_explicit_resource_query(entry_id, slug, label, subtitle);
+        let prefer_resource = is_explicit_resource_query(rules, entry_id, slug, label, subtitle);
         let expected_kind = entry_id.and_then(kind_from_entry_id_prefix);
 
         let clean_eid = entry_id.map(str::trim).filter(|s| !s.is_empty());
         let clean_slug = slug.map(str::trim).filter(|s| !s.is_empty());
-        if clean_eid.is_none() && clean_slug.is_none() && is_non_aws_external_tool(label) {
+        if clean_eid.is_none() && clean_slug.is_none() && self.is_non_aws_external_tool(label) {
             return None;
         }
         let eid_tail = clean_eid
@@ -95,7 +96,7 @@ impl CatalogRegistry {
             }
         }
 
-        if is_non_aws_external_tool(label) {
+        if self.is_non_aws_external_tool(label) {
             return None;
         }
         if let Some(entry) = self.resolve_by_normalized_text(label, prefer_resource) {
@@ -222,14 +223,20 @@ impl CatalogRegistry {
     }
 
     fn resolve_container_image_resource(&self) -> Option<&CatalogIconEntry> {
-        if let Some(entry) = self.get("resource:containers:amazon-elastic-container-registry-image")
-        {
-            return Some(entry);
+        let cfg = &self.classifier_rules().container_image;
+        if !cfg.target_entry_id.is_empty() {
+            if let Some(entry) = self.get(&cfg.target_entry_id) {
+                return Some(entry);
+            }
         }
-        if let Some(entry) =
-            self.resolve_alias_with_pref("container-image", Some(CatalogEntryKind::Resource), true)
-        {
-            return Some(entry);
+        if !cfg.alias_query.is_empty() {
+            if let Some(entry) = self.resolve_alias_with_pref(
+                &cfg.alias_query,
+                Some(CatalogEntryKind::Resource),
+                true,
+            ) {
+                return Some(entry);
+            }
         }
 
         let mut best: Option<&CatalogIconEntry> = None;
@@ -243,11 +250,19 @@ impl CatalogRegistry {
                 .as_deref()
                 .map(str::to_ascii_lowercase)
                 .unwrap_or_default();
-            let matches = slug_lower.contains("container-registry-image")
-                || slug_lower.contains("container-image")
-                || (slug_lower == "image"
-                    && (category_lower == "containers" || category_lower == "general-icons"));
-            if matches && best.is_none_or(|prev| icon.id.as_str() < prev.id.as_str()) {
+            let matches_slug = cfg
+                .slug_substrings
+                .iter()
+                .any(|sub| slug_lower.contains(sub.as_str()));
+            let matches_fallback = !cfg.fallback_slug.is_empty()
+                && slug_lower == cfg.fallback_slug
+                && cfg
+                    .fallback_categories
+                    .iter()
+                    .any(|cat| cat == &category_lower);
+            if (matches_slug || matches_fallback)
+                && best.is_none_or(|prev| icon.id.as_str() < prev.id.as_str())
+            {
                 best = Some(icon);
             }
         }
@@ -259,7 +274,7 @@ impl CatalogRegistry {
         text: &str,
         prefer_resource: bool,
     ) -> Option<&CatalogIconEntry> {
-        if is_non_aws_external_tool(text) {
+        if self.is_non_aws_external_tool(text) {
             return None;
         }
         let norm_label = normalize_words(text);

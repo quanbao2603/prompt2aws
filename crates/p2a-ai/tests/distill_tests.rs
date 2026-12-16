@@ -14,8 +14,8 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AiRetryObserver, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
     TokenUsage,
 };
 
@@ -61,6 +61,7 @@ impl AiProviderPort for CaptureProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 4096,
             network_state: NetworkState::LocalOnly,
@@ -68,19 +69,11 @@ impl AiProviderPort for CaptureProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        _observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {

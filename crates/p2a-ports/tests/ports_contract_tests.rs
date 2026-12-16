@@ -4,15 +4,20 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    AiProbeRequest, AiProviderBuildRequest, AiProviderFactoryPort, AiProviderProbePort,
-    CatalogSyncPort, CloudDiscoveryFactoryPort, CloudDiscoveryTargetRequest, IacCliValidatorPort,
-    IconAssetResolverPort, ModelProfileStore, PortError, PortErrorCategory, ReasoningEffort,
-    SecretString, SessionModelProfile,
+    AiExecutionHooks, AiProbeRequest, AiProviderBuildRequest, AiProviderFactoryPort,
+    AiProviderPort, AiProviderProbePort, CatalogCacheReader, CatalogRemoteSyncer,
+    CloudDiscoveryFactoryPort, CloudDiscoveryTargetRequest, DocumentReadPort, DocumentWritePort,
+    EndpointUrlValidatorPort, HistoryCursorPort, IacCliValidatorPort, IconAssetResolverPort,
+    ModelProfileRepository, ModelStorageMode, PortError, ProposalLifecyclePort, ProposalQueryPort,
+    ReasoningEffort, RuntimeRunStore, SecretKey, SecretReader, SecretStore, SecretString,
+    SecretWriter, SessionByokStore, SessionModelProfile, VersionSnapshotPort,
+    WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter, WorkspaceRuntimeDescriptorPort,
+    WorkspaceWaiverPort,
 };
 
-struct StubProfileStore;
+struct StubProfileRepository;
 
-impl ModelProfileStore for StubProfileStore {
+impl ModelProfileRepository for StubProfileRepository {
     fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, PortError> {
         Ok(Vec::new())
     }
@@ -29,6 +34,10 @@ impl ModelProfileStore for StubProfileStore {
             profile.has_api_key = true;
         }
         Ok(profile)
+    }
+
+    fn persistent_storage_mode(&self) -> ModelStorageMode {
+        ModelStorageMode::Memory
     }
 
     fn delete_profile(&self, profile_id: &str) -> Result<(), PortError> {
@@ -72,13 +81,10 @@ fn ai_probe_and_build_requests_redact_secrets_in_debug() {
 }
 
 #[test]
-fn model_profile_store_defaults_and_port_object_safety_compile() {
-    let store: Arc<dyn ModelProfileStore> = Arc::new(StubProfileStore);
+fn segregated_ports_object_safety_and_secret_key_normalization_work() {
+    let store: Arc<dyn ModelProfileRepository> = Arc::new(StubProfileRepository);
     assert_eq!(store.list_profiles().ok(), Some(Vec::new()));
-    assert_eq!(
-        store.persistent_storage_mode(),
-        p2a_ports::ModelStorageMode::Memory
-    );
+    assert_eq!(store.persistent_storage_mode(), ModelStorageMode::Memory);
     let sample_profile = SessionModelProfile {
         id: "p1".to_string(),
         provider_preset: "OpenAI".to_string(),
@@ -86,57 +92,66 @@ fn model_profile_store_defaults_and_port_object_safety_compile() {
         model_id: "gpt-4o".to_string(),
         base_url: None,
         has_api_key: false,
-        storage_mode: p2a_ports::ModelStorageMode::Memory,
+        storage_mode: ModelStorageMode::Memory,
         reasoning_effort: None,
         max_output_tokens: None,
     };
     let with_key = store
-        .save_profile(
+        .save_profile_with_clear(
             sample_profile,
             Some(&SecretString::new("sk-port-contract-123")),
+            false,
         )
         .ok();
     assert_eq!(with_key.as_ref().map(|p| p.has_api_key), Some(true));
     let cleared = with_key.and_then(|p| store.save_profile_with_clear(p, None, true).ok());
     assert_eq!(cleared.as_ref().map(|p| p.has_api_key), Some(false));
+
     assert_eq!(
-        store.get_session_provider_secret("openai").ok().flatten(),
-        None
-    );
-    assert_eq!(store.get_openai_compatible_base_url().ok().flatten(), None);
-    assert_eq!(
-        store
-            .set_session_provider_secret("openai", None)
-            .err()
-            .map(|e| e.category),
-        Some(PortErrorCategory::NotSupported)
+        SecretKey::provider_api_key("openai").account,
+        "openai_api_key"
     );
     assert_eq!(
-        store
-            .delete_session_provider_secret("openai")
-            .err()
-            .map(|e| e.category),
-        Some(PortErrorCategory::NotSupported)
+        SecretKey::provider_api_key("OpenAI-Compatible").account,
+        "openai_compatible_api_key"
     );
     assert_eq!(
-        store
-            .set_openai_compatible_base_url(Some("https://example.com"))
-            .err()
-            .map(|e| e.category),
-        Some(PortErrorCategory::NotSupported)
+        SecretKey::provider_api_key("anthropic_compatible").account,
+        "anthropic_compatible_api_key"
     );
 
-    // Compile-time object-safety assertions for all new/updated ISP ports.
-    fn _assert_object_safe(
-        _catalog: &dyn CatalogSyncPort,
-        _icons: &dyn IconAssetResolverPort,
-        _probe: &dyn AiProviderProbePort,
-        _ai_factory: &dyn AiProviderFactoryPort,
-        _profiles: &dyn ModelProfileStore,
-        _cloud_factory: &dyn CloudDiscoveryFactoryPort,
-        _iac_cli: &dyn IacCliValidatorPort,
-    ) {
-    }
+    let hooks = AiExecutionHooks::default();
+    assert!(!hooks.require_streaming);
+    assert!(format!("{hooks:?}").contains("require_streaming"));
+
+    // Compile-time object-safety assertions for all segregated ISP ports.
+    fn _assert_object_safe<T: ?Sized>() {}
+    _assert_object_safe::<dyn DocumentReadPort>();
+    _assert_object_safe::<dyn DocumentWritePort>();
+    _assert_object_safe::<dyn HistoryCursorPort>();
+    _assert_object_safe::<dyn VersionSnapshotPort>();
+    _assert_object_safe::<dyn RuntimeRunStore>();
+    _assert_object_safe::<dyn ProposalLifecyclePort>();
+    _assert_object_safe::<dyn ProposalQueryPort>();
+    _assert_object_safe::<dyn WorkspaceIacReader>();
+    _assert_object_safe::<dyn WorkspaceIacWriter>();
+    _assert_object_safe::<dyn WorkspaceFileReadPort>();
+    _assert_object_safe::<dyn WorkspaceWaiverPort>();
+    _assert_object_safe::<dyn WorkspaceRuntimeDescriptorPort>();
+    _assert_object_safe::<dyn CatalogCacheReader>();
+    _assert_object_safe::<dyn CatalogRemoteSyncer>();
+    _assert_object_safe::<dyn IconAssetResolverPort>();
+    _assert_object_safe::<dyn AiProviderPort>();
+    _assert_object_safe::<dyn AiProviderProbePort>();
+    _assert_object_safe::<dyn AiProviderFactoryPort>();
+    _assert_object_safe::<dyn EndpointUrlValidatorPort>();
+    _assert_object_safe::<dyn ModelProfileRepository>();
+    _assert_object_safe::<dyn SessionByokStore>();
+    _assert_object_safe::<dyn SecretReader>();
+    _assert_object_safe::<dyn SecretWriter>();
+    _assert_object_safe::<dyn SecretStore>();
+    _assert_object_safe::<dyn CloudDiscoveryFactoryPort>();
+    _assert_object_safe::<dyn IacCliValidatorPort>();
 
     let req = CloudDiscoveryTargetRequest::new("mock", "us-east-1");
     assert_eq!(req.target, "mock");

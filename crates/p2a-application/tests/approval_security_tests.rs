@@ -2,7 +2,7 @@
 //!
 //! Verifies HMAC verification, replay protection, destructive delete guards, and
 //! `restore_version` target revision reporting inside `AiArchitectureService` and
-//! `WorkspaceDocumentService` using pure in-memory ports (zero SQLite/Tokio/OS deps).
+//! `DocumentLifecycleService` / `VersionHistoryService` / `CanvasEditService` using pure in-memory ports (zero SQLite/Tokio/OS deps).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -12,18 +12,21 @@ use std::task::{Context, Poll, Waker};
 
 use p2a_ai::SemanticHealConfig;
 use p2a_application::{
-    AiArchitectureService, CommitProposalRequest, DefaultApprovalPolicy, PatchTopologyRequest,
-    WorkspaceDocumentService,
+    AiArchitectureService, ApplyTopologyCommandRequest, ApprovalTokenService, CanvasEditService,
+    CommitProposalRequest, DefaultApprovalPolicy, DeleteDocumentApprovedRequest,
+    DocumentLifecycleService, IssueActionTokenRequest, PatchTopologyRequest,
+    RequestDeleteDocumentApprovalRequest, RestoreVersionRequest, SaveDocumentRequest,
+    VersionHistoryService,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::LayoutOptions;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort, AuditEventRecord,
-    AuditLogPort, BoxFuture, CancellationCheck, DocumentRepository, DocumentSummary,
-    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, EntropySourcePort,
-    NetworkState, NeverCancelled, PolicyPort, PortError, ProposedAction, TokenUsage,
-    VersionRepository,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort,
+    AuditEventRecord, AuditLogPort, BoxFuture, CancellationCheck, DocumentReadPort,
+    DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
+    DocumentWritePort, EntropySourcePort, HistoryCursorPort, NetworkState, NeverCancelled,
+    PolicyPort, PortError, ProposedAction, TokenUsage, VersionSnapshotPort,
 };
 
 struct DeterministicTestEntropy(std::sync::atomic::AtomicU8);
@@ -73,18 +76,8 @@ impl InMemoryWorkspaceRepo {
     fn audit_events(&self) -> Vec<AuditEventRecord> {
         self.audits.lock().map(|g| g.clone()).unwrap_or_default()
     }
-}
 
-impl DocumentRepository for InMemoryWorkspaceRepo {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        let guard = self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock poisoned"))?;
-        Ok(guard.get(id).cloned())
-    }
-
-    fn save_document(
+    fn save_document_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -123,20 +116,41 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryWorkspaceRepo {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        let guard = self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?;
+        Ok(guard.get(id).cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryWorkspaceRepo {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
+        if run_cas.is_some() {
+            return Err(PortError::not_supported(
+                "run_cas not configured on InMemoryWorkspaceRepo",
+            ));
+        }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .or_else(|| audit_event.map(|e| e.created_at_epoch_secs))
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_document_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut guard = self
                 .versions
@@ -168,10 +182,6 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         Ok(summary)
     }
 
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
-    }
-
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
         let mut guard = self
             .docs
@@ -190,22 +200,6 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         Ok(())
     }
 
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        if run_cas.is_some() {
-            return Err(PortError::not_supported(
-                "run_cas not configured on InMemoryWorkspaceRepo",
-            ));
-        }
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, None)
-    }
-
     fn delete_document_with_receipt_atomic(
         &self,
         expected_revision: u64,
@@ -222,6 +216,20 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryWorkspaceRepo {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -231,13 +239,13 @@ impl DocumentRepository for InMemoryWorkspaceRepo {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_document_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryWorkspaceRepo {
+impl VersionSnapshotPort for InMemoryWorkspaceRepo {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -297,43 +305,6 @@ impl VersionRepository for InMemoryWorkspaceRepo {
             .iter()
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
-    }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        let Some(snap) = self.get_version_snapshot(document_id, version_id)? else {
-            return Err(PortError::not_found("version not found"));
-        };
-        let mut restored = snap.document;
-        restored.document_revision = expected_revision.saturating_add(1);
-        let restored = canonicalize_document(&restored);
-        self.save_document(Some(expected_revision), &restored, now_epoch_secs)?;
-        let new_ver = self.create_version(
-            &restored,
-            Some(version_id),
-            actor,
-            &format!("Restored from {version_id}"),
-            now_epoch_secs,
-        )?;
-        Ok((restored, new_ver))
     }
 }
 
@@ -474,6 +445,7 @@ fn commit_proposal_rejects_unsigned_forged_and_replayed_tokens_cryptographically
                 provider_id: "inline-mock".to_string(),
                 model_id: "mock-v1".to_string(),
                 supports_structured_json: true,
+                supports_streaming: false,
                 supports_vision: false,
                 supports_tool_calls: false,
                 max_context_bytes: 65536,
@@ -482,9 +454,10 @@ fn commit_proposal_rejects_unsigned_forged_and_replayed_tokens_cryptographically
                 data_residency: "in-memory".to_string(),
             }
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             let content = self.0.clone();
@@ -647,97 +620,102 @@ fn restore_version_enforces_crypto_token_and_reports_actual_target_version_revis
     let repo = InMemoryWorkspaceRepo::new();
     let policy = RecordingPolicy::new();
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let history = VersionHistoryService::new(ws.clone());
     let real_guard = ApprovalTokenGuard::from_key_bytes([0x33u8; 32]);
     let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x44u8; 32]);
 
     // Save rev 0 -> ver_1, rev 1 -> ver_2, rev 2 -> ver_3.
     let catalog = CatalogRegistry::from_embedded()?;
     let mut doc = sample_aws_doc()?;
-    let (_s0, ver0) = ws.save_document(
-        None,
-        &doc,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "init rev 0",
-        None,
-        &real_guard,
-        1_000,
-    )?;
+    let (_s0, ver0) = ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "init rev 0",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 1_000,
+    })?;
     doc.document_revision = 1;
     doc.meta.title = "Rev 1 Title".to_string();
-    let (_s1, _ver1) = ws.save_document(
-        Some(0),
-        &doc,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "edit rev 1",
-        None,
-        &real_guard,
-        1_100,
-    )?;
+    let (_s1, _ver1) = ws.save_document(SaveDocumentRequest {
+        expected_revision: Some(0),
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "edit rev 1",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 1_100,
+    })?;
     doc.document_revision = 2;
     doc.meta.title = "Rev 2 Title".to_string();
-    let (s2, _ver2) = ws.save_document(
-        Some(1),
-        &doc,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "edit rev 2",
-        None,
-        &real_guard,
-        1_200,
-    )?;
+    let (s2, _ver2) = ws.save_document(SaveDocumentRequest {
+        expected_revision: Some(1),
+        doc: &doc,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "edit rev 2",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 1_200,
+    })?;
 
     // Forged token signed by attacker MUST fail restore.
-    let forged_tok = WorkspaceDocumentService::issue_signed_action_token(
-        &ver0.version_id,
-        ApprovalAction::RestoreVersion,
-        ApprovalActor::WebUser,
-        &doc.meta.id,
-        2,
-        &s2.topology_fingerprint,
-        1_300,
-        600,
-        "nonce_forged".to_string(),
+    let forged_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: &ver0.version_id,
+            action: ApprovalAction::RestoreVersion,
+            actor: ApprovalActor::WebUser,
+            document_id: &doc.meta.id,
+            expected_revision: 2,
+            topology_fingerprint: &s2.topology_fingerprint,
+            now_epoch_secs: 1_300,
+            ttl_secs: 600,
+            nonce: "nonce_forged".to_string(),
+        },
         &attacker_guard,
     )?;
-    let forged_res = ws.restore_version(
-        &doc.meta.id,
-        &ver0.version_id,
-        2,
-        &ApprovalActor::WebUser,
-        &forged_tok,
-        &real_guard,
-        1_310,
-    );
+    let forged_res = history.restore_version(RestoreVersionRequest {
+        document_id: &doc.meta.id,
+        version_id: &ver0.version_id,
+        expected_revision: 2,
+        actor: &ApprovalActor::WebUser,
+        approval_token: &forged_tok,
+        verifier: &real_guard,
+        now_epoch_secs: 1_310,
+    });
     assert_eq!(
         forged_res.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
     // Valid cryptographically signed token restores ver0 (actual revision 0, NOT current revision 2!).
-    let valid_tok = WorkspaceDocumentService::issue_signed_action_token(
-        &ver0.version_id,
-        ApprovalAction::RestoreVersion,
-        ApprovalActor::WebUser,
-        &doc.meta.id,
-        2,
-        &s2.topology_fingerprint,
-        1_300,
-        600,
-        "nonce_restore_ok".to_string(),
+    let valid_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: &ver0.version_id,
+            action: ApprovalAction::RestoreVersion,
+            actor: ApprovalActor::WebUser,
+            document_id: &doc.meta.id,
+            expected_revision: 2,
+            topology_fingerprint: &s2.topology_fingerprint,
+            now_epoch_secs: 1_300,
+            ttl_secs: 600,
+            nonce: "nonce_restore_ok".to_string(),
+        },
         &real_guard,
     )?;
-    let restored = ws.restore_version(
-        &doc.meta.id,
-        &ver0.version_id,
-        2,
-        &ApprovalActor::WebUser,
-        &valid_tok,
-        &real_guard,
-        1_320,
-    )?;
+    let restored = history.restore_version(RestoreVersionRequest {
+        document_id: &doc.meta.id,
+        version_id: &ver0.version_id,
+        expected_revision: 2,
+        actor: &ApprovalActor::WebUser,
+        approval_token: &valid_tok,
+        verifier: &real_guard,
+        now_epoch_secs: 1_320,
+    })?;
     assert_eq!(restored.target_version_revision, 0);
     assert_eq!(restored.document.document_revision, 3);
     assert_eq!(restored.document.meta.title, "Security Approval Test Arch");
@@ -763,15 +741,15 @@ fn restore_version_enforces_crypto_token_and_reports_actual_target_version_revis
     assert_eq!(audit_ok.details_redacted["target_version_revision"], 0);
 
     // Replay of the exact same restore token MUST fail (even if revision is forced back).
-    let replay_res = ws.restore_version(
-        &doc.meta.id,
-        &ver0.version_id,
-        3,
-        &ApprovalActor::WebUser,
-        &valid_tok,
-        &real_guard,
-        1_330,
-    );
+    let replay_res = history.restore_version(RestoreVersionRequest {
+        document_id: &doc.meta.id,
+        version_id: &ver0.version_id,
+        expected_revision: 3,
+        actor: &ApprovalActor::WebUser,
+        approval_token: &valid_tok,
+        verifier: &real_guard,
+        now_epoch_secs: 1_330,
+    });
     assert_eq!(
         replay_res.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
@@ -785,21 +763,22 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
     let repo = InMemoryWorkspaceRepo::new();
     let policy = DefaultApprovalPolicy;
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
+    let canvas = CanvasEditService::new(ws.clone());
     let real_guard = ApprovalTokenGuard::from_key_bytes([0x55u8; 32]);
     let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x66u8; 32]);
 
     let doc = sample_aws_doc()?;
-    let (s0, _) = ws.save_document(
-        None,
-        &doc,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        "init",
-        None,
-        &real_guard,
-        2_000,
-    )?;
+    let (s0, _) = ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        summary: "init",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 2_000,
+    })?;
 
     // 1. Non-destructive delete of empty container & disconnected node succeeds WITHOUT token.
     let safe_patch = TopologyPatch {
@@ -826,16 +805,16 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
             },
         ],
     };
-    let safe_res = ws.apply_topology_command(
-        &doc.meta.id,
-        0,
-        &safe_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        None,
-        &real_guard,
-        2_010,
-    )?;
+    let safe_res = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 0,
+        patch: &safe_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 2_010,
+    })?;
     assert_eq!(safe_res.document.document_revision, 1);
 
     // 2. Destructive DeleteNode (api_gw has connected edge e_api_lambda) MUST fail without token & with forged token.
@@ -857,70 +836,74 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
             cascade: true,
         }],
     };
-    let missing_tok = ws.apply_topology_command(
-        &doc.meta.id,
-        1,
-        &del_node_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        None,
-        &real_guard,
-        2_020,
-    );
+    let missing_tok = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 1,
+        patch: &del_node_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 2_020,
+    });
     assert_eq!(
         missing_tok.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
-    let forged_node_tok = WorkspaceDocumentService::issue_signed_action_token(
-        "req-del-node-1",
-        ApprovalAction::DeleteNodeWithEdges,
-        ApprovalActor::CanvasUser,
-        &doc.meta.id,
-        1,
-        &safe_res.summary.topology_fingerprint,
-        2_020,
-        600,
-        "nonce_forged_node".to_string(),
+    let forged_node_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: "req-del-node-1",
+            action: ApprovalAction::DeleteNodeWithEdges,
+            actor: ApprovalActor::CanvasUser,
+            document_id: &doc.meta.id,
+            expected_revision: 1,
+            topology_fingerprint: &safe_res.summary.topology_fingerprint,
+            now_epoch_secs: 2_020,
+            ttl_secs: 600,
+            nonce: "nonce_forged_node".to_string(),
+        },
         &attacker_guard,
     )?;
-    let forged_node_res = ws.apply_topology_command(
-        &doc.meta.id,
-        1,
-        &del_node_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        Some(&forged_node_tok),
-        &real_guard,
-        2_021,
-    );
+    let forged_node_res = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 1,
+        patch: &del_node_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: Some(&forged_node_tok),
+        verifier: &real_guard,
+        now_epoch_secs: 2_021,
+    });
     assert_eq!(
         forged_node_res.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
-    let valid_node_tok = WorkspaceDocumentService::issue_signed_action_token(
-        "req-del-node-1",
-        ApprovalAction::DeleteNodeWithEdges,
-        ApprovalActor::CanvasUser,
-        &doc.meta.id,
-        1,
-        &safe_res.summary.topology_fingerprint,
-        2_020,
-        600,
-        "nonce_valid_node".to_string(),
+    let valid_node_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: "req-del-node-1",
+            action: ApprovalAction::DeleteNodeWithEdges,
+            actor: ApprovalActor::CanvasUser,
+            document_id: &doc.meta.id,
+            expected_revision: 1,
+            topology_fingerprint: &safe_res.summary.topology_fingerprint,
+            now_epoch_secs: 2_020,
+            ttl_secs: 600,
+            nonce: "nonce_valid_node".to_string(),
+        },
         &real_guard,
     )?;
-    let del_node_ok = ws.apply_topology_command(
-        &doc.meta.id,
-        1,
-        &del_node_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        Some(&valid_node_tok),
-        &real_guard,
-        2_022,
-    )?;
+    let del_node_ok = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 1,
+        patch: &del_node_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: Some(&valid_node_tok),
+        verifier: &real_guard,
+        now_epoch_secs: 2_022,
+    })?;
     assert_eq!(del_node_ok.document.document_revision, 2);
     assert!(del_node_ok.document.pages[0].topology.edges.is_empty());
 
@@ -943,70 +926,74 @@ fn apply_topology_command_guards_destructive_deletes_with_crypto_approval() -> T
             cascade: true,
         }],
     };
-    let no_ctr_tok = ws.apply_topology_command(
-        &doc.meta.id,
-        2,
-        &del_container_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        None,
-        &real_guard,
-        2_030,
-    );
+    let no_ctr_tok = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 2,
+        patch: &del_container_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 2_030,
+    });
     assert_eq!(
         no_ctr_tok.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
-    let wrong_action_tok = WorkspaceDocumentService::issue_signed_action_token(
-        "req-del-vpc-1",
-        ApprovalAction::DeleteNodeWithEdges,
-        ApprovalActor::CanvasUser,
-        &doc.meta.id,
-        2,
-        &del_node_ok.summary.topology_fingerprint,
-        2_030,
-        600,
-        "nonce_wrong_act".to_string(),
+    let wrong_action_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: "req-del-vpc-1",
+            action: ApprovalAction::DeleteNodeWithEdges,
+            actor: ApprovalActor::CanvasUser,
+            document_id: &doc.meta.id,
+            expected_revision: 2,
+            topology_fingerprint: &del_node_ok.summary.topology_fingerprint,
+            now_epoch_secs: 2_030,
+            ttl_secs: 600,
+            nonce: "nonce_wrong_act".to_string(),
+        },
         &real_guard,
     )?;
-    let wrong_act_res = ws.apply_topology_command(
-        &doc.meta.id,
-        2,
-        &del_container_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        Some(&wrong_action_tok),
-        &real_guard,
-        2_031,
-    );
+    let wrong_act_res = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 2,
+        patch: &del_container_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: Some(&wrong_action_tok),
+        verifier: &real_guard,
+        now_epoch_secs: 2_031,
+    });
     assert_eq!(
         wrong_act_res.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
-    let valid_ctr_tok = WorkspaceDocumentService::issue_signed_action_token(
-        "req-del-vpc-1",
-        ApprovalAction::DeleteContainerWithChildren,
-        ApprovalActor::CanvasUser,
-        &doc.meta.id,
-        2,
-        &del_node_ok.summary.topology_fingerprint,
-        2_030,
-        600,
-        "nonce_valid_ctr".to_string(),
+    let valid_ctr_tok = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: "req-del-vpc-1",
+            action: ApprovalAction::DeleteContainerWithChildren,
+            actor: ApprovalActor::CanvasUser,
+            document_id: &doc.meta.id,
+            expected_revision: 2,
+            topology_fingerprint: &del_node_ok.summary.topology_fingerprint,
+            now_epoch_secs: 2_030,
+            ttl_secs: 600,
+            nonce: "nonce_valid_ctr".to_string(),
+        },
         &real_guard,
     )?;
-    let del_ctr_ok = ws.apply_topology_command(
-        &doc.meta.id,
-        2,
-        &del_container_patch,
-        &registry,
-        &ApprovalActor::CanvasUser,
-        Some(&valid_ctr_tok),
-        &real_guard,
-        2_032,
-    )?;
+    let del_ctr_ok = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: &doc.meta.id,
+        expected_revision: 2,
+        patch: &del_container_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::CanvasUser,
+        approval_token: Some(&valid_ctr_tok),
+        verifier: &real_guard,
+        now_epoch_secs: 2_032,
+    })?;
     assert_eq!(del_ctr_ok.document.document_revision, 3);
     assert!(!del_ctr_ok.document.pages[0]
         .topology
@@ -1023,120 +1010,122 @@ fn delete_document_approved_enforces_cas_policy_hmac_replay_and_cross_doc_reject
     let repo = InMemoryWorkspaceRepo::new();
     let policy = RecordingPolicy::new();
     let entropy = DeterministicTestEntropy::new();
-    let ws = WorkspaceDocumentService::new(&repo, &repo, &repo, &policy, &entropy);
+    let ws = DocumentLifecycleService::new(&repo, &repo, &repo, &repo, &repo, &policy, &entropy);
     let real_guard = ApprovalTokenGuard::from_key_bytes([0x77u8; 32]);
     let attacker_guard = ApprovalTokenGuard::from_key_bytes([0x88u8; 32]);
 
     let catalog = CatalogRegistry::from_embedded()?;
     let mut doc_a = sample_aws_doc()?;
     doc_a.meta.id = "doc_del_a".to_string();
-    ws.save_document(
-        None,
-        &doc_a,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "init a",
-        None,
-        &real_guard,
-        3_000,
-    )?;
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc_a,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "init a",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 3_000,
+    })?;
 
     let mut doc_b = sample_aws_doc()?;
     doc_b.meta.id = "doc_del_b".to_string();
-    ws.save_document(
-        None,
-        &doc_b,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "init b",
-        None,
-        &real_guard,
-        3_000,
-    )?;
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc_b,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "init b",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 3_000,
+    })?;
 
     // Missing token MUST be rejected.
-    let missing = ws.delete_document_approved(
-        0,
-        "doc_del_a",
-        &ApprovalActor::WebUser,
-        None,
-        &real_guard,
-        3_010,
-    );
+    let missing = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 0,
+        document_id: "doc_del_a",
+        actor: &ApprovalActor::WebUser,
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 3_010,
+    });
     assert_eq!(
         missing.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
     // Challenge for doc_del_a at rev 0.
-    let challenge_a = ws.request_delete_document_approval(
-        "doc_del_a",
-        0,
-        ApprovalActor::WebUser,
-        "nonce_del_a".to_string(),
-        &real_guard,
-        3_020,
-    )?;
+    let challenge_a =
+        ws.request_delete_document_approval(RequestDeleteDocumentApprovalRequest {
+            document_id: "doc_del_a",
+            expected_revision: 0,
+            actor: ApprovalActor::WebUser,
+            nonce: "nonce_del_a".to_string(),
+            verifier: &real_guard,
+            now_epoch_secs: 3_020,
+        })?;
 
     // Cross-document token usage (doc_a token applied to doc_b) MUST be rejected.
-    let cross_doc = ws.delete_document_approved(
-        0,
-        "doc_del_b",
-        &ApprovalActor::WebUser,
-        Some(&challenge_a.approval_token),
-        &real_guard,
-        3_025,
-    );
+    let cross_doc = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 0,
+        document_id: "doc_del_b",
+        actor: &ApprovalActor::WebUser,
+        approval_token: Some(&challenge_a.approval_token),
+        verifier: &real_guard,
+        now_epoch_secs: 3_025,
+    });
     assert_eq!(
         cross_doc.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
     // Forged token signed by attacker key MUST be rejected.
-    let forged_challenge = ws.request_delete_document_approval(
-        "doc_del_a",
-        0,
-        ApprovalActor::WebUser,
-        "nonce_forged_del".to_string(),
-        &attacker_guard,
-        3_026,
-    )?;
-    let forged = ws.delete_document_approved(
-        0,
-        "doc_del_a",
-        &ApprovalActor::WebUser,
-        Some(&forged_challenge.approval_token),
-        &real_guard,
-        3_027,
-    );
+    let forged_challenge =
+        ws.request_delete_document_approval(RequestDeleteDocumentApprovalRequest {
+            document_id: "doc_del_a",
+            expected_revision: 0,
+            actor: ApprovalActor::WebUser,
+            nonce: "nonce_forged_del".to_string(),
+            verifier: &attacker_guard,
+            now_epoch_secs: 3_026,
+        })?;
+    let forged = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 0,
+        document_id: "doc_del_a",
+        actor: &ApprovalActor::WebUser,
+        approval_token: Some(&forged_challenge.approval_token),
+        verifier: &real_guard,
+        now_epoch_secs: 3_027,
+    });
     assert_eq!(
         forged.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")
     );
 
     // Stale revision returns EditGateConflict without consuming token.
-    let stale = ws.delete_document_approved(
-        99,
-        "doc_del_a",
-        &ApprovalActor::WebUser,
-        Some(&challenge_a.approval_token),
-        &real_guard,
-        3_028,
-    );
+    let stale = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 99,
+        document_id: "doc_del_a",
+        actor: &ApprovalActor::WebUser,
+        approval_token: Some(&challenge_a.approval_token),
+        verifier: &real_guard,
+        now_epoch_secs: 3_028,
+    });
     assert_eq!(
         stale.err().map(|e| e.error_code()),
         Some("APP_EDIT_GATE_CONFLICT")
     );
 
     // Valid token succeeds once and records audit + ProposedAction::DeleteDocument.
-    let deleted = ws.delete_document_approved(
-        0,
-        "doc_del_a",
-        &ApprovalActor::WebUser,
-        Some(&challenge_a.approval_token),
-        &real_guard,
-        3_030,
-    )?;
+    let deleted = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 0,
+        document_id: "doc_del_a",
+        actor: &ApprovalActor::WebUser,
+        approval_token: Some(&challenge_a.approval_token),
+        verifier: &real_guard,
+        now_epoch_secs: 3_030,
+    })?;
     assert_eq!(deleted.id, "doc_del_a");
     assert_eq!(deleted.document_revision, 0);
     assert!(ws.open_document("doc_del_a")?.is_none());
@@ -1152,24 +1141,24 @@ fn delete_document_approved_enforces_cas_policy_hmac_replay_and_cross_doc_reject
             && e.document_id.as_deref() == Some("doc_del_a")));
 
     // Re-saving doc_del_a and replaying the exact same token MUST be rejected!
-    ws.save_document(
-        None,
-        &doc_a,
-        &catalog,
-        &ApprovalActor::WebUser,
-        "recreate",
-        None,
-        &real_guard,
-        3_040,
-    )?;
-    let replay = ws.delete_document_approved(
-        0,
-        "doc_del_a",
-        &ApprovalActor::WebUser,
-        Some(&challenge_a.approval_token),
-        &real_guard,
-        3_045,
-    );
+    ws.save_document(SaveDocumentRequest {
+        expected_revision: None,
+        doc: &doc_a,
+        catalog: &catalog,
+        actor: &ApprovalActor::WebUser,
+        summary: "recreate",
+        approval_token: None,
+        verifier: &real_guard,
+        now_epoch_secs: 3_040,
+    })?;
+    let replay = ws.delete_document_approved(DeleteDocumentApprovedRequest {
+        expected_revision: 0,
+        document_id: "doc_del_a",
+        actor: &ApprovalActor::WebUser,
+        approval_token: Some(&challenge_a.approval_token),
+        verifier: &real_guard,
+        now_epoch_secs: 3_045,
+    });
     assert_eq!(
         replay.err().map(|e| e.error_code()),
         Some("APP_APPROVAL_REJECTED")

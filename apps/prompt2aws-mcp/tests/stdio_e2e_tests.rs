@@ -334,7 +334,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     .unwrap_or_else(|| unreachable!());
     let run = container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&proposal_id)
         .ok()
         .flatten()
@@ -358,7 +358,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     tampered_run.artifact["approval_binding"]["signature"] = Value::String("aa".repeat(32));
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .save_run(&tampered_run)
         .is_ok());
 
@@ -403,7 +403,7 @@ fn stdio_e2e_15_tools_workbench_and_cross_restart_proposal_replay_guard() {
     // Mark authentic proposal approved_by_human via human reviewer CAS!
     let marked = container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .decide_mcp_proposal(DecideMcpProposalRequest {
             document_id: "e2e_aws_doc".to_string(),
             proposal_id: proposal_id.clone(),
@@ -584,7 +584,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
     .unwrap_or_else(|| unreachable!());
     let run = container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&proposal_id)
         .ok()
         .flatten()
@@ -599,7 +599,7 @@ fn stdio_e2e_protocol_replay_fixture_and_stale_cas_conflict() {
         .unwrap_or(1_700_000_020);
     let marked = container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .decide_mcp_proposal(DecideMcpProposalRequest {
             document_id: "replay_doc".to_string(),
             proposal_id: proposal_id.clone(),

@@ -1,7 +1,5 @@
 //! Built-in AWS sample creation, example reset, and copy-to-project routes.
 
-use std::sync::Arc;
-
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -12,20 +10,19 @@ use p2a_schema::{fingerprint_full, fingerprint_topology};
 
 use crate::dto::{ApiError, CreateFromSampleRequestDto, SaveCopyRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 /// `POST /api/v1/documents/from-sample` — Creates or resets a local SQLite document from a built-in AWS template or Blank Canvas.
 pub async fn create_from_sample_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     Json(req): Json<CreateFromSampleRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let outcome = services.samples.create_from_sample(
-            &ws,
+        let outcome = services.document_commands().create_from_sample(
             CreateFromSampleRequest {
                 sample_id: req.sample_id,
                 document_id: req.document_id,
@@ -34,7 +31,7 @@ pub async fn create_from_sample_handler(
             &ApprovalActor::WebUser,
             now,
         )?;
-        state_blocking
+        sse_blocking
             .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
         Ok::<_, p2a_application::ApplicationError>(outcome)
     })
@@ -44,7 +41,7 @@ pub async fn create_from_sample_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
-    state.emit_event(
+    sse_hub.emit_event(
         "document_created",
         serde_json::json!({
             "document_id": outcome.summary.id,
@@ -66,19 +63,19 @@ pub async fn create_from_sample_handler(
 
 /// `POST /api/v1/documents/{id}/reset-sample` — Resets an example document cleanly back to its original pristine template.
 pub async fn reset_sample_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(doc_id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let outcome =
-            services
-                .samples
-                .reset_example_document(&ws, &doc_id, &ApprovalActor::WebUser, now)?;
-        state_blocking
+        let outcome = services.document_commands().reset_example_document(
+            &doc_id,
+            &ApprovalActor::WebUser,
+            now,
+        )?;
+        sse_hub
             .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
         Ok::<_, p2a_application::ApplicationError>(outcome)
     })
@@ -103,7 +100,8 @@ pub async fn reset_sample_handler(
 
 /// `POST /api/v1/documents/{id}/save-copy` — Clones an example or project into a new persistent user project.
 pub async fn save_copy_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(doc_id): AxumPath<String>,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -119,19 +117,17 @@ pub async fn save_copy_handler(
             )
         })?
     };
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let outcome = services.samples.save_document_copy(
-            &ws,
+        let outcome = services.document_commands().save_document_copy(
             &doc_id,
             req.title.as_deref(),
             &ApprovalActor::WebUser,
             now,
         )?;
-        state_blocking
+        sse_blocking
             .record_internal_doc_revision(&outcome.summary.id, outcome.summary.document_revision);
         Ok::<_, p2a_application::ApplicationError>(outcome)
     })
@@ -141,7 +137,7 @@ pub async fn save_copy_handler(
 
     let topo_fp = fingerprint_topology(&outcome.document).unwrap_or_default();
     let full_fp = fingerprint_full(&outcome.document).unwrap_or_default();
-    state.emit_event(
+    sse_hub.emit_event(
         "document_created",
         serde_json::json!({
             "document_id": outcome.summary.id,

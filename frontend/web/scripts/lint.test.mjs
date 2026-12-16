@@ -86,4 +86,86 @@ describe("AST frontend linter (scripts/lint.mjs)", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("enforces Gate 8 SSE dispose, isHttpCapable, client revision increment, registry types, and cbRef rules", () => {
+    expect(
+      lintSourceText(
+        "src/api/sseClient.ts",
+        "export function stop(transport: { dispose?: () => void }) { transport.dispose?.(); }"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-sse-transport-dispose");
+
+    expect(
+      lintSourceText(
+        "src/api/helper.ts",
+        "export function isHttpCapable(x: unknown) { return Boolean(x); }"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-duck-type-http-capable");
+    expect(
+      lintSourceText(
+        "src/api/sseClient.test.ts",
+        "expect(typeof isHttpCapable).toBe('undefined');"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-duck-type-http-capable");
+
+    expect(
+      lintSourceText(
+        "src/hooks/documentMutationActions.ts",
+        "export const next = (doc: { document_revision: number }) => ({ ...doc, document_revision: doc.document_revision + 1 });"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-client-revision-increment");
+    expect(
+      lintSourceText(
+        "src/hooks/documentMutationActions.ts",
+        "export const next = (expectedRev: number) => ({ document_revision: expectedRev + 1 });"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-client-revision-increment");
+    expect(
+      lintSourceText(
+        "src/hooks/documentMutationActions.ts",
+        "export const ok = (saved: { document: { document_revision: number } }) => ({ document_revision: saved.document.document_revision });"
+      )
+    ).toEqual([]);
+
+    expect(
+      lintSourceText(
+        "src/api/types/document.ts",
+        "export type WorkbenchTab = 'canvas' | 'findings'; export type ExportFormat = 'svg' | 'png';"
+      ).map((v) => v.rule)
+    ).toEqual([
+      "architecture/no-duplicate-registry-types",
+      "architecture/no-duplicate-registry-types"
+    ]);
+    expect(
+      lintSourceText(
+        "src/api/types/document.ts",
+        "import type { WorkbenchTab } from './other'; export type { WorkbenchTab };"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-duplicate-registry-types");
+    expect(
+      lintSourceText(
+        "src/api/types/document.ts",
+        "import type { WorkbenchTab } from '../../components/workbench/tabRegistry'; import type { ExportFormat } from '../exportFormatRegistry'; export type { ExportFormat, WorkbenchTab };"
+      )
+    ).toEqual([]);
+    expect(
+      lintSourceText(
+        "src/components/workbench/tabRegistry.tsx",
+        "export type WorkbenchTab = 'canvas';"
+      )
+    ).toEqual([]);
+    expect(
+      lintSourceText(
+        "src/api/exportFormatRegistry.ts",
+        "export type ExportFormat = 'svg';"
+      )
+    ).toEqual([]);
+
+    expect(
+      lintSourceText(
+        "src/hooks/useWorkbenchState.ts",
+        "import { useRef } from 'react'; export function useWorkbenchState() { const cbRef = useRef(null); return cbRef; }"
+      ).map((v) => v.rule)
+    ).toContain("architecture/no-workbench-cbref");
+  });
 });

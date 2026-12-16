@@ -1,7 +1,6 @@
 //! `icons` CLI subcommands (`sync`, `update`, `search`, `info`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use clap::Subcommand;
 use p2a_ai::{AiProgressEvent, AiProgressSink, AiProgressStage};
@@ -10,10 +9,10 @@ use p2a_ports::CancellationCheck;
 use p2a_schema::catalog::CatalogCounts;
 
 use crate::commands::icons_status::{run_icons_status, IconsStatusArgs};
-use crate::commands::input::resolve_and_check_no_reparse;
+use crate::commands::input::{read_bounded_file_bytes, resolve_and_check_no_reparse};
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Subcommand)]
 pub enum IconsCommands {
@@ -175,24 +174,32 @@ fn run_icons_sync_command(
                 local_archive.display()
             ),
         );
-        let summary = composition::sync_icons_from_local_archive(local_archive, &dest)
-            .map_err(CliFailure::runtime)?;
+        const MAX_LOCAL_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+        let bytes =
+            read_bounded_file_bytes(local_archive, MAX_LOCAL_ARCHIVE_BYTES, "local archive")?;
+        let runtime = composition::build_icon_sync_runtime(global, Some(&dest))?;
+        let summary = runtime
+            .services()
+            .workspace_policy()
+            .catalog_admin()
+            .sync_from_archive_bytes(&bytes)
+            .map_err(|err| CliFailure::from_application_error(&err))?;
         emit_icon_progress(
             &progress,
             AiProgressStage::Ready,
             "icon catalog import complete",
         );
-        let destination = summary.target_dir.display().to_string();
+        let cat_summary = runtime.read_services().catalog_summary();
         return emit_sync_report(
             &SyncReportView {
                 unchanged: summary.unchanged,
-                destination: &destination,
+                destination: &summary.cache_location,
                 archive_sha256: &summary.archive_sha256,
                 content_hash: &summary.content_hash,
                 release_date: summary.release_date.as_deref(),
-                counts: &summary.counts,
+                counts: &cat_summary.counts,
                 svg_assets_count: summary.svg_assets_count,
-                uncovered_services: &summary.uncovered_services,
+                uncovered_services: &cat_summary.uncovered_services,
             },
             json,
         );
@@ -206,19 +213,18 @@ fn run_icons_sync_command(
         }
     }
 
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::for_icon_sync(global, target_dir))?;
+    let runtime = composition::build_icon_sync_runtime(global, target_dir)?;
     emit_icon_progress(
         &progress,
         AiProgressStage::CallingProvider,
         "synchronizing official AWS Architecture Icons catalog (Ctrl+C to cancel)",
     );
     let (summary, _, _) = run_cancellable_async(tokio_rt, None, |cancel| {
-        let services = Arc::clone(&runtime.services);
+        let admin = runtime.services().workspace_policy().catalog_admin();
         async move {
             tokio::task::spawn_blocking(move || {
                 let c: &dyn CancellationCheck = cancel.as_ref();
-                services.catalog.sync_official_icons(c)
+                admin.sync_official_icons(c)
             })
             .await
             .map_err(|err| ApplicationError::InvalidInput {
@@ -235,8 +241,7 @@ fn run_icons_sync_command(
         AiProgressStage::Ready,
         "icon catalog sync complete",
     );
-    let snap = runtime.services.catalog.snapshot();
-    let uncovered = snap.uncovered_service_ids();
+    let cat_summary = runtime.read_services().catalog_summary();
 
     emit_sync_report(
         &SyncReportView {
@@ -245,9 +250,9 @@ fn run_icons_sync_command(
             archive_sha256: &summary.archive_sha256,
             content_hash: &summary.content_hash,
             release_date: summary.release_date.as_deref(),
-            counts: &snap.catalog().counts,
+            counts: &cat_summary.counts,
             svg_assets_count: summary.svg_assets_count,
-            uncovered_services: &uncovered,
+            uncovered_services: &cat_summary.uncovered_services,
         },
         json,
     )
@@ -284,8 +289,8 @@ pub fn run_icons(
             run_icons_sync_command(global, out.as_deref(), Some(&archive), None, json, tokio_rt)
         }
         IconsCommands::Search { query, limit, json } => {
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-            let hits = runtime.services.catalog.search(&query, limit);
+            let runtime = composition::build_compute_runtime(global)?;
+            let hits = runtime.read_services().search_catalog(&query, limit);
             if json {
                 let items: Vec<_> = hits
                     .iter()
@@ -324,37 +329,35 @@ pub fn run_icons(
         }
         IconsCommands::Info { human, json } => {
             let _ = json;
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-            let registry = runtime.services.catalog.snapshot();
-            let c = registry.catalog();
-            let uncovered = registry.uncovered_service_ids();
+            let runtime = composition::build_compute_runtime(global)?;
+            let cat_summary = runtime.read_services().catalog_summary();
             if human {
                 println!(
-                    "Catalog origin : {}\nAsset mode     : {}\nOffline ready  : {}\nContent hash   : {}\nCounts         : categories={}, services={}, resources={}, groups={}\nCurated rules  : {} (uncovered={}, {:?})",
+                    "Catalog origin : {}\nAsset mode     : {}\nOffline ready  : {}\nContent hash   : {}\nCounts         : categories={}, services={}, resources={}, groups={}\nCurated rules  : {} (uncovered={}, {})",
                     runtime.catalog_origin(),
-                    registry.asset_mode().as_str(),
-                    registry.asset_mode().supports_offline_rendering(),
-                    c.content_hash,
-                    c.counts.categories,
-                    c.counts.services,
-                    c.counts.resources,
-                    c.counts.groups,
-                    registry.rules().services.len(),
-                    uncovered.len(),
-                    registry.coverage_status()
+                    cat_summary.asset_mode,
+                    cat_summary.offline_rendering_ready,
+                    cat_summary.content_hash,
+                    cat_summary.counts.categories,
+                    cat_summary.counts.services,
+                    cat_summary.counts.resources,
+                    cat_summary.counts.groups,
+                    cat_summary.curated_services,
+                    cat_summary.uncovered_services.len(),
+                    cat_summary.coverage_status
                 );
             } else {
                 let payload = serde_json::json!({
                     "origin": runtime.catalog_origin(),
-                    "asset_mode": registry.asset_mode().as_str(),
-                    "offline_rendering_ready": registry.asset_mode().supports_offline_rendering(),
-                    "schema_version": c.schema_version,
-                    "release_date": c.source.release_date,
-                    "content_hash": c.content_hash,
-                    "counts": c.counts,
-                    "curated_rule_count": registry.rules().services.len(),
-                    "uncovered_service_count": uncovered.len(),
-                    "coverage_status": format!("{:?}", registry.coverage_status()),
+                    "asset_mode": cat_summary.asset_mode,
+                    "offline_rendering_ready": cat_summary.offline_rendering_ready,
+                    "schema_version": cat_summary.schema_version,
+                    "release_date": cat_summary.release_date,
+                    "content_hash": cat_summary.content_hash,
+                    "counts": cat_summary.counts,
+                    "curated_rule_count": cat_summary.curated_services,
+                    "uncovered_service_count": cat_summary.uncovered_services.len(),
+                    "coverage_status": cat_summary.coverage_status,
                 });
                 let pretty = serde_json::to_string_pretty(&payload).map_err(|err| {
                     CliFailure::runtime(format!("failed to format info JSON: {err}"))

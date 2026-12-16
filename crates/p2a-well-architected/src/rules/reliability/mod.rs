@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{Edge, Node};
 use serde_json::Value;
 
@@ -61,7 +62,11 @@ pub(crate) fn check_meta_configured(map: &BTreeMap<String, Value>, keys: &[&str]
     None
 }
 
-pub(crate) fn edge_mentions_dlq(edge: &Edge, dst: Option<&Node>) -> bool {
+pub(crate) fn edge_mentions_dlq(
+    edge: &Edge,
+    dst: Option<&Node>,
+    catalog: &CatalogRegistry,
+) -> bool {
     let lbl = edge
         .label
         .as_deref()
@@ -82,5 +87,5 @@ pub(crate) fn edge_mentions_dlq(edge: &Edge, dst: Option<&Node>) -> bool {
             || n.label.to_ascii_lowercase().contains("dlq")
             || n.label.to_ascii_lowercase().contains("dead letter")
     });
-    is_dlq_label || (dst_is_dlq && dst.is_some_and(|n| is_sqs(n) || is_sns(n)))
+    is_dlq_label || (dst_is_dlq && dst.is_some_and(|n| is_sqs(n, catalog) || is_sns(n, catalog)))
 }

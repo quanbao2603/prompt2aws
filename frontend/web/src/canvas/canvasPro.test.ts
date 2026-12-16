@@ -4,13 +4,11 @@ import { Position, ReactFlowProvider } from "@xyflow/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ArchitecturePage, LayoutResult } from "../api/types";
-import { CanvasThemeContext } from "../components/canvas/canvasContext";
-import { CanvasEdgeRouteContext, OrthogonalRustEdge } from "../components/canvas/OrthogonalRustEdge";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "../components/canvas/canvasContext";
+import { OrthogonalRustEdge } from "../components/canvas/OrthogonalRustEdge";
 import { PageTabsBar } from "../components/canvas/PageTabsBar";
 import { SelectionAlignBar } from "../components/canvas/SelectionAlignBar";
 import {
-  buildCrossPagePasteOps,
-  buildDuplicateTopologyAndPinOps,
   captureClipboardSnapshot,
   computeAlignLayoutOps
 } from "./clipboardAlign";
@@ -209,35 +207,31 @@ describe("Wave U5 Canvas Pro: edgeWaypointBuilder", () => {
         ReactFlowProvider,
         null,
         React.createElement(
-          CanvasThemeContext.Provider,
-          { value: { theme: "light", resolvedTheme: "light" } },
+          CanvasInteractionContext.Provider,
+          { value: { ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light", onSetEdgeWaypoints: onSetWaypoints } },
           React.createElement(
-            CanvasEdgeRouteContext.Provider,
-            { value: onSetWaypoints },
-            React.createElement(
-              "svg",
-              null,
-              React.createElement(OrthogonalRustEdge, {
-                id: "e_alb_ecs",
-                source: "alb",
-                target: "ecs",
-                sourceX: 140,
-                sourceY: 150,
-                targetX: 220,
-                targetY: 200,
-                sourcePosition: Position.Right,
-                targetPosition: Position.Left,
-                selected: true,
-                data: {
-                  points: [
-                    { x: 140, y: 150 },
-                    { x: 180, y: 150 },
-                    { x: 180, y: 200 },
-                    { x: 220, y: 200 }
-                  ]
-                }
-              })
-            )
+            "svg",
+            null,
+            React.createElement(OrthogonalRustEdge, {
+              id: "e_alb_ecs",
+              source: "alb",
+              target: "ecs",
+              sourceX: 140,
+              sourceY: 150,
+              targetX: 220,
+              targetY: 200,
+              sourcePosition: Position.Right,
+              targetPosition: Position.Left,
+              selected: true,
+              data: {
+                points: [
+                  { x: 140, y: 150 },
+                  { x: 180, y: 150 },
+                  { x: 180, y: 200 },
+                  { x: 220, y: 200 }
+                ]
+              }
+            })
           )
         )
       )
@@ -282,85 +276,13 @@ describe("Wave U5 Canvas Pro: alignment & RAM-only clipboard", () => {
     expect(computeAlignLayoutOps(["alb"], SAMPLE_LAYOUT, "left")).toEqual([]);
   });
 
-  it("duplicates containers/nodes/internal edges with unique IDs, parent & edge remapping, and +40/+40 offset", () => {
+  it("captures selected containers, nodes, and strictly internal connecting edges into RAM snapshot", () => {
     const snap = captureClipboardSnapshot(new Set(["subnet_pub", "alb", "ecs"]), SAMPLE_PAGE, SAMPLE_LAYOUT);
     expect(snap).not.toBeNull();
+    expect(snap!.containers.map((c) => c.container.id)).toEqual(["subnet_pub"]);
+    expect(snap!.nodes.map((n) => n.node.id)).toEqual(["alb", "ecs"]);
     // Only internal edge e_alb_ecs (between alb & ecs) is captured; e_ecs_rds is excluded.
     expect(snap!.edges.map((e) => e.id)).toEqual(["e_alb_ecs"]);
-
-    const pageWithExistingCopy: ArchitecturePage = {
-      ...SAMPLE_PAGE,
-      topology: {
-        ...SAMPLE_PAGE.topology,
-        nodes: [...SAMPLE_PAGE.topology.nodes, { id: "alb_copy", kind: "service", label: "ALB Copy" }]
-      }
-    };
-
-    const plan = buildDuplicateTopologyAndPinOps(snap!, pageWithExistingCopy);
-    expect(plan.idMap).toEqual({
-      subnet_pub: "subnet_pub_copy",
-      alb: "alb_copy_2",
-      ecs: "ecs_copy"
-    });
-    expect(plan.topologyOperations).toEqual([
-      {
-        op: "add_container",
-        container: {
-          id: "subnet_pub_copy",
-          kind: "public_subnet",
-          label: "Public Subnet",
-          parent: "vpc_1"
-        }
-      },
-      {
-        op: "add_node",
-        node: {
-          id: "alb_copy_2",
-          kind: "service",
-          label: "ALB",
-          parent: "subnet_pub_copy",
-          catalog_ref: { slug: "elb_application_load_balancer" }
-        }
-      },
-      {
-        op: "add_node",
-        node: {
-          id: "ecs_copy",
-          kind: "service",
-          label: "ECS",
-          parent: "subnet_pub_copy",
-          catalog_ref: { slug: "ecs" }
-        }
-      },
-      {
-        op: "add_edge",
-        edge: {
-          id: "e_alb_ecs_copy",
-          from: "alb_copy_2",
-          to: "ecs_copy",
-          label: "HTTP",
-          direction: "one_way"
-        }
-      }
-    ]);
-    expect(plan.pinOperations).toEqual([
-      {
-        op: "pin_container",
-        id: "subnet_pub_copy",
-        position: { x: 80, y: 110 },
-        size: { w: 360, h: 200 }
-      },
-      {
-        op: "pin_node",
-        id: "alb_copy_2",
-        position: { x: 120, y: 160 }
-      },
-      {
-        op: "pin_node",
-        id: "ecs_copy",
-        position: { x: 260, y: 200 }
-      }
-    ]);
   });
 
   it("renders PageTabsBar and SelectionAlignBar interactions cleanly", () => {
@@ -408,63 +330,5 @@ describe("Wave U5 Canvas Pro: alignment & RAM-only clipboard", () => {
     render(React.createElement(SelectionAlignBar, { selectedCount: 2, onAlign }));
     fireEvent.click(screen.getByTestId("align-center_h"));
     expect(onAlign).toHaveBeenCalledWith("center_h");
-  });
-
-  it("buildCrossPagePasteOps strips missing parent to null and preserves parent present on targetPage or created in batch (WLP-6D)", () => {
-    const snap = captureClipboardSnapshot(new Set(["subnet_pub", "alb", "rds"]), SAMPLE_PAGE, SAMPLE_LAYOUT);
-    expect(snap).not.toBeNull();
-
-    // Target page has vpc_1 (so rds keeps vpc_1), but does NOT have subnet_pub's parent if missing,
-    // and test when targetPage is empty -> subnet_pub strips vpc_1 to null while alb keeps remapped subnet_pub_p2!
-    const emptyTargetPage: ArchitecturePage = {
-      id: "page_2",
-      name: "Async Tier",
-      topology: { containers: [], nodes: [], edges: [] }
-    };
-    const planEmpty = buildCrossPagePasteOps(
-      snap!,
-      emptyTargetPage,
-      4,
-      "sha256:full-p2",
-      { subnet_pub: "subnet_pub_p2", alb: "alb_p2", rds: "rds_p2" },
-      { targetTopoFp: "sha256:topo-p2" }
-    );
-    expect(planEmpty.topologyOperations).toEqual([
-      expect.objectContaining({
-        op: "add_container",
-        container: expect.objectContaining({ id: "subnet_pub_p2", parent: null })
-      }),
-      expect.objectContaining({
-        op: "add_node",
-        node: expect.objectContaining({ id: "alb_p2", parent: "subnet_pub_p2" })
-      }),
-      expect.objectContaining({
-        op: "add_node",
-        node: expect.objectContaining({ id: "rds_p2", parent: null })
-      })
-    ]);
-    expect(planEmpty.topologyPatch.expected_document_revision).toBe(4);
-    expect(planEmpty.topologyPatch.patch.target_page_id).toBe("page_2");
-    expect(planEmpty.pinPatch?.patch.base_full_fingerprint).toBe("sha256:full-p2");
-
-    // Target page HAS vpc_1 -> rds and subnet_pub preserve parent: "vpc_1".
-    const targetWithVpc: ArchitecturePage = {
-      id: "page_3",
-      name: "Shared VPC",
-      topology: { containers: [{ id: "vpc_1", kind: "vpc", label: "Main VPC" }], nodes: [], edges: [] }
-    };
-    const planWithVpc = buildCrossPagePasteOps(snap!, targetWithVpc, 5, "sha256:full-p3");
-    expect(planWithVpc.topologyOperations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          op: "add_container",
-          container: expect.objectContaining({ id: "subnet_pub_copy", parent: "vpc_1" })
-        }),
-        expect.objectContaining({
-          op: "add_node",
-          node: expect.objectContaining({ id: "rds_copy", parent: "vpc_1" })
-        })
-      ])
-    );
   });
 });

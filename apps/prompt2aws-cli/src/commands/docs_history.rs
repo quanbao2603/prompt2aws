@@ -1,14 +1,14 @@
 //! `docs versions|diff|restore|history|undo|redo|audit` CLI subcommands (`CLI-2`, `F-R17-06`).
 
-use p2a_application::ApplicationError;
+use p2a_application::{ApplicationError, RestoreVersionWithApprovalRequest};
 use p2a_ports::ApprovalActor;
 
 use crate::commands::docs_show::print_filtered_audit_events;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess};
 
-pub(crate) fn check_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
+pub(crate) fn check_db_ready(runtime: &dyn CliWorkspaceReadAccess) -> Result<bool, CliFailure> {
     match runtime.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => Ok(true),
         CliDbState::NotInitialized => Ok(false),
@@ -22,11 +22,11 @@ pub(crate) fn check_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
 }
 
 pub fn run_versions(id: String, json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
-    let ws = ro.services.workspace();
+    let ws = ro.workspace_read_services();
     if ws
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
@@ -61,14 +61,13 @@ pub fn run_diff(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let diff = ro
-        .services
-        .workspace()
-        .diff_version_against_live(&id, &version_id, &ro.services.catalog)
+        .workspace_read_services()
+        .diff_version_against_live(&id, &version_id)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if json {
         let pretty = serde_json::to_string_pretty(&diff)
@@ -97,13 +96,12 @@ pub fn run_restore(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let live = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -119,18 +117,19 @@ pub fn run_restore(
     )?;
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let restored = runtime
-        .services
-        .restore_version_with_approval(
-            &id,
-            &version_id,
+        .services()
+        .version_history()
+        .restore_version_with_approval(RestoreVersionWithApprovalRequest {
+            document_id: &id,
+            version_id: &version_id,
             expected_revision,
-            &ApprovalActor::CliUser,
-            true,
-            None,
-            now,
-        )
+            actor: &ApprovalActor::CliUser,
+            approved: true,
+            approval_token: None,
+            now_epoch_secs: now,
+        })
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if json {
         let pretty = serde_json::to_string_pretty(&serde_json::json!({
@@ -155,18 +154,17 @@ pub fn run_restore(
 }
 
 pub fn run_history(id: String, json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let live = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
     let state = ro
-        .services
+        .workspace_read_services()
         .get_history_state(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
@@ -238,13 +236,12 @@ fn run_history_step(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let live = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -257,7 +254,7 @@ fn run_history_step(
     }
 
     let history = ro
-        .services
+        .workspace_read_services()
         .get_history_state(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     let (action_name, target_ver) = if is_undo {
@@ -293,15 +290,23 @@ fn run_history_step(
     )?;
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let res = if is_undo {
-        runtime
-            .services
-            .undo_document(&id, target_rev, &ApprovalActor::CliUser, None, now)
+        runtime.services().version_history().undo_document(
+            &id,
+            target_rev,
+            &ApprovalActor::CliUser,
+            None,
+            now,
+        )
     } else {
-        runtime
-            .services
-            .redo_document(&id, target_rev, &ApprovalActor::CliUser, None, now)
+        runtime.services().version_history().redo_document(
+            &id,
+            target_rev,
+            &ApprovalActor::CliUser,
+            None,
+            now,
+        )
     }
     .map_err(|err| match &err {
         ApplicationError::Conflict {
@@ -348,6 +353,6 @@ pub fn run_audit(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     print_filtered_audit_events(&ro, doc, actor, action, limit, json)
 }

@@ -12,7 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::AppContainer;
 use p2a_schema::{parse_yaml, ArchitectureDocument, ContainerKind, MAX_EDGE_DESCRIPTION_BYTES};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -24,7 +25,7 @@ fn setup_server(tag: &str) -> (axum::Router, Arc<ServerState>, String, std::path
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let token = generate_session_token()
+    let token = generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let state = ServerState::new(container.services(), token.clone(), None);
@@ -87,8 +88,8 @@ async fn server_save_document_enforces_limits_validator_cas_and_destructive_repl
     assert_eq!(st_inv, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(inv_body["code"], "APP_VALIDATION_BLOCKED");
     assert!(state
-        .services
-        .workspace()
+        .app
+        .workspace_policy()
         .list_audit_events(Some("r17_srv_doc"), 50)
         .ok()
         .unwrap_or_default()
@@ -161,15 +162,15 @@ async fn server_save_document_enforces_limits_validator_cas_and_destructive_repl
 
     // 4. Stale CAS revision -> 409 Conflict with zero version/audit side effects.
     let vers_before = state
-        .services
-        .workspace()
+        .app
+        .version_history()
         .list_versions("r17_srv_doc")
         .ok()
         .unwrap_or_default()
         .len();
     let aud_before = state
-        .services
-        .workspace()
+        .app
+        .workspace_policy()
         .list_audit_events(Some("r17_srv_doc"), 100)
         .ok()
         .unwrap_or_default()
@@ -188,8 +189,8 @@ async fn server_save_document_enforces_limits_validator_cas_and_destructive_repl
     assert_eq!(st_stale, StatusCode::CONFLICT);
     assert_eq!(
         state
-            .services
-            .workspace()
+            .app
+            .version_history()
             .list_versions("r17_srv_doc")
             .ok()
             .unwrap_or_default()
@@ -198,8 +199,8 @@ async fn server_save_document_enforces_limits_validator_cas_and_destructive_repl
     );
     assert_eq!(
         state
-            .services
-            .workspace()
+            .app
+            .workspace_policy()
             .list_audit_events(Some("r17_srv_doc"), 100)
             .ok()
             .unwrap_or_default()

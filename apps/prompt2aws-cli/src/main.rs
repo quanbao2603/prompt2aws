@@ -6,8 +6,12 @@ mod auth_cmd;
 mod browser_launch;
 mod commands;
 mod composition;
+mod composition_access;
 mod composition_opts;
 mod composition_profiles;
+mod composition_read_services;
+mod composition_writer;
+mod composition_ws_access;
 mod composition_ws_fs;
 
 use std::ffi::OsString;
@@ -45,16 +49,15 @@ use crate::commands::setup::{run_setup, SetupArgs};
 use crate::commands::validate::{FingerprintArgs, FormatArgs, ValidateArgs};
 use crate::commands::vision_score::VisionScoreArgs;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::CliRuntimeOptions;
 
 const HELP_COMMAND_GROUPS: &str = "\
 Command Groups:
-  Core Authoring        init, validate, layout, render, fingerprint, format, patch, auto-layout
-  AI Architect          generate, edit, ask, distill
-  Governance & Review   review, guardrails, price, simulate, ci-check
-  IaC & Drift           terraform, iac, sync, discover
-  Workspace & Proposals docs, proposals, open, import, export-json-schema
-  Setup & Integrations  setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor";
+  Core Authoring         init, validate, layout, render, fingerprint, format, patch, auto-layout
+  AI Architect           generate, edit, ask, distill
+  Governance & Review    review, guardrails, price, simulate, ci-check
+  IaC & Drift            terraform, iac, sync, discover
+  Workspace & Proposals  docs, proposals, open, import, export-json-schema
+  Setup & Integrations   setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -186,10 +189,7 @@ enum Commands {
 fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
     let global = &cli.global;
     match cli.command {
-        Commands::Auth { command } => {
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_auth(global))?;
-            auth_cmd::run_auth_cli(command, runtime.services.as_ref(), tokio_rt)
-        }
+        Commands::Auth { command } => auth_cmd::run_auth_cli(command, global, tokio_rt),
         Commands::Validate(args) => commands::validate::run_validate(args, global, tokio_rt),
         Commands::Patch(args) => run_patch(args, global),
         Commands::AutoLayout(args) => run_auto_layout(args, global),
@@ -331,6 +331,65 @@ mod tests {
     #[test]
     fn clap_command_tree_has_no_conflicts() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn help_command_groups_covers_all_visible_subcommands() {
+        use std::collections::BTreeSet;
+
+        let cmd = Cli::command();
+        let visible_subcommands: BTreeSet<&str> = cmd
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+            .map(clap::Command::get_name)
+            .collect();
+
+        let mut listed_vec = Vec::new();
+        for line in HELP_COMMAND_GROUPS.lines().skip(1) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts = trimmed.split_once("  ");
+            assert!(
+                parts.is_some(),
+                "unexpected HELP_COMMAND_GROUPS row format: {line}"
+            );
+            let Some((_group, cmds)) = parts else {
+                continue;
+            };
+            for item in cmds.split(',') {
+                let name = item.trim();
+                if !name.is_empty() {
+                    listed_vec.push(name);
+                }
+            }
+        }
+
+        let mut listed_set = BTreeSet::new();
+        for name in &listed_vec {
+            assert!(
+                listed_set.insert(*name),
+                "duplicate subcommand '{name}' in HELP_COMMAND_GROUPS"
+            );
+        }
+
+        let missing_from_help: Vec<&str> = visible_subcommands
+            .difference(&listed_set)
+            .copied()
+            .collect();
+        let extra_in_help: Vec<&str> = listed_set
+            .difference(&visible_subcommands)
+            .copied()
+            .collect();
+        assert!(
+            missing_from_help.is_empty() && extra_in_help.is_empty(),
+            "HELP_COMMAND_GROUPS parity mismatch: missing_from_help={missing_from_help:?}, extra_in_help={extra_in_help:?}"
+        );
+        assert!(
+            !listed_set.contains("vision-score"),
+            "hidden subcommand 'vision-score' must not appear in HELP_COMMAND_GROUPS"
+        );
     }
 
     #[test]

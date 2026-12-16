@@ -24,10 +24,10 @@ function toDiffSets(d?: AiProposalDiff | null): PreviewDiffSets | undefined {
   };
 }
 import type { CanvasPreviewOverlay } from "../components/canvas/CanvasPreviewBanner";
+import type { useActiveDocumentState } from "./useActiveDocumentState";
 import type { useAiArchitect } from "./useAiArchitect";
 import type { useConflictRecovery } from "./useConflictRecovery";
 import type { useMcpInbox } from "./useMcpInbox";
-import type { useWorkspaceDocs } from "./useWorkspaceDocs";
 
 export interface VersionPreviewSlot {
   versionId: string;
@@ -60,21 +60,36 @@ interface AuxPreviewState {
   onApprove?: () => void;
 }
 
+export type PreviewCoordinatorDocSlice = Pick<
+  ReturnType<typeof useActiveDocumentState>,
+  "activeDocId" | "activeDoc" | "layout" | "revision" | "topoFp"
+>;
+
 export function usePreviewCoordinator(opts: {
   api: LocalCanvasApiPort;
-  ws: ReturnType<typeof useWorkspaceDocs>;
+  doc: PreviewCoordinatorDocSlice;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  triggerFit: () => void;
+  refreshAll: (preferredDocId?: string) => Promise<void>;
+  showInfo: (msg: string) => void;
+  showError: (err: unknown) => void;
+  onApproveDiscoveredDoc: (doc: ArchitectureDocument) => Promise<boolean>;
   ai: ReturnType<typeof useAiArchitect>;
   mcpInbox: ReturnType<typeof useMcpInbox>;
   conflictRecovery: ReturnType<typeof useConflictRecovery>;
   previewOverlay: CanvasPreviewOverlay | undefined;
   setActiveTab: (tab: WorkbenchTab) => void;
 }) {
-  const { api, ws, ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab } = opts;
+  const {
+    api, doc, busy, setBusy, triggerFit, refreshAll, showInfo, showError,
+    onApproveDiscoveredDoc, ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab
+  } = opts;
   const [aux, setAux] = useState<AuxPreviewState | null>(null);
   const [auxPageId, setAuxPageId] = useState("");
   const { clearMcpPreview } = mcpInbox;
   const { clearProposal } = ai;
-  const { activeDocId, revision, topoFp, setBusy, refreshAll, triggerFit, showInfo, showError, handleApproveDiscoveredDoc } = ws;
+  const { activeDocId, revision, topoFp } = doc;
 
   const clearNonAiMcp = useCallback(() => { setAux(null); setAuxPageId(""); }, []);
   const clearAllPreviews = useCallback(() => { clearProposal(); clearMcpPreview(); clearNonAiMcp(); }, [clearProposal, clearMcpPreview, clearNonAiMcp]);
@@ -117,9 +132,9 @@ export function usePreviewCoordinator(opts: {
       title: "Discovery Preview — Not saved yet",
       summary: `${t?.nodes?.length ?? 0} nodes · ${t?.containers?.length ?? 0} containers · ${preview.provenance?.region ?? "us-east-1"}`,
       approveLabel: "Approve & Save Discovery",
-      onApprove: preview.requires_approval ? () => void handleApproveDiscoveredDoc(doc).then((ok) => ok !== false && setAux(null)) : undefined
+      onApprove: preview.requires_approval ? () => void onApproveDiscoveredDoc(doc).then((ok) => ok !== false && setAux(null)) : undefined
     }, doc.pages[0]?.id ?? "");
-  }, [openAux, handleApproveDiscoveredDoc]);
+  }, [openAux, onApproveDiscoveredDoc]);
 
   const handlePreviewVersion = useCallback((slot: VersionPreviewSlot) => {
     openAux({
@@ -129,7 +144,6 @@ export function usePreviewCoordinator(opts: {
   }, [openAux]);
 
   const handlePreviewDriftToDiagram = useCallback(async (req: DriftCanvasPreviewRequest) => {
-    if (!api.previewDriftToDiagram) return;
     setBusy(true);
     try {
       const res = await api.previewDriftToDiagram(req.docId, req.topologyPatch);
@@ -165,7 +179,7 @@ export function usePreviewCoordinator(opts: {
     }
   }, [api, openAux, setBusy, clearNonAiMcp, refreshAll, showInfo, showError, conflictRecovery]);
 
-  let previewDocument = ws.activeDoc, previewLayout = ws.layout, previewDiff: PreviewDiffSets | undefined, activePreviewOverlay: CanvasPreviewOverlay | undefined;
+  let previewDocument = doc.activeDoc, previewLayout = doc.layout, previewDiff: PreviewDiffSets | undefined, activePreviewOverlay: CanvasPreviewOverlay | undefined;
 
   if (ai.isVisualPreview && previewOverlay && ai.proposal?.proposed_document) {
     const pages = mapPreviewPages(ai.proposal.proposed_document, ai.proposal.page_layouts ?? []);
@@ -181,11 +195,11 @@ export function usePreviewCoordinator(opts: {
   } else if (aux) {
     const pages = aux.layouts.length > 1 || aux.title?.startsWith("Version") ? mapPreviewPages(aux.document, aux.layouts) : undefined;
     previewDocument = aux.document;
-    previewLayout = (auxPageId ? aux.layouts.find((l) => l.page_id === auxPageId) : undefined) ?? aux.layouts[0] ?? ws.layout ?? makeFallbackLayout(aux.document);
+    previewLayout = (auxPageId ? aux.layouts.find((l) => l.page_id === auxPageId) : undefined) ?? aux.layouts[0] ?? doc.layout ?? makeFallbackLayout(aux.document);
     previewDiff = aux.diff;
     activePreviewOverlay = {
       active: true, title: aux.title, summary: aux.summary, approveLabel: aux.approveLabel,
-      busy: ws.busy, onApprove: aux.onApprove, onDiscard: clearNonAiMcp,
+      busy, onApprove: aux.onApprove, onDiscard: clearNonAiMcp,
       ...(pages ? { previewPages: pages, activePreviewPageId: auxPageId || pages[0]?.id, onSelectPreviewPage: setAuxPageId } : {})
     };
   }

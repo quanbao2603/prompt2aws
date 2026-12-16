@@ -1,7 +1,6 @@
-use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
-    PortError,
+    PortError, VerifyApprovalTokenRequest,
 };
 use p2a_schema::{
     apply_topology_patch, canonicalize_document, fingerprint_topology, ArchitectureDocument,
@@ -11,7 +10,7 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
 use super::patch_ops::{collect_destructive_delete_actions, enforce_no_duplicate_edge_on_update};
 use crate::workspace_service::{
-    ApplyTopologyCommandResult, AtomicCommitSpec, WorkspaceDocumentService,
+    ApplyTopologyCommandRequest, ApplyTopologyCommandResult, AtomicCommitSpec, CanvasEditService,
 };
 use crate::ApplicationError;
 
@@ -26,43 +25,39 @@ struct DestructiveDeleteCheck<'a> {
     now_epoch_secs: u64,
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> CanvasEditService<'a> {
     /// Applies a manual semantic `TopologyPatch` (e.g., from Web Properties Panel or Catalog Palette)
     /// enforcing optimistic CAS `expected_revision`, `PolicyPort` + cryptographic `ApprovalTokenVerifierPort`
     /// verification on destructive deletes (`DeleteContainerWithChildren`, `DeleteNodeWithEdges`),
     /// full 4-layer `p2a-validator`, and preservation of unrelated pinned `layout_overrides`
     /// (`AGENTS.md` §3.3, §5, §8, `P0-2`).
-    #[allow(clippy::too_many_arguments)]
     pub fn apply_topology_command(
         &self,
-        document_id: &str,
-        expected_revision: u64,
-        patch: &TopologyPatch,
-        catalog: &CatalogRegistry,
-        actor: &ApprovalActor,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
+        req: ApplyTopologyCommandRequest<'_>,
     ) -> Result<ApplyTopologyCommandResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&req.actor.audit_label(), req.now_epoch_secs)?;
         let Some(current) = self
-            .docs
-            .get_document(document_id)
+            .lifecycle
+            .doc_reads
+            .get_document(req.document_id)
             .map_err(ApplicationError::Port)?
         else {
             return Err(ApplicationError::Port(PortError::not_found(format!(
-                "document '{document_id}' not found"
+                "document '{}' not found",
+                req.document_id
             ))));
         };
 
         let current_topo_fp = fingerprint_topology(&current)?;
-        if current.document_revision != expected_revision
-            || patch.base_topology_fingerprint != current_topo_fp
+        if current.document_revision != req.expected_revision
+            || req.patch.base_topology_fingerprint != current_topo_fp
         {
             return Err(ApplicationError::EditGateConflict {
-                expected_revision,
+                expected_revision: req.expected_revision,
                 actual_revision: current.document_revision,
-                expected_fingerprint: patch.base_topology_fingerprint.clone(),
+                expected_fingerprint: req.patch.base_topology_fingerprint.clone(),
                 actual_fingerprint: current_topo_fp,
             });
         }
@@ -70,26 +65,26 @@ impl<'a> WorkspaceDocumentService<'a> {
         let approved_destructive_action = self.enforce_destructive_delete_policy(
             &current,
             &DestructiveDeleteCheck {
-                document_id,
-                expected_revision,
+                document_id: req.document_id,
+                expected_revision: req.expected_revision,
                 current_topo_fp: &current_topo_fp,
-                patch,
-                actor,
-                approval_token,
-                verifier,
-                now_epoch_secs,
+                patch: req.patch,
+                actor: req.actor,
+                approval_token: req.approval_token,
+                verifier: req.verifier,
+                now_epoch_secs: req.now_epoch_secs,
             },
         )?;
 
-        enforce_no_duplicate_edge_on_update(&current, patch)?;
+        enforce_no_duplicate_edge_on_update(&current, req.patch)?;
 
-        let mut next_doc = match apply_topology_patch(&current, patch) {
+        let mut next_doc = match apply_topology_patch(&current, req.patch) {
             Ok(PatchApplyOutcome::Applied { document, .. }) => *document,
             Ok(PatchApplyOutcome::Conflict { conflict }) => {
                 return Err(ApplicationError::EditGateConflict {
-                    expected_revision,
+                    expected_revision: req.expected_revision,
                     actual_revision: current.document_revision,
-                    expected_fingerprint: patch.base_topology_fingerprint.clone(),
+                    expected_fingerprint: req.patch.base_topology_fingerprint.clone(),
                     actual_fingerprint: format!("{current_topo_fp} ({})", conflict.message),
                 });
             }
@@ -98,7 +93,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             }
         };
 
-        let validator = ArchitectureValidator::new(catalog);
+        let validator = ArchitectureValidator::new(req.catalog);
         let validation = validator.validate(&next_doc, ValidatorOptions::default());
         if validation.has_errors() {
             return Err(ApplicationError::ValidationBlocked { report: validation });
@@ -106,31 +101,33 @@ impl<'a> WorkspaceDocumentService<'a> {
 
         next_doc.document_revision = current.document_revision.saturating_add(1);
         let next_doc = canonicalize_document(&next_doc);
-        let summary_text = if patch.summary.trim().is_empty() {
+        let summary_text = if req.patch.summary.trim().is_empty() {
             "Topology update"
         } else {
-            patch.summary.as_str()
+            req.patch.summary.as_str()
         };
-        let parent_ver = self.latest_version_id(&next_doc.meta.id);
+        let parent_ver = self.lifecycle.latest_version_id(&next_doc.meta.id);
         let next_topo_fp = fingerprint_topology(&next_doc)?;
         let (audit_action, audit_details) = build_topology_command_audit(
             approved_destructive_action,
-            &patch.source.request_id,
+            &req.patch.source.request_id,
             next_doc.document_revision,
             &next_topo_fp,
             summary_text,
         );
-        let (summary, version) = self.commit_document_atomic_with_audit(AtomicCommitSpec {
-            expected_revision: Some(expected_revision),
-            document: &next_doc,
-            actor,
-            summary: summary_text,
-            parent_version_id: parent_ver,
-            audit_action,
-            audit_details,
-            run_cas: None,
-            now_epoch_secs,
-        })?;
+        let (summary, version) =
+            self.lifecycle
+                .commit_document_atomic_with_audit(AtomicCommitSpec {
+                    expected_revision: Some(req.expected_revision),
+                    document: &next_doc,
+                    actor: req.actor,
+                    summary: summary_text,
+                    parent_version_id: parent_ver,
+                    audit_action,
+                    audit_details,
+                    run_cas: None,
+                    now_epoch_secs: req.now_epoch_secs,
+                })?;
         Ok(ApplyTopologyCommandResult {
             document: next_doc,
             summary,
@@ -159,9 +156,9 @@ impl<'a> WorkspaceDocumentService<'a> {
         let mut required_actions: Vec<ApprovalAction> = Vec::new();
         let mut summaries: Vec<String> = Vec::new();
         for proposed in &destructive_actions {
-            match self.policy.evaluate_approval(ctx.actor, proposed) {
+            match self.lifecycle.policy.evaluate_approval(ctx.actor, proposed) {
                 ApprovalDecision::Denied { reason } => {
-                    self.record_audit(
+                    self.lifecycle.record_audit(
                         Some(ctx.document_id),
                         ctx.actor,
                         proposed.action_name(),
@@ -195,7 +192,7 @@ impl<'a> WorkspaceDocumentService<'a> {
                 "destructive topology delete requires cryptographic approval ({})",
                 summaries.join("; ")
             );
-            self.record_audit(
+            self.lifecycle.record_audit(
                 Some(ctx.document_id),
                 ctx.actor,
                 required_action.as_str(),
@@ -206,17 +203,20 @@ impl<'a> WorkspaceDocumentService<'a> {
             return Err(ApplicationError::ApprovalRejected { reason });
         };
 
-        if let Err(err) = ctx.verifier.verify_and_consume(
-            token,
-            &ctx.patch.source.request_id,
-            required_action,
-            ctx.actor,
-            ctx.document_id,
-            ctx.expected_revision,
-            ctx.current_topo_fp,
-            ctx.now_epoch_secs,
-        ) {
-            self.record_audit(
+        if let Err(err) = ctx
+            .verifier
+            .verify_and_consume(&VerifyApprovalTokenRequest {
+                token,
+                expected_proposal_id: &ctx.patch.source.request_id,
+                expected_action: required_action,
+                expected_actor: ctx.actor,
+                expected_doc_id: ctx.document_id,
+                expected_revision: ctx.expected_revision,
+                expected_fingerprint: ctx.current_topo_fp,
+                now_epoch_secs: ctx.now_epoch_secs,
+            })
+        {
+            self.lifecycle.record_audit(
                 Some(ctx.document_id),
                 ctx.actor,
                 required_action.as_str(),
@@ -229,7 +229,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
 
-        Ok(Some((required_action, token.nonce.clone())))
+        Ok(Some((required_action, token.token_id.clone())))
     }
 }
 
@@ -241,14 +241,14 @@ fn build_topology_command_audit(
     summary_text: &str,
 ) -> (&'static str, serde_json::Value) {
     match approved_destructive_action {
-        Some((action, token_nonce)) => (
+        Some((action, token_id)) => (
             action.as_str(),
             serde_json::json!({
                 "request_id": request_id,
                 "new_revision": new_revision,
                 "topology_fingerprint": next_topo_fp,
                 "summary": summary_text,
-                "token_nonce": token_nonce
+                "token_id": token_id
             }),
         ),
         None => (

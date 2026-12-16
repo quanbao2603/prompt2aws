@@ -236,6 +236,16 @@ function makeApiStub(): GovernanceApiPort {
     listWorkspaceIacFiles: vi.fn().mockResolvedValue([]),
     compareDriftPath: vi.fn().mockResolvedValue(driftResp),
     applyDriftSync: vi.fn().mockResolvedValue({ applied: true }),
+    previewDriftToDiagram: vi.fn(),
+    listWorkspaceWaivers: vi.fn().mockResolvedValue({
+      configured: false,
+      default_waivers_file: null,
+      file_exists: false,
+      waivers: []
+    }),
+    createWorkspaceWaiver: vi.fn(),
+    updateWorkspaceWaiver: vi.fn(),
+    deleteWorkspaceWaiver: vi.fn(),
     importIacPreview: vi.fn().mockResolvedValue({
       api_version: "v1",
       requires_approval: true,

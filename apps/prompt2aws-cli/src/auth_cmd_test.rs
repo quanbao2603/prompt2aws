@@ -1,11 +1,27 @@
 use std::io::{self, BufRead, Write};
 
-use p2a_ports::{PortError, SecretKey, SecretStore, SecretString};
+use p2a_ports::{PortError, SecretKey, SecretReader, SecretStore, SecretString, SecretWriter};
 use p2a_security::{EnvSecretStore, InMemorySecretStore, LayeredSecretStore};
 
-use super::{run_auth_with_backend, AuthCommands, AuthProviderArg, AuthSecretBackend};
+use super::{
+    run_auth_with_backend, AuthCommands, AuthProviderArg, AuthReadBackend, AuthSecretBackend,
+};
 
 struct StoreBackend<'a>(&'a dyn SecretStore);
+
+impl AuthReadBackend for StoreBackend<'_> {
+    fn is_provider_configured(&self, provider: AuthProviderArg) -> bool {
+        self.0
+            .get_secret(&provider.secret_key())
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    fn has_env_override(&self, _provider: AuthProviderArg) -> bool {
+        false
+    }
+}
 
 impl AuthSecretBackend for StoreBackend<'_> {
     fn set_provider_secret(
@@ -18,24 +34,12 @@ impl AuthSecretBackend for StoreBackend<'_> {
             .map_err(|e| format!("failed saving {} credential: {e}", provider.as_str()))
     }
 
-    fn is_provider_configured(&self, provider: AuthProviderArg) -> bool {
-        self.0
-            .get_secret(&provider.secret_key())
-            .ok()
-            .flatten()
-            .is_some()
-    }
-
     fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String> {
         let key = provider.secret_key();
         self.0
             .delete_secret(&key)
             .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))?;
         Ok(self.0.get_secret(&key).ok().flatten().is_some())
-    }
-
-    fn has_env_override(&self, _provider: AuthProviderArg) -> bool {
-        false
     }
 }
 
@@ -171,11 +175,10 @@ fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
         .set_secret(&key, &SecretString::new("sk-secondary-secret"))
         .is_ok());
 
-    let layered = LayeredSecretStore::new(vec![
-        Box::new(Arc::clone(&primary)),
-        Box::new(Arc::clone(&secondary)),
-        Box::new(EnvSecretStore::new(false)),
-    ]);
+    let layered = LayeredSecretStore::default()
+        .with_read_write(Arc::clone(&primary))
+        .with_read_write(Arc::clone(&secondary))
+        .with_read_only(Arc::new(EnvSecretStore::new(false)));
 
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -196,10 +199,12 @@ fn auth_delete_clears_all_writable_layers_and_verifies_removal() {
 
     // Broken store that silently ignores delete must fail post-delete verification.
     struct StickySecretStore;
-    impl SecretStore for StickySecretStore {
+    impl SecretReader for StickySecretStore {
         fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
             Ok(Some(SecretString::new("sk-still-stuck")))
         }
+    }
+    impl SecretWriter for StickySecretStore {
         fn set_secret(&self, _key: &SecretKey, _v: &SecretString) -> Result<(), PortError> {
             Ok(())
         }

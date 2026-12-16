@@ -10,8 +10,8 @@ use p2a_ai::MAX_INPUT_CHARS;
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_full, parse_yaml};
-use p2a_security::OutboundNetPolicy;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::{OsEntropySource, OutboundNetPolicy};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -59,7 +59,7 @@ async fn distill_spec_route_validates_runs_mock_deterministic_and_mutates_nothin
     let container = AppContainer::in_memory_with_workspace(&ws)?;
     let doc = parse_yaml(GOLDEN_AWS)?;
     let doc_id = doc.meta.id.clone();
-    let (saved, _) = container.services().save_document(
+    let (saved, _) = container.services().document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::WebUser,
@@ -69,7 +69,7 @@ async fn distill_spec_route_validates_runs_mock_deterministic_and_mutates_nothin
     )?;
     let before_rev = saved.document_revision;
     let before_fp = fingerprint_full(&doc)?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     let app = build_router(state);
 
@@ -133,13 +133,14 @@ Secret mẫu AKIAIOSFODNN7EXAMPLE phải bị ẩn.
     // Verify document & chat history untouched
     let doc_after = container
         .services()
-        .workspace()
-        .open_document(&doc_id)?
+        .document_queries()
+        .get_document(&doc_id)?
         .ok_or("missing seeded doc")?;
     assert_eq!(doc_after.document_revision, before_rev);
     assert_eq!(fingerprint_full(&doc_after)?, before_fp);
     assert!(container
         .services()
+        .ai_architect()
         .list_chat_messages(&doc_id, 20)?
         .is_empty());
 
@@ -205,7 +206,7 @@ async fn distill_spec_route_forwards_profile_reasoning_controls_in_ai_mode() -> 
         }
     });
 
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     let app = build_router(state);
 

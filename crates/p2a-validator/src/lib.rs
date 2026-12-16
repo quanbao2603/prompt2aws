@@ -13,15 +13,17 @@ pub mod codes;
 pub mod context;
 pub mod metadata;
 mod quality_checks;
+pub mod registry;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_schema::{validate_document, ArchitectureDocument, ValidationReport};
+use p2a_schema::{ArchitectureDocument, ValidationReport};
 
 pub use aws_scope::{
     allowed_parent_kinds_for, container_allowed_parent_kinds, resolve_valid_container_parent,
     ContainerParentResolutionError,
 };
 pub use codes::{quality_targets, validator_codes};
+pub use registry::{ValidationContext, ValidationLayer, ValidationRule, ValidationRuleRegistry};
 
 /// Configuration toggles for `ArchitectureValidator`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,15 +44,32 @@ impl Default for ValidatorOptions {
     }
 }
 
-/// Stateless architecture validator backed by a `CatalogRegistry`.
+/// Stateless architecture validator backed by a `CatalogRegistry` and [`ValidationRuleRegistry`].
 #[derive(Debug)]
 pub struct ArchitectureValidator<'a> {
     registry: &'a CatalogRegistry,
+    rules: ValidationRuleRegistry,
 }
 
 impl<'a> ArchitectureValidator<'a> {
     pub fn new(registry: &'a CatalogRegistry) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            rules: ValidationRuleRegistry::default_aws_rules(),
+        }
+    }
+
+    /// Constructs a validator with a customized [`ValidationRuleRegistry`] (`S3-3`).
+    pub fn with_rule_registry(
+        registry: &'a CatalogRegistry,
+        rules: ValidationRuleRegistry,
+    ) -> Self {
+        Self { registry, rules }
+    }
+
+    /// Mutable access to customize registered or disabled rules cleanly.
+    pub fn rules_mut(&mut self) -> &mut ValidationRuleRegistry {
+        &mut self.rules
     }
 
     /// Validates `doc` across all 4 layers without mutating `doc`.
@@ -59,58 +78,6 @@ impl<'a> ArchitectureValidator<'a> {
         doc: &ArchitectureDocument,
         options: ValidatorOptions,
     ) -> ValidationReport {
-        // Layer 1: Schema & structural graph invariants
-        let mut report = validate_document(doc);
-
-        let doc_strict_aws = options.strict_aws
-            || doc
-                .profiles
-                .aws
-                .as_ref()
-                .is_some_and(|cfg| cfg.strict_scope_validation);
-
-        for (page_idx, page) in doc.pages.iter().enumerate() {
-            let page_path = format!("pages[{page_idx}]");
-            let ctx = context::PageContext::build(page);
-            let aws_active = ctx.is_aws_profile_active();
-
-            metadata::validate_metadata(&ctx, &page_path, &mut report);
-
-            // Layer 2: Catalog resolution (runs for any node with a catalog_ref)
-            catalog_check::validate_catalog_refs(
-                &ctx,
-                &page_path,
-                self.registry,
-                aws_active,
-                doc_strict_aws,
-                &mut report,
-            );
-
-            // Layer 4 (shared): Diagram-quality checks applicable across all profiles
-            if options.include_best_practices {
-                best_practices::validate_shared_best_practices(&ctx, &page_path, &mut report);
-            }
-
-            // Layers 3 & 4 (AWS): AWS scope & AWS best-practice checks (only on AWS-active pages)
-            if aws_active {
-                aws_scope::validate_aws_scope(
-                    &ctx,
-                    &page_path,
-                    self.registry,
-                    doc_strict_aws,
-                    &mut report,
-                );
-                if options.include_best_practices {
-                    best_practices::validate_best_practices_with_registry(
-                        &ctx,
-                        &page_path,
-                        self.registry,
-                        &mut report,
-                    );
-                }
-            }
-        }
-
-        report
+        self.rules.validate(doc, self.registry, options)
     }
 }

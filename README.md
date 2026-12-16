@@ -75,7 +75,7 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 
 ### AWS Well-Architected Review, Pricing & Bounded Simulation
 
-- **6-Pillar Well-Architected Review & Guardrails (`32` Rules):** Deterministic offline scoring (`ruleset_hash` attested) across Operational Excellence, Security, Reliability, Performance Efficiency, Cost Optimization, and Sustainability (`Pass | Fail | Unknown | NotApplicable`), SARIF export, monthly cost guardrails, and 1-click Auto-Fix Canvas Diff Preview with Cost Delta.
+- **6-Pillar Well-Architected Review & Guardrails (`38` Rules):** Deterministic offline scoring (`ruleset_hash` attested) across Operational Excellence, Security, Reliability, Performance Efficiency, Cost Optimization, and Sustainability (`Pass | Fail | Unknown | NotApplicable`), SARIF export, monthly cost guardrails, and 1-click Auto-Fix Canvas Diff Preview with Cost Delta.
 - **Offline AWS Cost Estimator & What-If Mode:** Region/SKU/quantity cost breakdown without cloud credentials, plus interactive What-If editing with CAS revision control.
 - **Bounded Discrete-Event Simulation:** Deterministic seeded simulation (`--seed`) surfacing latency/throughput bottlenecks and highlighting affected nodes directly on Canvas.
 
@@ -94,7 +94,7 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 
 ## Architecture
 
-`prompt2aws` is a **Rust modular monolith** enforcing strict **Hexagonal / Clean Architecture** boundaries and verified automatically by **11 Architecture Gates (`3.0`)**:
+`prompt2aws` is a **Rust modular monolith** enforcing strict **Hexagonal / Clean Architecture** boundaries and verified automatically by **11 Architecture Gates (`4.0`)**:
 
 ```mermaid
 flowchart TB
@@ -104,8 +104,8 @@ flowchart TB
         MCP["prompt2aws-mcp<br/>(stdio & Streamable HTTP · 44 Tools / 5 Toolsets)"]
     end
 
-    APP["p2a-application<br/>(Use Cases, CAS Concurrency, Policy & Approval Gates)"]
-    PORTS["p2a-ports<br/>(Outbound Traits)"]
+    APP["p2a-application<br/>(11 Narrow Facades, CAS Concurrency, Policy & Approval Gates)"]
+    PORTS["p2a-ports<br/>(Segregated Pure Traits)"]
 
     subgraph Core["Pure Rust Domain Core (13 Pure Core Crates)"]
         SCHEMA["p2a-schema"]
@@ -135,7 +135,7 @@ flowchart TB
     INFRA -.wires.-> PORTS
 ```
 
-**13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring / `getrandom` dependencies):** `p2a-schema`, `p2a-catalog` (`default = []`; `zip` gated behind opt-in `archive`), `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application` (verified individually against a 54-package pure-core resolved allowlist, `ADR-016`).
+**13 Pure Core Crates (zero OS / network / Tokio / SQLite / keyring / `getrandom` dependencies):** `p2a-schema`, `p2a-catalog` (`default = []`; `zip` gated behind opt-in `archive`), `p2a-validator`, `p2a-layout`, `p2a-export` (`--no-default-features`), `p2a-iac`, `p2a-well-architected`, `p2a-drift`, `p2a-simulation`, `p2a-ports`, `p2a-security-core`, `p2a-ai`, `p2a-application` (verified individually against a 65-package pure-core resolved allowlist, `ADR-016`, `ADR-022`).
 
 ---
 
@@ -181,7 +181,7 @@ cargo run -p prompt2aws-server --features embed-web
 cargo run -p prompt2aws-cli -- validate fixtures/schema/aws-workload-discovery.p2a.yaml
 cargo run -p prompt2aws-cli -- validate fixtures/schema/serverless_incident_remediation.p2a.yaml
 
-# Run 6-pillar AWS Well-Architected review (32 rules) & realtime budget guardrails
+# Run 6-pillar AWS Well-Architected review (38 rules) & realtime budget guardrails
 cargo run -p prompt2aws-cli -- review fixtures/schema/aws-workload-discovery.p2a.yaml --budget 300
 cargo run -p prompt2aws-cli -- guardrails fixtures/schema/aws-workload-discovery.p2a.yaml --strict --budget 300
 
@@ -248,7 +248,7 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 1. **Start from Home or Load a Sample:** Click `Load AWS Sample`, import `.p2a.yaml` / `.drawio` / `.xml` / `.tf` / `.yaml`, or open **AI Architect**. You can click the `prompt2aws` logo in the top-left corner anytime to return Home without losing saved canvases.
 2. **Generate or Patch with AI:** Open **AI** -> **+ Models** to add a session BYOK key (volatile RAM) or use an Ollama/Mock provider -> enter your prompt in **Generate** or **Patch** -> review the canvas visual diff and click **Approve & Commit**. (See [`docs/ARCHITECTURE_GENERATION_WORKFLOW.md`](docs/ARCHITECTURE_GENERATION_WORKFLOW.md) for best practices.)
 3. **Refine Layout & Multi-Page Diagrams:** Drag containers/nodes or adjust edge waypoints (pinned cleanly in `layout_overrides`), click **Auto Layout** in the left dock to re-run Rust layout, or switch/create tabs at the bottom bar.
-4. **Audit, Estimate Cost & Simulate:** Open **Tools** to run **Findings** (32 Well-Architected rules + 1-click Auto-Fix preview), **Pricing** (offline estimate & What-If mode), **Terraform** (HCL/CFN/CDK preview), **Drift**, **Simulation**, or **Discovery**.
+4. **Audit, Estimate Cost & Simulate:** Open **Tools** to run **Findings** (38 Well-Architected rules + 1-click Auto-Fix preview), **Pricing** (offline estimate & What-If mode), **Terraform** (HCL/CFN/CDK preview), **Drift**, **Simulation**, or **Discovery**.
 5. **Export Anywhere:** Click **Export** to download high-resolution **PNG**, **SVG**, **Draw.io (`.drawio` — plain `mxfile` XML, renameable directly to `.xml`)**, **Mermaid (`.mmd`)**, **Canonical `.p2a.yaml` / `.p2a.json`**, or multi-page **ZIP bundles**.
 
 ---
@@ -256,7 +256,7 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 ## Quality Gates & Verification
 
 ```bash
-# Automated Hexagonal, entropy, lease, parity & release-truth gates (11/11 Architecture Gates 3.0)
+# Automated Hexagonal, entropy, lease, parity & release-truth gates (11/11 Architecture Gates 4.0)
 pwsh ./scripts/check-architecture-gates.ps1
 
 # Rust format, strict clippy, full workspace tests (including offline denied-egress & fault-injection suites)
@@ -299,7 +299,7 @@ cd frontend/web && npx playwright test --workers=1 --retries=0 && cd ../..
 - [SECURITY.md](SECURITY.md) — Security architecture, local-first trust boundaries, and vulnerability reporting.
 - [docs/RELEASE_SECURITY_AND_RECOVERY.md](docs/RELEASE_SECURITY_AND_RECOVERY.md) — Release manifest, CycloneDX SBOM for the supported CLI/server/MCP binaries, signing status, and DB `v8` / drift recovery.
 - [docs/ARCHITECTURE_GENERATION_WORKFLOW.md](docs/ARCHITECTURE_GENERATION_WORKFLOW.md) — Recommended `Import -> Terraform` + `AI Patch` workflow and 4-part prompt checklist (`p2a-ai-prompt/8`).
-- [docs/DEPENDENCY_RISK_REGISTER.md](docs/DEPENDENCY_RISK_REGISTER.md) — RustSec advisory tracking, 54-package pure-core resolved audit, and duplicate dependency disposition.
+- [docs/DEPENDENCY_RISK_REGISTER.md](docs/DEPENDENCY_RISK_REGISTER.md) — RustSec advisory tracking, 65-package pure-core resolved audit, and duplicate dependency disposition.
 - [CHANGELOG.md](CHANGELOG.md) — Release and milestone history.
 - [integrations/mcp/README.md](integrations/mcp/README.md) — MCP `2025-03-26` client templates, CLI flags, and protocol contract.
 
@@ -311,7 +311,7 @@ Contributions are welcome! Because `prompt2aws` enforces strict Hexagonal bounda
 
 1. Fork the repository and create a feature branch (`git checkout -b feat/your-change`).
 2. Follow the crate dependency rules (`apps/*` -> `p2a-application` -> `pure core` <- `p2a-infrastructure`/`adapters`) and keep `unwrap()`/`expect()`/`panic!()` out of production code.
-3. Run the **Quality Gates & Verification** suite above (including `11/11` Architecture Gates, Rust clippy/tests, and `frontend/web` checks).
+3. Run the **Quality Gates & Verification** suite above (including `11/11` Architecture Gates 4.0, Rust clippy/tests, and `frontend/web` checks).
 4. Open a Pull Request describing the architectural motivation and verification results.
 
 ---

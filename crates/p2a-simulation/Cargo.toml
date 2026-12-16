@@ -12,6 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+p2a-catalog.workspace = true
 p2a-schema.workspace = true
 p2a-ports.workspace = true
 serde.workspace = true

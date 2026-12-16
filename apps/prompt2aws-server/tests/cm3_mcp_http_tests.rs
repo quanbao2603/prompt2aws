@@ -14,12 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::AppContainer;
-use prompt2aws_server::runtime_descriptor::{
-    build_runtime_descriptor, generate_instance_id, persist_runtime_descriptor_with,
-    read_runtime_descriptor_bounded, remove_runtime_descriptor_if_owner,
-};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::runtime_descriptor::{build_runtime_descriptor, generate_instance_id};
 use prompt2aws_server::{
-    build_router, generate_mcp_http_token, generate_session_token, ServerState,
+    build_router, generate_mcp_http_token_with, generate_session_token_with, ServerState,
 };
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -50,10 +48,10 @@ async fn disabled_mcp_returns_404_and_web_routes_reject_mcp_tokens() -> TestResu
     let dir = unique_temp_dir("disabled_isolation");
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
-    let web_tok = generate_session_token()?;
-    let mcp_tok = generate_mcp_http_token()?;
+    let web_tok = generate_session_token_with(&OsEntropySource)?;
+    let mcp_tok = generate_mcp_http_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), web_tok.clone(), None);
-    state.set_mcp_http_token(mcp_tok.clone());
+    state.mcp_bridge.set_mcp_http_token(mcp_tok.clone());
     let app = build_router(Arc::clone(&state));
 
     for method in ["POST", "GET", "DELETE"] {
@@ -159,7 +157,7 @@ async fn runtime_descriptor_atomic_write_and_compare_before_delete_without_token
     // Reject non-loopback descriptor construction.
     let bad_addr: SocketAddr = "0.0.0.0:47831".parse()?;
     assert!(build_runtime_descriptor(
-        container.workspace_fs.root(),
+        container.workspace_root(),
         bad_addr,
         true,
         "srv_bad",
@@ -167,20 +165,16 @@ async fn runtime_descriptor_atomic_write_and_compare_before_delete_without_token
     )
     .is_err());
 
-    let inst1 = generate_instance_id(std::process::id())?;
-    let desc1 = build_runtime_descriptor(
-        container.workspace_fs.root(),
-        bound,
-        true,
-        &inst1,
-        now_secs(),
-    )?;
-    let written_path = persist_runtime_descriptor_with(&desc1, |rel, bytes| {
-        container
-            .workspace_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    })?;
+    let services = container.services();
+    let handoff = services.proposal_workflow().handoff();
+    let inst1 = generate_instance_id(std::process::id(), &services.auth_model())?;
+    let desc1 =
+        build_runtime_descriptor(container.workspace_root(), bound, true, &inst1, now_secs())?;
+    handoff.write_descriptor(&desc1)?;
+    let written_path = container
+        .workspace_root()
+        .join(".prompt2aws")
+        .join("server-runtime.json");
     assert!(written_path.is_file());
 
     let raw_json = std::fs::read_to_string(&written_path)?;
@@ -197,51 +191,41 @@ async fn runtime_descriptor_atomic_write_and_compare_before_delete_without_token
         format!("http://127.0.0.1:{}", bound.port())
     );
 
-    let read_back = read_runtime_descriptor_bounded(container.workspace_fs.root())?
+    let read_back = handoff
+        .read_verified_descriptor()?
         .ok_or("expected runtime descriptor on disk")?;
     assert_eq!(read_back, desc1);
 
     // Simulate a newer restarting server overwriting `.prompt2aws/server-runtime.json`.
-    let inst2 = generate_instance_id(std::process::id())?;
+    let inst2 = generate_instance_id(std::process::id(), &services.auth_model())?;
     let desc2 = build_runtime_descriptor(
-        container.workspace_fs.root(),
+        container.workspace_root(),
         bound,
         false,
         &inst2,
         now_secs() + 1,
     )?;
-    persist_runtime_descriptor_with(&desc2, |rel, bytes| {
-        container
-            .workspace_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    })?;
+    handoff.write_descriptor(&desc2)?;
 
     // Older server instance MUST NOT delete newer instance's descriptor.
-    assert!(!remove_runtime_descriptor_if_owner(
-        container.workspace_fs.root(),
-        &desc1
-    )?);
-    let still_present = read_runtime_descriptor_bounded(container.workspace_fs.root())?
+    assert!(!handoff.remove_descriptor_if_owner(&desc1)?);
+    let still_present = handoff
+        .read_verified_descriptor()?
         .ok_or("newer descriptor should remain")?;
     assert_eq!(still_present.instance_id, inst2);
 
     // Matching owner deletes cleanly.
-    assert!(remove_runtime_descriptor_if_owner(
-        container.workspace_fs.root(),
-        &desc2
-    )?);
-    assert!(read_runtime_descriptor_bounded(container.workspace_fs.root())?.is_none());
+    assert!(handoff.remove_descriptor_if_owner(&desc2)?);
+    assert!(handoff.read_verified_descriptor()?.is_none());
 
     // Non-regular descriptor path (directory) is rejected safely and never deleted.
     let bad_dir_path = container
-        .workspace_fs
-        .root()
+        .workspace_root()
         .join(".prompt2aws")
         .join("server-runtime.json");
     std::fs::create_dir_all(&bad_dir_path)?;
-    assert!(read_runtime_descriptor_bounded(container.workspace_fs.root()).is_err());
-    assert!(remove_runtime_descriptor_if_owner(container.workspace_fs.root(), &desc2).is_err());
+    assert!(handoff.read_verified_descriptor().is_err());
+    assert!(handoff.remove_descriptor_if_owner(&desc2).is_err());
     assert!(bad_dir_path.is_dir());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -267,11 +251,8 @@ mod mcp_http_enabled_tests {
         enable_mcp_apps: bool,
         desc: Option<LoopbackRuntimeDescriptor>,
     ) -> Result<Arc<McpHttpBridge>, Box<dyn std::error::Error>> {
-        let ws = container.workspace_fs.clone();
-        let writer: ExportWriteFn = Arc::new(move |rel, bytes| {
-            ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string())
-        });
-        let mut cfg = McpHttpConfig::new(container.workspace_fs.root());
+        let writer: ExportWriteFn = container.workspace_bytes_writer();
+        let mut cfg = McpHttpConfig::new(container.workspace_root());
         cfg.enable_mcp_apps = enable_mcp_apps;
         cfg.runtime_descriptor = desc;
         Ok(Arc::new(McpHttpBridge::new(
@@ -308,8 +289,8 @@ mod mcp_http_enabled_tests {
         let dir = unique_temp_dir("discover_tools");
         let _ = std::fs::remove_dir_all(&dir);
         let container = AppContainer::in_memory_with_workspace(&dir)?;
-        let web_tok = generate_session_token()?;
-        let mcp_tok = generate_mcp_http_token()?;
+        let web_tok = generate_session_token_with(&OsEntropySource)?;
+        let mcp_tok = generate_mcp_http_token_with(&OsEntropySource)?;
 
         // Even when compiled with `mcp-http`, un-enabled ServerState returns 404 for `/mcp`.
         let disabled_state = ServerState::new(container.services(), web_tok.clone(), None);
@@ -328,20 +309,22 @@ mod mcp_http_enabled_tests {
         assert_eq!(not_mounted.status(), StatusCode::NOT_FOUND);
 
         // Enabled server with runtime descriptor & MCP Apps enabled.
-        let inst = generate_instance_id(std::process::id())?;
+        let services = container.services();
+        let inst = generate_instance_id(std::process::id(), &services.auth_model())?;
         let bound: SocketAddr = "127.0.0.1:49123".parse()?;
-        let desc = build_runtime_descriptor(
-            container.workspace_fs.root(),
-            bound,
-            true,
-            &inst,
-            now_secs(),
-        )?;
+        let desc =
+            build_runtime_descriptor(container.workspace_root(), bound, true, &inst, now_secs())?;
         let bridge = make_bridge(&container, true, Some(desc))?;
         let state = ServerState::new(container.services(), web_tok.clone(), None);
-        state.enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
+        state
+            .mcp_bridge
+            .enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
         // Push session_token near expiry to verify `/mcp` NEVER emits `X-P2A-Session-Rotated`.
-        state.rotate_session_token_at(web_tok.clone(), 120, now_secs().saturating_sub(60));
+        state.session_auth.rotate_session_token_at(
+            web_tok.clone(),
+            120,
+            now_secs().saturating_sub(60),
+        );
         let app = build_router(Arc::clone(&state));
 
         // 1. `server/discover` without extension -> no `extensions.io.modelcontextprotocol/ui`.
@@ -461,8 +444,8 @@ mod mcp_http_enabled_tests {
 
         // Verify audit trail attributes the mutation to `mcp-agent:antigravity-http`, never `web-user`.
         let audit_events = state
-            .services
-            .workspace()
+            .app
+            .workspace_policy()
             .list_audit_events(Some("http-doc-1"), 10)?;
         assert!(audit_events
             .iter()
@@ -598,11 +581,13 @@ mod mcp_http_enabled_tests {
         let dir = unique_temp_dir("guards");
         let _ = std::fs::remove_dir_all(&dir);
         let container = AppContainer::in_memory_with_workspace(&dir)?;
-        let web_tok = generate_session_token()?;
-        let mcp_tok = generate_mcp_http_token()?;
+        let web_tok = generate_session_token_with(&OsEntropySource)?;
+        let mcp_tok = generate_mcp_http_token_with(&OsEntropySource)?;
         let bridge = make_bridge(&container, false, None)?;
         let state = ServerState::new(container.services(), web_tok.clone(), None);
-        state.enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
+        state
+            .mcp_bridge
+            .enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
         let app = build_router(Arc::clone(&state));
 
         let discover_body = modern_rpc(1, "server/discover", json!({})).to_string();
@@ -785,9 +770,11 @@ mod mcp_http_enabled_tests {
         assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
 
         // Independent `mcp_http_token` rotation + 300s grace window + hard expiry.
-        let mcp_tok2 = generate_mcp_http_token()?;
+        let mcp_tok2 = generate_mcp_http_token_with(&OsEntropySource)?;
         let now = now_secs();
-        state.rotate_mcp_http_token_at(mcp_tok2.clone(), 3600, now);
+        state
+            .mcp_bridge
+            .rotate_mcp_http_token_at(mcp_tok2.clone(), 3600, now);
         let grace_ok = app
             .clone()
             .oneshot(
@@ -806,7 +793,7 @@ mod mcp_http_enabled_tests {
         assert_eq!(grace_ok.status(), StatusCode::OK);
         assert!(grace_ok.headers().get("x-p2a-session-rotated").is_none());
 
-        state.expire_mcp_http_token_now();
+        state.mcp_bridge.expire_mcp_http_token_now();
         let expired = app
             .oneshot(
                 Request::builder()
@@ -834,11 +821,13 @@ mod mcp_http_enabled_tests {
         let dir = unique_temp_dir("sse_cancel");
         let _ = std::fs::remove_dir_all(&dir);
         let container = AppContainer::in_memory_with_workspace(&dir)?;
-        let web_tok = generate_session_token()?;
-        let mcp_tok = generate_mcp_http_token()?;
+        let web_tok = generate_session_token_with(&OsEntropySource)?;
+        let mcp_tok = generate_mcp_http_token_with(&OsEntropySource)?;
         let bridge = make_bridge(&container, false, None)?;
         let state = ServerState::new(container.services(), web_tok, None);
-        state.enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
+        state
+            .mcp_bridge
+            .enable_mcp_http(Arc::clone(&bridge), mcp_tok.clone());
         let app = build_router(state);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

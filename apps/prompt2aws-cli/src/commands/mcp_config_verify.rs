@@ -6,14 +6,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use p2a_application::{
-    EffectiveMcpPolicy, LoopbackRuntimeDescriptor, MAX_RUNTIME_DESCRIPTOR_BYTES,
-    RUNTIME_DESCRIPTOR_REL_PATH,
-};
+use p2a_application::EffectiveMcpPolicy;
 
 use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse};
 use crate::commands::CliFailure;
-use crate::composition_ws_fs::read_workspace_rel_bounded;
+use crate::composition::{self, CliReadAccess as _};
 
 const DEFAULT_LOOPBACK_PORT: u16 = 47831;
 
@@ -214,43 +211,54 @@ fn verify_dir_safe(path: &Path, cwd: &Path, required_exist: bool) -> (bool, serd
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct McpLaunchOptions<'a> {
+    pub paths: &'a ResolvedMcpPaths,
+    pub profile: &'a str,
+    pub effective: &'a EffectiveMcpPolicy,
+    pub toolsets_flag: Option<&'a str>,
+    pub enable_mcp_apps: bool,
+    pub max_active: Option<u16>,
+    pub deadline_secs: Option<u64>,
+}
+
+pub(super) struct McpVerifyRequest<'a> {
+    pub client_id: &'a str,
+    pub transport: &'a str,
+    pub command: &'a str,
+    pub explicit_binary_path: bool,
+    pub paths: &'a ResolvedMcpPaths,
+    pub cwd: &'a Path,
+    pub profile: &'a str,
+    pub effective_policy: &'a EffectiveMcpPolicy,
+    pub http_info: Option<&'a HttpVerifyInfo>,
+    pub config_payload: serde_json::Value,
+}
+
 pub(super) fn build_verify_report(
-    client_id: &str,
-    transport: &str,
-    command: &str,
-    explicit_binary_path: bool,
-    workspace_dir: &Path,
-    db_path: &Path,
-    catalog_dir: Option<&PathBuf>,
-    cwd: &Path,
-    profile: &str,
-    effective_policy: &EffectiveMcpPolicy,
-    http_info: Option<&HttpVerifyInfo>,
-    config_payload: serde_json::Value,
+    req: McpVerifyRequest<'_>,
 ) -> Result<(bool, serde_json::Value), CliFailure> {
-    let (bin_ok, bin_json) = if http_info.is_some() && !explicit_binary_path {
+    let (bin_ok, bin_json) = if req.http_info.is_some() && !req.explicit_binary_path {
         (
             true,
             serde_json::json!({
-                "command": command,
+                "command": req.command,
                 "status": "http_transport_endpoint_unverified",
             }),
         )
     } else {
-        verify_binary_command(command, cwd)
+        verify_binary_command(req.command, req.cwd)
     };
-    let (ws_ok, ws_json) = verify_dir_safe(workspace_dir, cwd, false);
-    let db_symlink_ok = resolve_and_check_no_reparse(db_path, cwd).is_ok()
-        && fs::symlink_metadata(db_path)
+    let (ws_ok, ws_json) = verify_dir_safe(&req.paths.workspace_dir, req.cwd, false);
+    let db_symlink_ok = resolve_and_check_no_reparse(&req.paths.db_path, req.cwd).is_ok()
+        && fs::symlink_metadata(&req.paths.db_path)
             .map(|m| !is_reparse_or_symlink(&m))
             .unwrap_or(true);
-    let db_contained = db_path.starts_with(workspace_dir);
-    let (cat_ok, cat_json) = match catalog_dir {
-        Some(cat) => verify_dir_safe(cat, cwd, true),
+    let db_contained = req.paths.db_path.starts_with(&req.paths.workspace_dir);
+    let (cat_ok, cat_json) = match req.paths.catalog_dir.as_deref() {
+        Some(cat) => verify_dir_safe(cat, req.cwd, true),
         None => (true, serde_json::json!({ "status": "not_configured" })),
     };
-    let endpoint_json = http_info.map(|info| {
+    let endpoint_json = req.http_info.map(|info| {
         serde_json::json!({
             "url": info.url,
             "port": info.port,
@@ -267,47 +275,42 @@ pub(super) fn build_verify_report(
         "subprocesses_executed": 0,
         "network_requests": 0,
         "ok": ok,
-        "client": client_id,
-        "transport": transport,
+        "client": req.client_id,
+        "transport": req.transport,
         "policy": {
-            "policy_applied": effective_policy.policy_applied,
-            "profile": profile,
-            "read_only": effective_policy.read_only,
-            "toolsets": effective_policy.allowed_toolsets,
-            "effective_tools_count": effective_policy.effective_tools.len(),
+            "policy_applied": req.effective_policy.policy_applied,
+            "profile": req.profile,
+            "read_only": req.effective_policy.read_only,
+            "toolsets": req.effective_policy.allowed_toolsets,
+            "effective_tools_count": req.effective_policy.effective_tools.len(),
         },
         "endpoint": endpoint_json,
         "checks": {
             "binary": bin_json,
             "workspace": ws_json,
             "db": {
-                "path": db_path,
+                "path": req.paths.db_path,
                 "symlink_safe": db_symlink_ok,
                 "contained_in_workspace": db_contained,
             },
             "catalog": cat_json,
         },
-        "config": config_payload,
+        "config": req.config_payload,
     });
     Ok((ok, report))
 }
 
-pub(super) fn resolve_http_endpoint(
-    cwd: &Path,
-    workspace_dir: &Path,
-) -> (String, u16, &'static str) {
-    let desc_port = read_workspace_rel_bounded(
-        cwd,
-        workspace_dir,
-        RUNTIME_DESCRIPTOR_REL_PATH,
-        MAX_RUNTIME_DESCRIPTOR_BYTES,
-        "runtime descriptor",
-    )
-    .ok()
-    .flatten()
-    .and_then(|raw| LoopbackRuntimeDescriptor::parse_json(&raw).ok())
-    .map(|d| d.port)
-    .filter(|p| *p != 0);
+pub(super) fn resolve_http_endpoint(workspace_dir: &Path) -> (String, u16, &'static str) {
+    let desc_port = composition::build_workspace_inspect_runtime(workspace_dir)
+        .ok()
+        .and_then(|rt| {
+            rt.read_services()
+                .read_verified_runtime_descriptor()
+                .ok()
+                .flatten()
+        })
+        .map(|d| d.port)
+        .filter(|p| *p != 0);
     match desc_port {
         Some(port) => (
             format!("http://127.0.0.1:{port}/mcp"),
@@ -322,42 +325,34 @@ pub(super) fn resolve_http_endpoint(
     }
 }
 
-pub(super) fn build_stdio_args(
-    paths: &ResolvedMcpPaths,
-    profile: &str,
-    effective: &EffectiveMcpPolicy,
-    toolsets_flag: Option<&str>,
-    enable_mcp_apps: bool,
-    max_active: Option<u16>,
-    deadline_secs: Option<u64>,
-) -> Vec<String> {
+pub(super) fn build_stdio_args(opts: &McpLaunchOptions<'_>) -> Vec<String> {
     let mut mcp_args = vec![
         "--workspace".to_string(),
-        paths.workspace_dir.to_string_lossy().into_owned(),
+        opts.paths.workspace_dir.to_string_lossy().into_owned(),
         "--db".to_string(),
-        paths.db_path.to_string_lossy().into_owned(),
+        opts.paths.db_path.to_string_lossy().into_owned(),
     ];
-    if let Some(cat) = &paths.catalog_dir {
+    if let Some(cat) = &opts.paths.catalog_dir {
         mcp_args.push("--catalog".to_string());
         mcp_args.push(cat.to_string_lossy().into_owned());
     }
-    if effective.read_only {
+    if opts.effective.read_only {
         mcp_args.push("--read-only".to_string());
     }
     mcp_args.push("--profile".to_string());
-    mcp_args.push(profile.to_string());
-    if let Some(ts) = toolsets_flag {
+    mcp_args.push(opts.profile.to_string());
+    if let Some(ts) = opts.toolsets_flag {
         mcp_args.push("--toolsets".to_string());
         mcp_args.push(ts.to_string());
     }
-    if enable_mcp_apps {
+    if opts.enable_mcp_apps {
         mcp_args.push("--enable-mcp-apps".to_string());
     }
-    if let Some(n) = max_active {
+    if let Some(n) = opts.max_active {
         mcp_args.push("--max-active".to_string());
         mcp_args.push(n.to_string());
     }
-    if let Some(secs) = deadline_secs {
+    if let Some(secs) = opts.deadline_secs {
         mcp_args.push("--deadline-secs".to_string());
         mcp_args.push(secs.to_string());
     }

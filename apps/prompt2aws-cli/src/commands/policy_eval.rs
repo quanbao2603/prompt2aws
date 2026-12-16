@@ -4,17 +4,17 @@
 use std::path::{Path, PathBuf};
 
 use p2a_application::{
-    enforce_governance_fail_on, intersect_mcp_policy, parse_trusted_waivers_str, redact_chat_text,
-    resolve_effective_monthly_budget_usd, GovernanceFailOn, McpPolicyRequest, PolicyWaiver,
-    WorkspacePolicySpec, MAX_WAIVERS_FILE_BYTES, MAX_WORKSPACE_POLICY_BYTES,
-    MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED, WORKSPACE_POLICY_REL_PATH,
+    intersect_mcp_policy_with_catalog, redact_chat_text, resolve_effective_monthly_budget_usd,
+    GovernanceFailOn, McpPolicyRequest, PolicyWaiver, StickyPolicySnapshot, WorkspacePolicySpec,
+    MAX_WAIVERS_FILE_BYTES, MAX_WORKSPACE_POLICY_BYTES, MONTHLY_BUDGET_ADVISORY_MODE,
+    MONTHLY_BUDGET_ENFORCED, WORKSPACE_POLICY_REL_PATH,
 };
 
 use crate::commands::eca_batch::FailOnThreshold;
-use crate::commands::policy_budget::{load_workspace_policy_with_snapshot, PolicyFileSnapshot};
+use crate::commands::policy_budget::load_workspace_policy_with_snapshot;
 use crate::commands::waivers::load_waivers_file;
 use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
+use crate::composition::CliReadAccess;
 
 #[derive(Debug)]
 pub struct PolicyInspectionOutcome {
@@ -69,7 +69,7 @@ fn validate_waivers_extension(rel_path: &str) -> Result<(), CliFailure> {
 }
 
 fn load_workspace_waivers_bounded(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     rel_path: &str,
 ) -> Result<Vec<PolicyWaiver>, CliFailure> {
     validate_waivers_extension(rel_path)?;
@@ -84,13 +84,16 @@ fn load_workspace_waivers_bounded(
         ))
         .with_error_code("POLICY_WAIVERS_FILE_MISSING"));
     };
-    parse_trusted_waivers_str(&raw).map_err(|err| CliFailure::from_application_error(&err))
+    runtime
+        .read_services()
+        .parse_waivers_str(&raw)
+        .map_err(|err| CliFailure::from_application_error(&err))
 }
 
 /// Inspects `.prompt2aws/mcp-policy.yaml` and optional `governance.default_waivers_file`
 /// without creating or mutating any files on disk.
 pub fn inspect_policy_and_waivers(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     now_epoch_secs: u64,
 ) -> PolicyInspectionOutcome {
     let policy_path = runtime.workspace_dir().join(WORKSPACE_POLICY_REL_PATH);
@@ -130,7 +133,8 @@ pub fn inspect_policy_and_waivers(
         }
     };
 
-    let spec = match WorkspacePolicySpec::parse_yaml(&raw) {
+    let catalog = prompt2aws_mcp::shared_policy_tool_catalog();
+    let spec = match WorkspacePolicySpec::parse_yaml_with_catalog(&raw, Some(catalog)) {
         Ok(s) => s,
         Err(err) => {
             return PolicyInspectionOutcome {
@@ -148,7 +152,8 @@ pub fn inspect_policy_and_waivers(
         }
     };
 
-    let eff = match intersect_mcp_policy(&McpPolicyRequest::default_unrestricted(), Some(&spec)) {
+    let unrestricted = McpPolicyRequest::unrestricted_for(catalog);
+    let eff = match intersect_mcp_policy_with_catalog(&unrestricted, Some(&spec), catalog) {
         Ok(eff) => eff,
         Err(err) => {
             return PolicyInspectionOutcome {
@@ -169,9 +174,9 @@ pub fn inspect_policy_and_waivers(
     if let Some(ref default_prof) = spec.cli.default_profile {
         let prof_req = McpPolicyRequest {
             profile: default_prof.clone(),
-            ..McpPolicyRequest::default_unrestricted()
+            ..unrestricted
         };
-        if let Err(err) = intersect_mcp_policy(&prof_req, Some(&spec)) {
+        if let Err(err) = intersect_mcp_policy_with_catalog(&prof_req, Some(&spec), catalog) {
             return PolicyInspectionOutcome {
                 policy_path,
                 configured: true,
@@ -243,27 +248,31 @@ pub struct ResolvedGovernancePolicy {
     pub waivers: Vec<PolicyWaiver>,
     pub advisory_budget_note: Option<&'static str>,
     pub policy_budget_usd: Option<f64>,
-    pub policy_snapshot: Option<PolicyFileSnapshot>,
+    pub policy_snapshot: StickyPolicySnapshot,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveGovernancePolicyRequest<'a> {
+    pub use_workspace_policy: bool,
+    pub cli_fail_on: Option<FailOnThreshold>,
+    pub is_guardrails: bool,
+    pub guardrails_strict: bool,
+    pub cli_fail_on_expired_waivers: bool,
+    pub cli_waivers_path: Option<&'a Path>,
+    pub cli_budget_usd: Option<f64>,
 }
 
 /// Resolves effective governance settings for `review` and `guardrails`, failing closed on
 /// malformed policy, missing policy when `--use-workspace-policy` is set, `--fail-on` downgrade,
 /// invalid `--budget`, or `--waivers` overriding `governance.default_waivers_file`.
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_governance_policy(
-    runtime: &CliRuntime,
-    use_workspace_policy: bool,
-    cli_fail_on: Option<FailOnThreshold>,
-    is_guardrails: bool,
-    guardrails_strict: bool,
-    cli_fail_on_expired_waivers: bool,
-    cli_waivers_path: Option<&Path>,
-    cli_budget_usd: Option<f64>,
+    runtime: &dyn CliReadAccess,
+    req: ResolveGovernancePolicyRequest<'_>,
 ) -> Result<ResolvedGovernancePolicy, CliFailure> {
     let loaded = load_workspace_policy_with_snapshot(runtime)?;
     let parsed_spec = loaded.spec;
     let policy_snapshot = loaded.snapshot;
-    if parsed_spec.is_none() && use_workspace_policy {
+    if parsed_spec.is_none() && req.use_workspace_policy {
         return Err(CliFailure::runtime(
             "WORKSPACE_POLICY_MISSING: --use-workspace-policy requested, but '.prompt2aws/mcp-policy.yaml' does not exist",
         )
@@ -272,13 +281,13 @@ pub fn resolve_governance_policy(
     let policy_budget_usd = parsed_spec
         .as_ref()
         .and_then(|s| s.governance.monthly_budget_usd);
-    let _ = resolve_effective_monthly_budget_usd(policy_budget_usd, cli_budget_usd)
+    let _ = resolve_effective_monthly_budget_usd(policy_budget_usd, req.cli_budget_usd)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     let advisory_budget_note = parsed_spec
         .as_ref()
         .and_then(WorkspacePolicySpec::monthly_budget_advisory_note);
 
-    let active_spec = if use_workspace_policy {
+    let active_spec = if req.use_workspace_policy {
         parsed_spec.as_ref()
     } else {
         parsed_spec
@@ -287,8 +296,8 @@ pub fn resolve_governance_policy(
     };
 
     let Some(spec) = active_spec else {
-        let fail_on = cli_fail_on.unwrap_or(if is_guardrails {
-            if guardrails_strict {
+        let fail_on = req.cli_fail_on.unwrap_or(if req.is_guardrails {
+            if req.guardrails_strict {
                 FailOnThreshold::High
             } else {
                 FailOnThreshold::Critical
@@ -296,20 +305,20 @@ pub fn resolve_governance_policy(
         } else {
             FailOnThreshold::None
         });
-        let strict_engine = is_guardrails
-            && (guardrails_strict
+        let strict_engine = req.is_guardrails
+            && (req.guardrails_strict
                 || matches!(
                     fail_on,
                     FailOnThreshold::High | FailOnThreshold::Medium | FailOnThreshold::Low
                 ));
-        let waivers = match cli_waivers_path {
+        let waivers = match req.cli_waivers_path {
             Some(p) => load_waivers_file(p)?,
             None => Vec::new(),
         };
         return Ok(ResolvedGovernancePolicy {
             fail_on,
             strict_engine,
-            fail_on_expired_waivers: cli_fail_on_expired_waivers,
+            fail_on_expired_waivers: req.cli_fail_on_expired_waivers,
             waivers,
             advisory_budget_note,
             policy_budget_usd,
@@ -317,14 +326,16 @@ pub fn resolve_governance_policy(
         });
     };
 
-    let enforced = enforce_governance_fail_on(
-        cli_fail_on.map(FailOnThreshold::to_governance),
-        spec.governance.fail_on,
-    )
-    .map_err(|err| CliFailure::from_application_error(&err))?;
+    let enforced = runtime
+        .read_services()
+        .evaluate_governance_fail_on(
+            req.cli_fail_on.map(FailOnThreshold::to_governance),
+            Some(spec),
+        )
+        .map_err(|err| CliFailure::from_application_error(&err))?;
 
-    let fail_on = if is_guardrails && cli_fail_on.is_none() {
-        let baseline = if guardrails_strict {
+    let fail_on = if req.is_guardrails && req.cli_fail_on.is_none() {
+        let baseline = if req.guardrails_strict {
             GovernanceFailOn::High
         } else {
             GovernanceFailOn::Critical
@@ -334,18 +345,18 @@ pub fn resolve_governance_policy(
         FailOnThreshold::from_governance(enforced)
     };
 
-    let strict_engine = is_guardrails
-        && (guardrails_strict
+    let strict_engine = req.is_guardrails
+        && (req.guardrails_strict
             || matches!(
                 fail_on,
                 FailOnThreshold::High | FailOnThreshold::Medium | FailOnThreshold::Low
             ));
     let fail_on_expired_waivers =
-        cli_fail_on_expired_waivers || spec.governance.fail_on_expired_waivers;
+        req.cli_fail_on_expired_waivers || spec.governance.fail_on_expired_waivers;
 
     let waivers = match spec.governance.default_waivers_file.as_deref() {
         Some(rel_waivers) => {
-            if cli_waivers_path.is_some() {
+            if req.cli_waivers_path.is_some() {
                 return Err(CliFailure::runtime(
                     "POLICY_WAIVERS_OVERRIDE_FORBIDDEN: --waivers cannot override workspace policy governance.default_waivers_file when workspace policy is active",
                 )
@@ -353,7 +364,7 @@ pub fn resolve_governance_policy(
             }
             load_workspace_waivers_bounded(runtime, rel_waivers)?
         }
-        None => match cli_waivers_path {
+        None => match req.cli_waivers_path {
             Some(p) => load_waivers_file(p)?,
             None => Vec::new(),
         },

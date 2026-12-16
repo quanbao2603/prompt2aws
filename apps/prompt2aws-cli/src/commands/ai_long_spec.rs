@@ -18,7 +18,7 @@ use crate::commands::models_global::{
     find_global_profile, load_global_profiles, merge_workspace_and_global_profiles,
 };
 use crate::commands::CliFailure;
-use crate::composition::{CliDbState, CliRuntime};
+use crate::composition::{CliDbState, CliWorkspaceReadAccess};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum AiProviderArg {
@@ -90,12 +90,17 @@ pub struct CommonAiArgs {
     pub json_report: bool,
 }
 
-fn find_sole_ready_provider(runtime: &CliRuntime) -> (Option<String>, Option<String>) {
+fn find_sole_ready_provider<R: CliWorkspaceReadAccess>(
+    runtime: &R,
+) -> (Option<String>, Option<String>) {
     let ws_profiles = if matches!(
         runtime.db_state(),
         CliDbState::Ready { .. } | CliDbState::InMemory
     ) {
-        runtime.services.models.list_profiles().unwrap_or_default()
+        runtime
+            .workspace_read_services()
+            .list_model_profiles()
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -107,17 +112,17 @@ fn find_sole_ready_provider(runtime: &CliRuntime) -> (Option<String>, Option<Str
     if merged.len() > 1 {
         return (None, None);
     }
-    let byok = runtime.services.models.byok_status();
+    let byok = runtime.workspace_read_services().byok_status();
     let p = &byok.providers;
     let ready: Vec<&'static str> = [
-        (p.openai, "openai"),
-        (p.gemini, "gemini"),
-        (p.bedrock, "bedrock"),
-        (p.openai_compatible, "openai_compatible"),
-        (p.anthropic_compatible, "anthropic_compatible"),
+        "openai",
+        "gemini",
+        "bedrock",
+        "openai_compatible",
+        "anthropic_compatible",
     ]
     .into_iter()
-    .filter_map(|(ok, name)| ok.then_some(name))
+    .filter(|name| p.is_ready(name))
     .collect();
     if ready.len() == 1 {
         return (None, Some(ready[0].to_string()));
@@ -125,27 +130,44 @@ fn find_sole_ready_provider(runtime: &CliRuntime) -> (Option<String>, Option<Str
     (None, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_provider_opts(
-    runtime: &CliRuntime,
-    profile: Option<String>,
-    provider: Option<AiProviderArg>,
-    model: Option<String>,
-    ollama_endpoint: Option<String>,
-    base_url: Option<String>,
-    region: Option<String>,
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CliProviderResolveRequest {
+    pub profile: Option<String>,
+    pub provider: Option<AiProviderArg>,
+    pub model: Option<String>,
+    pub ollama_endpoint: Option<String>,
+    pub base_url: Option<String>,
+    pub region: Option<String>,
+}
+
+impl From<&CommonAiArgs> for CliProviderResolveRequest {
+    fn from(common: &CommonAiArgs) -> Self {
+        Self {
+            profile: common.profile.clone(),
+            provider: common.provider,
+            model: common.model.clone(),
+            ollama_endpoint: common.ollama_endpoint.clone(),
+            base_url: common.base_url.clone(),
+            region: common.region.clone(),
+        }
+    }
+}
+
+pub(crate) fn resolve_provider_opts<R: CliWorkspaceReadAccess>(
+    runtime: &R,
+    req: CliProviderResolveRequest,
 ) -> Result<ResolvedAiProvider, CliFailure> {
-    if profile.is_some() && provider.is_some() {
+    if req.profile.is_some() && req.provider.is_some() {
         return Err(CliFailure::runtime(
             "cannot combine --profile with --provider override; pass --profile or --provider",
         ));
     }
     let defaults = load_effective_cli_defaults(runtime)?;
-    let aws_region = region.or(defaults.default_region);
+    let aws_region = req.region.or(defaults.default_region);
 
-    let (resolved_profile, resolved_provider) = if let Some(pid) = profile {
+    let (resolved_profile, resolved_provider) = if let Some(pid) = req.profile {
         (Some(pid), None)
-    } else if let Some(prov) = provider {
+    } else if let Some(prov) = req.provider {
         (None, Some(prov.as_str().to_string()))
     } else if let Some(def_prof) = defaults.default_profile {
         (Some(def_prof), None)
@@ -172,9 +194,8 @@ pub(crate) fn resolve_provider_opts(
             CliDbState::Ready { .. } | CliDbState::InMemory
         ) {
             runtime
-                .services
-                .models
-                .get_profile(&pid)
+                .workspace_read_services()
+                .get_model_profile(&pid)
                 .map_err(|err| CliFailure::from_application_error(&err))?
                 .is_some()
         } else {
@@ -182,28 +203,29 @@ pub(crate) fn resolve_provider_opts(
         };
         if in_workspace {
             return runtime
-                .services
-                .models
+                .workspace_read_services()
                 .resolve_provider_for_request(ResolveAiProviderRequest {
                     model_profile_id: Some(pid),
                     provider: None,
-                    model,
-                    ollama_endpoint,
-                    custom_base_url: base_url,
+                    model: req.model,
+                    ollama_endpoint: req.ollama_endpoint,
+                    custom_base_url: req.base_url,
                     aws_region,
                 })
                 .map_err(|err| CliFailure::from_application_error(&err));
         }
         if let Some(gp) = find_global_profile(&pid)? {
-            let effective_model = model.filter(|m| !m.trim().is_empty()).or(Some(gp.model_id));
+            let effective_model = req
+                .model
+                .filter(|m| !m.trim().is_empty())
+                .or(Some(gp.model_id));
             let (eff_ollama, eff_base_url) = if gp.protocol == "ollama" {
-                (ollama_endpoint.or(gp.base_url), base_url)
+                (req.ollama_endpoint.or(gp.base_url), req.base_url)
             } else {
-                (ollama_endpoint, base_url.or(gp.base_url))
+                (req.ollama_endpoint, req.base_url.or(gp.base_url))
             };
             let mut resolved = runtime
-                .services
-                .models
+                .workspace_read_services()
                 .resolve_provider_for_request(ResolveAiProviderRequest {
                     model_profile_id: None,
                     provider: Some(gp.protocol),
@@ -229,14 +251,13 @@ pub(crate) fn resolve_provider_opts(
     }
 
     runtime
-        .services
-        .models
+        .workspace_read_services()
         .resolve_provider_for_request(ResolveAiProviderRequest {
             model_profile_id: None,
             provider: resolved_provider,
-            model,
-            ollama_endpoint,
-            custom_base_url: base_url,
+            model: req.model,
+            ollama_endpoint: req.ollama_endpoint,
+            custom_base_url: req.base_url,
             aws_region,
         })
         .map_err(|err| CliFailure::from_application_error(&err))

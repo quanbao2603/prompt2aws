@@ -3,18 +3,18 @@
 use p2a_ports::PortErrorCategory;
 use p2a_schema::{
     apply_topology_patch, fingerprint_topology, AiSelection, ArchitecturePage, PatchApplyOutcome,
-    Severity, TopologyPatch, ValidationIssue,
+    Severity, ValidationIssue,
 };
 use p2a_validator::ArchitectureValidator;
 
+use crate::budget::usage_token_count;
 use crate::context::select_catalog_hints_for_request;
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::{
-    canonicalize_patch_catalog_refs, extract_source_boundary_evidence, normalize_ai_topology_patch,
-    usage_token_count, HygieneContext, NormalizationReport,
+    extract_source_boundary_evidence, prepare_page_wire_patch, HygieneContext, NormalizationReport,
+    PagePatchPrepError,
 };
 use crate::long_spec::blueprint::PlannedPage;
-use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::complete_structured_with_progress;
 use crate::prompt::{build_completion_request, PromptBuildInput};
 
@@ -71,7 +71,7 @@ pub(super) async fn synthesize_single_page(
         check_pre_round_locked(
             ctx,
             &format!("page_{}_pass_{pass}", planned.page_id),
-            ctx.clock.elapsed_ms(),
+            ctx.clock.now_monotonic_ms(),
         )?;
 
         let prompt_for_pass = build_page_pass_prompt(
@@ -136,55 +136,45 @@ pub(super) async fn synthesize_single_page(
             ctx,
             usage_token_count(&resp.usage),
             &format!("page_{}_post_{pass}", planned.page_id),
-            ctx.clock.elapsed_ms(),
+            ctx.clock.now_monotonic_ms(),
         )?;
 
-        let mut patch: TopologyPatch = match extract_and_parse_wire_patch(&resp.content) {
-            Ok(p) => {
-                truncated_note = false;
-                p
-            }
-            Err(err) => {
-                truncated_note = err.code() == ai_error_codes::RESPONSE_TRUNCATED;
-                feedback_errors = history.push_single(pass, err.code(), "$", err.to_string());
-                last_err = Some(err);
-                continue;
-            }
-        };
-
-        if patch.target_page_id != planned.page_id {
-            let msg = format!(
-                "page synthesis patch targeted '{}' instead of scoped page '{}'",
-                patch.target_page_id, planned.page_id
-            );
-            feedback_errors = history.push_single(
-                pass,
-                ai_error_codes::WIRE_CONTRACT_VIOLATION,
-                "$.target_page_id",
-                msg.clone(),
-            );
-            last_err = Some(wire_err(msg));
-            continue;
-        }
-
-        canonicalize_patch_catalog_refs(&mut patch, ctx.registry);
         let hygiene_ctx = HygieneContext {
             mode: ctx.hygiene_mode,
             peer_supports_edge_description: ctx.config.peer_supports_edge_description,
             source_evidence: source_evidence.clone(),
         };
-        let (patch, norm_report) = match normalize_ai_topology_patch(
-            &scratch_doc,
+        let (patch, norm_report) = match prepare_page_wire_patch(
+            &resp.content,
             &planned.page_id,
-            &patch,
+            &scratch_doc,
             ctx.registry,
             &hygiene_ctx,
         ) {
-            Ok(res) => res,
-            Err(err) => {
+            Ok(res) => {
+                truncated_note = false;
+                res
+            }
+            Err(PagePatchPrepError::Wire {
+                code,
+                path,
+                message,
+                truncated,
+            }) => {
+                truncated_note = truncated;
+                feedback_errors = history.push_single(pass, code, path, message.clone());
+                last_err = Some(if truncated {
+                    AiError::WireContract { code, message }
+                } else {
+                    wire_err(message)
+                });
+                continue;
+            }
+            Err(PagePatchPrepError::Apply(msg)) => {
+                truncated_note = false;
                 feedback_errors =
-                    history.push_single(pass, "AI_PATCH_APPLY_ERROR", "$", err.to_string());
-                last_err = Some(wire_err(err.to_string()));
+                    history.push_single(pass, "AI_PATCH_APPLY_ERROR", "$", msg.clone());
+                last_err = Some(wire_err(msg));
                 continue;
             }
         };

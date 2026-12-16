@@ -1,3 +1,4 @@
+use crate::descriptors::AwsResourceKey;
 use p2a_schema::model::Node;
 use serde_json::Value;
 
@@ -90,24 +91,26 @@ pub(crate) fn is_bedrock_target_node(node: &Node) -> bool {
 /// using structured metadata/custom_args and explicit naming evidence without guessing blindly.
 pub(crate) fn refine_serverless_tf_type(node: &Node, base: Option<String>) -> Option<String> {
     let base_type = base?;
-    match base_type.as_str() {
-        "aws_cloudwatch_event_bus" => {
-            if is_event_bus_explicit(node) {
-                Some("aws_cloudwatch_event_bus".to_string())
-            } else if is_event_rule_evidenced(node) {
-                Some("aws_cloudwatch_event_rule".to_string())
-            } else {
-                Some(base_type)
-            }
+    let event_bus_tf = AwsResourceKey::EventBus.tf_type();
+    let event_rule_tf = AwsResourceKey::EventRule.tf_type();
+    let log_group_tf = AwsResourceKey::LogGroup.tf_type();
+    let alarm_tf = AwsResourceKey::MetricAlarm.tf_type();
+    if base_type == event_bus_tf {
+        if is_event_bus_explicit(node) {
+            Some(event_bus_tf.to_string())
+        } else if is_event_rule_evidenced(node) {
+            Some(event_rule_tf.to_string())
+        } else {
+            Some(base_type)
         }
-        "aws_cloudwatch_log_group" => {
-            if is_metric_alarm_evidenced(node) && !is_log_group_explicit(node) {
-                Some("aws_cloudwatch_metric_alarm".to_string())
-            } else {
-                Some(base_type)
-            }
+    } else if base_type == log_group_tf {
+        if is_metric_alarm_evidenced(node) && !is_log_group_explicit(node) {
+            Some(alarm_tf.to_string())
+        } else {
+            Some(base_type)
         }
-        _ => Some(base_type),
+    } else {
+        Some(base_type)
     }
 }
 

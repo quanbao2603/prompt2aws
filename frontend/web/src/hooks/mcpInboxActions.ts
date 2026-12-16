@@ -2,11 +2,17 @@
  * Lazy-loaded MCP Approval Inbox actions (`previewProposal`, `approveProposal`, `rejectProposal`).
  */
 
-import { ApiClientError, isAlreadyDecidedProposalError, type LocalCanvasApiPort } from "../api/client";
+import { ApiClientError, isAlreadyDecidedProposalError, type DocumentApiPort, type WorkbenchApiPort } from "../api/client";
 import type { McpProposalDiffDto, McpProposalPreviewDto, McpProposalSummaryDto, WorkbenchTab } from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
 import type { CaptureConflictFn } from "./useConflictRecovery";
 import type { LatestDocSnapshot } from "./useWorkspaceDocs";
+
+export type McpInboxApiPort = Pick<
+  WorkbenchApiPort,
+  "listMcpProposals" | "previewMcpProposal" | "decideMcpProposal"
+> &
+  Pick<DocumentApiPort, "listDocuments">;
 
 export function toMcpPreviewDiffSets(diff?: McpProposalDiffDto | null): PreviewDiffSets | undefined {
   if (!diff) return undefined;
@@ -25,7 +31,7 @@ export function toMcpPreviewDiffSets(diff?: McpProposalDiffDto | null): PreviewD
 }
 
 export interface McpActionCtx {
-  api: LocalCanvasApiPort;
+  api: McpInboxApiPort;
   activeDocId: string;
   proposals: McpProposalSummaryDto[];
   mcpPreview: McpProposalPreviewDto | null;
@@ -48,7 +54,7 @@ export interface McpActionCtx {
 export async function execMcpSseEvent(
   env: { event: string; data?: Record<string, unknown> },
   ctx: {
-    api: LocalCanvasApiPort;
+    api: Pick<DocumentApiPort, "listDocuments">;
     latestDocRef: React.MutableRefObject<LatestDocSnapshot>;
     setExternalUpdate: React.Dispatch<React.SetStateAction<{ docId: string; fromRevision: number; toRevision: number } | null>>;
     setMcpPreview: React.Dispatch<React.SetStateAction<McpProposalPreviewDto | null>>;
@@ -62,24 +68,22 @@ export async function execMcpSseEvent(
   const eventDocId = typeof data.document_id === "string" ? data.document_id : "";
   if (env.event === "connected" || env.event === "external_workspace_changed") {
     void ctx.refreshProposals();
-    if (typeof ctx.api.listDocuments === "function") {
-      try {
-        const docs = await ctx.api.listDocuments();
-        ctx.onDocumentsReconciled?.(docs);
-        const cur = ctx.latestDocRef.current;
-        if (cur.docId) {
-          const match = docs.find((d) => d.id === cur.docId);
-          if (match && match.document_revision > cur.revision) {
-            ctx.setExternalUpdate((prev) => ({
-              docId: cur.docId,
-              fromRevision: prev && prev.docId === cur.docId ? prev.fromRevision : cur.revision,
-              toRevision: prev && prev.docId === cur.docId ? Math.max(prev.toRevision, match.document_revision) : match.document_revision
-            }));
-          }
+    try {
+      const docs = await ctx.api.listDocuments();
+      ctx.onDocumentsReconciled?.(docs);
+      const cur = ctx.latestDocRef.current;
+      if (cur.docId) {
+        const match = docs.find((d) => d.id === cur.docId);
+        if (match && match.document_revision > cur.revision) {
+          ctx.setExternalUpdate((prev) => ({
+            docId: cur.docId,
+            fromRevision: prev && prev.docId === cur.docId ? prev.fromRevision : cur.revision,
+            toRevision: prev && prev.docId === cur.docId ? Math.max(prev.toRevision, match.document_revision) : match.document_revision
+          }));
         }
-      } catch {
-        // Ignore transient reconciliation failure.
       }
+    } catch {
+      // Ignore transient reconciliation failure.
     }
   } else if (env.event === "document_deleted") {
     if (eventDocId && eventDocId === ctx.latestDocRef.current.docId) {

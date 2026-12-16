@@ -25,11 +25,12 @@ use p2a_security_core::Redactor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::hcl_validate::{
     parse_hcl_blocks, validate_hcl_files, HclValidationReport, ParsedHclBlock,
 };
+use crate::model_helpers::sanitize_stable_id;
+use crate::types::IacSourceFile;
 use crate::IacWarning;
 use builder::{ParsedTfResource, TfImportBuilder};
 use hcl_context::{
@@ -61,25 +62,15 @@ pub struct OpaqueIacResource {
     pub raw_summary: String,
 }
 
-pub(crate) fn sanitize_stable_id(prefix: &str, raw: &str) -> String {
-    let mut out = String::from(prefix);
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push('_');
-        }
-    }
-    if out.len() <= 64 {
-        return out;
-    }
-    let mut h = Sha256::new();
-    h.update(prefix.as_bytes());
-    h.update(b":");
-    h.update(raw.as_bytes());
-    let digest = hex::encode(h.finalize());
-    let head: String = out.chars().take(55).collect();
-    format!("{head}_{}", &digest[..8])
+pub(crate) fn import_terraform_hcl_files(
+    source_id: &str,
+    files: &[IacSourceFile],
+) -> IacImportPreview {
+    let map: BTreeMap<String, String> = files
+        .iter()
+        .map(|f| (f.path.clone(), f.content.clone()))
+        .collect();
+    import_terraform_hcl(source_id, &map)
 }
 
 /// Imports one or more Terraform `.tf` source files offline into a preview `ArchitectureDocument`.

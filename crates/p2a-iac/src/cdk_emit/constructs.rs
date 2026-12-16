@@ -3,8 +3,12 @@ use std::fmt::Write as _;
 
 use p2a_schema::Node;
 
+use crate::descriptors::{by_tf_type, AwsResourceKey, CdkTemplateKind};
 use crate::hygiene::redact_untrusted_text;
 
+/// Emits a CDK TypeScript construct for `tf_type`. Returns `true` when a real construct was
+/// mapped, or `false` when `tf_type` has no CDK mapping (emitting only a TODO comment, never
+/// fabricating `WaitConditionHandle` or recording in `mapped_resources`).
 pub(super) fn emit_cdk_node_construct(
     body: &mut String,
     node: &Node,
@@ -13,82 +17,132 @@ pub(super) fn emit_cdk_node_construct(
     vpc_var: Option<&str>,
     imports: &mut BTreeSet<&'static str>,
     mapped_resources: &mut Vec<String>,
-) {
+) -> bool {
     let lid = pascal_ident(&node.id, "Resource");
-    match tf_type {
-        "aws_s3_bucket" => {
-            imports.insert("aws_s3 as s3");
-            let _ = writeln!(body, "    const {var} = new s3.Bucket(this, '{lid}', {{ blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, encryption: s3.BucketEncryption.S3_MANAGED, enforceSSL: true }});");
-            mapped_resources.push(format!("cdk:s3.Bucket.{}", node.id));
-        }
-        "aws_dynamodb_table" => {
-            imports.insert("aws_dynamodb as dynamodb");
-            let _ = writeln!(body, "    const {var} = new dynamodb.Table(this, '{lid}', {{ partitionKey: {{ name: 'id', type: dynamodb.AttributeType.STRING }}, billingMode: dynamodb.BillingMode.PAY_PER_REQUEST, encryption: dynamodb.TableEncryption.AWS_MANAGED }});");
-            mapped_resources.push(format!("cdk:dynamodb.Table.{}", node.id));
-        }
-        "aws_lambda_function" => {
-            imports.insert("aws_lambda as lambda");
-            let vpc_prop = vpc_var.map(|v| format!(", vpc: {v}")).unwrap_or_default();
-            let _ = writeln!(body, "    const {var} = new lambda.Function(this, '{lid}', {{ runtime: lambda.Runtime.PROVIDED_AL2023, handler: 'bootstrap', code: lambda.Code.fromInline('handler'){vpc_prop} }});");
-            mapped_resources.push(format!("cdk:lambda.Function.{}", node.id));
-        }
-        "aws_ecs_cluster" | "aws_ecs_service" | "aws_ecs_task_definition" => {
-            imports.insert("aws_ecs as ecs");
-            let vpc_prop = vpc_var
-                .map(|v| format!(" {{ vpc: {v} }}"))
-                .unwrap_or_else(|| " {}".to_string());
-            let _ = writeln!(
-                body,
-                "    const {var} = new ecs.Cluster(this, '{lid}',{vpc_prop});"
-            );
-            mapped_resources.push(format!("cdk:ecs.Cluster.{}", node.id));
-        }
-        "aws_db_instance" | "aws_rds_cluster" => {
-            if let Some(v) = vpc_var {
-                imports.insert("aws_ec2 as ec2");
-                imports.insert("aws_rds as rds");
-                let _ = writeln!(body, "    const {var} = new rds.DatabaseInstance(this, '{lid}', {{ engine: rds.DatabaseInstanceEngine.postgres({{ version: rds.PostgresEngineVersion.VER_16 }}), vpc: {v}, vpcSubnets: {{ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }}, storageEncrypted: true, multiAz: true, publiclyAccessible: false }});");
-            } else {
-                let _ = writeln!(body, "    const {var} = new cdk.CfnResource(this, '{lid}', {{ type: 'AWS::RDS::DBInstance' }});");
+    if let Some(desc) = by_tf_type(tf_type) {
+        if let Some(spec) = desc.cdk_construct {
+            match spec.template {
+                CdkTemplateKind::S3Bucket => {
+                    imports.insert(spec.import_clause);
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}', {{ blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, encryption: s3.BucketEncryption.S3_MANAGED, enforceSSL: true }});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::DynamoDbTable => {
+                    imports.insert(spec.import_clause);
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}', {{ partitionKey: {{ name: 'id', type: dynamodb.AttributeType.STRING }}, billingMode: dynamodb.BillingMode.PAY_PER_REQUEST, encryption: dynamodb.TableEncryption.AWS_MANAGED }});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::LambdaFunction => {
+                    imports.insert(spec.import_clause);
+                    let vpc_prop = vpc_var.map(|v| format!(", vpc: {v}")).unwrap_or_default();
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}', {{ runtime: lambda.Runtime.PROVIDED_AL2023, handler: 'bootstrap', code: lambda.Code.fromInline('handler'){vpc_prop} }});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::ContainerWorkload if desc.key != AwsResourceKey::EksCluster => {
+                    imports.insert(spec.import_clause);
+                    let vpc_prop = vpc_var
+                        .map(|v| format!(" {{ vpc: {v} }}"))
+                        .unwrap_or_else(|| " {}".to_string());
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}',{vpc_prop});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::RdsDatabase => {
+                    if let Some(v) = vpc_var {
+                        imports.insert("aws_ec2 as ec2");
+                        imports.insert(spec.import_clause);
+                        let _ = writeln!(
+                            body,
+                            "    const {var} = new {}(this, '{lid}', {{ engine: rds.DatabaseInstanceEngine.postgres({{ version: rds.PostgresEngineVersion.VER_16 }}), vpc: {v}, vpcSubnets: {{ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }}, storageEncrypted: true, multiAz: true, publiclyAccessible: false }});",
+                            spec.construct_name
+                        );
+                    } else {
+                        let cfn_ty = AwsResourceKey::DbInstance.cfn_type().unwrap_or_default();
+                        let _ = writeln!(
+                            body,
+                            "    const {var} = new cdk.CfnResource(this, '{lid}', {{ type: '{cfn_ty}' }});"
+                        );
+                    }
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::LoadBalancer => {
+                    if let Some(v) = vpc_var {
+                        imports.insert(spec.import_clause);
+                        let _ = writeln!(
+                            body,
+                            "    const {var} = new {}(this, '{lid}', {{ vpc: {v}, internetFacing: true }});",
+                            spec.construct_name
+                        );
+                    } else {
+                        let cfn_ty = desc.cfn_type.unwrap_or_default();
+                        let _ = writeln!(
+                            body,
+                            "    const {var} = new cdk.CfnResource(this, '{lid}', {{ type: '{cfn_ty}' }});"
+                        );
+                    }
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::SqsQueue => {
+                    imports.insert(spec.import_clause);
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}', {{ enforceSSL: true }});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::SnsTopic => {
+                    imports.insert(spec.import_clause);
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}');",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                CdkTemplateKind::LogGroup => {
+                    imports.insert(spec.import_clause);
+                    let _ = writeln!(
+                        body,
+                        "    const {var} = new {}(this, '{lid}', {{ retention: logs.RetentionDays.ONE_MONTH }});",
+                        spec.construct_name
+                    );
+                    mapped_resources.push(format!("cdk:{}.{}", spec.construct_name, node.id));
+                    return true;
+                }
+                _ => {}
             }
-            mapped_resources.push(format!("cdk:rds.DatabaseInstance.{}", node.id));
-        }
-        "aws_lb" => {
-            if let Some(v) = vpc_var {
-                imports.insert("aws_elasticloadbalancingv2 as elbv2");
-                let _ = writeln!(body, "    const {var} = new elbv2.ApplicationLoadBalancer(this, '{lid}', {{ vpc: {v}, internetFacing: true }});");
-            } else {
-                let _ = writeln!(body, "    const {var} = new cdk.CfnResource(this, '{lid}', {{ type: 'AWS::ElasticLoadBalancingV2::LoadBalancer' }});");
-            }
-            mapped_resources.push(format!("cdk:elbv2.ApplicationLoadBalancer.{}", node.id));
-        }
-        "aws_sqs_queue" => {
-            imports.insert("aws_sqs as sqs");
-            let _ = writeln!(
-                body,
-                "    const {var} = new sqs.Queue(this, '{lid}', {{ enforceSSL: true }});"
-            );
-            mapped_resources.push(format!("cdk:sqs.Queue.{}", node.id));
-        }
-        "aws_sns_topic" => {
-            imports.insert("aws_sns as sns");
-            let _ = writeln!(body, "    const {var} = new sns.Topic(this, '{lid}');");
-            mapped_resources.push(format!("cdk:sns.Topic.{}", node.id));
-        }
-        "aws_cloudwatch_log_group" => {
-            imports.insert("aws_logs as logs");
-            let _ = writeln!(body, "    const {var} = new logs.LogGroup(this, '{lid}', {{ retention: logs.RetentionDays.ONE_MONTH }});");
-            mapped_resources.push(format!("cdk:logs.LogGroup.{}", node.id));
-        }
-        other => {
-            let _ = writeln!(
-                body,
-                "    // Service '{other}' ({})\n    const {var} = new cdk.CfnResource(this, '{lid}', {{ type: 'AWS::CloudFormation::WaitConditionHandle' }});",
-                sanitize_ts_string(&redact_untrusted_text(&node.label))
-            );
-            mapped_resources.push(format!("cdk:CfnResource.{}", node.id));
         }
     }
+    let _ = writeln!(
+        body,
+        "    // TODO(IAC_UNMAPPED_RESOURCE_TYPE): Service '{tf_type}' ({}) has no CDK construct mapping",
+        sanitize_ts_string(&redact_untrusted_text(&node.label))
+    );
+    false
 }
 
 pub(super) fn unique_ts_var(prefix: &str, raw: &str, used: &mut BTreeSet<String>) -> String {

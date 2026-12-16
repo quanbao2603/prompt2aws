@@ -4,20 +4,20 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
-    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
-    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
-    TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, ReasoningEffort, SecretKey, SecretReader, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
-    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
-};
+use crate::ai::capabilities::{model_supports_anthropic_vision, normalize_request_images};
 use crate::ai::streaming_parsers::AnthropicStreamAccumulator;
+use crate::shared::http_transport::{
+    get_secret_nonblocking, post_json_bounded_with_observer, post_json_streaming_lines,
+    with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
 pub const DEFAULT_ANTHROPIC_COMPATIBLE_MODEL: &str = "claude-3-7-sonnet-20250219";
@@ -239,10 +239,10 @@ pub fn parse_anthropic_response_body(
 pub struct AnthropicCompatibleAdapter {
     endpoint: String,
     default_model: String,
-    secret_store: Arc<dyn SecretStore>,
+    secret_store: Arc<dyn SecretReader>,
     policy: OutboundNetPolicy,
     http_cfg: AiHttpConfig,
-    client: reqwest::Client,
+    capabilities_override: Option<AiProviderCapabilities>,
 }
 
 impl std::fmt::Debug for AnthropicCompatibleAdapter {
@@ -256,7 +256,7 @@ impl std::fmt::Debug for AnthropicCompatibleAdapter {
 
 impl AnthropicCompatibleAdapter {
     pub fn new(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         base_url: Option<String>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
@@ -273,7 +273,7 @@ impl AnthropicCompatibleAdapter {
     /// Constructs the adapter using an explicit SSRF `OutboundNetPolicy`
     /// (e.g., `OutboundNetPolicy::for_loopback_test(port)` for offline loopback contract tests).
     pub fn new_with_policy(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         base_url: Option<String>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
@@ -291,7 +291,6 @@ impl AnthropicCompatibleAdapter {
                 false,
             )
         })?;
-        let client = build_http_client(&http_cfg)?;
         Ok(Self {
             endpoint,
             default_model: default_model
@@ -300,8 +299,14 @@ impl AnthropicCompatibleAdapter {
             secret_store,
             policy,
             http_cfg,
-            client,
+            capabilities_override: None,
         })
+    }
+
+    /// Overrides the declared capabilities from a model profile/preset.
+    pub fn with_capabilities(mut self, capabilities: AiProviderCapabilities) -> Self {
+        self.capabilities_override = Some(capabilities);
+        self
     }
 
     pub fn endpoint(&self) -> &str {
@@ -315,6 +320,9 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
     }
 
     fn capabilities(&self) -> AiProviderCapabilities {
+        if let Some(ref caps) = self.capabilities_override {
+            return caps.clone();
+        }
         let is_local = self
             .policy
             .validate_url(&self.endpoint)
@@ -323,9 +331,10 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
         AiProviderCapabilities {
             provider_id: "anthropic_compatible".to_string(),
             model_id: self.default_model.clone(),
-            supports_structured_json: true,
-            supports_vision: true,
-            supports_tool_calls: true,
+            supports_structured_json: false,
+            supports_vision: model_supports_anthropic_vision(&self.default_model),
+            supports_tool_calls: false,
+            supports_streaming: true,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: if is_local {
@@ -341,34 +350,19 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
-        request: AiCompletionRequest,
+        mut request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_streaming(request, cancel, observer, None)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        let observer = hooks.observer;
+        let delta_sink = hooks.delta_sink;
         Box::pin(async move {
+            normalize_request_images(&mut request)?;
             let api_key = get_secret_nonblocking(
                 &self.secret_store,
-                SecretKey::anthropic_compatible_api_key(),
+                SecretKey::provider_api_key("anthropic_compatible"),
             )
             .await?
             .ok_or_else(|| {
@@ -398,7 +392,6 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
                 let raw = post_json_bounded_with_observer(
                     BoundedJsonPost {
                         provider_id: "anthropic_compatible",
-                        client: &self.client,
                         policy: &self.policy,
                         cfg: &self.http_cfg,
                         url: &self.endpoint,
@@ -421,7 +414,6 @@ impl AiProviderPort for AnthropicCompatibleAdapter {
             post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "anthropic_compatible",
-                    client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &self.endpoint,

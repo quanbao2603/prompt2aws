@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use p2a_catalog::CatalogRegistry;
+use p2a_catalog::{CatalogRegistry, FallbackIconRole};
 use p2a_layout::{IntRect, LayoutResult};
 use p2a_schema::layout::LabelPosition;
-use p2a_schema::{Node, NodeKind};
+use p2a_schema::Node;
 
 use crate::svg_sanitize::escape_attr;
 use crate::IconAssetProvider;
@@ -14,110 +14,12 @@ use crate::IconAssetProvider;
 use super::defs::{render_icon, resolve_icon, FallbackIconKind, IconRequest};
 use super::{render_lines, Ctx, TextBlock};
 
-const REPO_TOKENS: &[&str] = &[
-    "github",
-    "gitlab",
-    "git",
-    "repo",
-    "repos",
-    "repository",
-    "repositories",
-    "bitbucket",
-    "terraform",
-    "vcs",
-];
-const CODE_TOKENS: &[&str] = &["code"];
-const USER_TOKENS: &[&str] = &[
-    "human",
-    "humans",
-    "reviewer",
-    "reviewers",
-    "user",
-    "users",
-    "caller",
-    "callers",
-    "developer",
-    "developers",
-    "operator",
-    "operators",
-    "admin",
-    "admins",
-    "client",
-    "clients",
-];
-
-fn has_any_token(text: &str, tokens: &[&str]) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .any(|word| tokens.iter().any(|tok| word.eq_ignore_ascii_case(tok)))
-}
-
-fn is_aws_prefixed_slug(slug: &str) -> bool {
-    let low = slug.to_ascii_lowercase();
-    low.starts_with("aws-")
-        || low.starts_with("aws_")
-        || low.starts_with("amazon-")
-        || low.starts_with("amazon_")
-}
-
-fn classify_node_fallback(sem: &Node) -> FallbackIconKind {
-    let slug = sem
-        .catalog_ref
-        .as_ref()
-        .map(|c| c.slug.as_str())
-        .or_else(|| sem.icon_ref.as_ref().map(|i| i.icon_id.as_str()))
-        .unwrap_or_else(|| sem.kind.as_str());
-    let icon_ns = sem
-        .icon_ref
-        .as_ref()
-        .map(|i| i.namespace.as_str())
-        .unwrap_or("");
-    let is_actor_kind = matches!(sem.kind, NodeKind::Actor | NodeKind::TrafficSource);
-    let is_aws_service = !is_actor_kind
-        && matches!(
-            sem.kind,
-            NodeKind::Service | NodeKind::Resource | NodeKind::Database | NodeKind::Queue
-        )
-        && (sem
-            .catalog_ref
-            .as_ref()
-            .is_some_and(|c| c.catalog_id == "aws-icons")
-            || is_aws_prefixed_slug(slug));
-
-    if is_aws_service {
-        return FallbackIconKind::Badge;
-    }
-
-    if has_any_token(slug, REPO_TOKENS)
-        || has_any_token(icon_ns, REPO_TOKENS)
-        || has_any_token(&sem.label, REPO_TOKENS)
-    {
-        return FallbackIconKind::Code;
-    }
-    if is_actor_kind {
-        return FallbackIconKind::Actor;
-    }
-
-    let sub = sem.subtitle.as_deref().unwrap_or("");
-    if has_any_token(slug, USER_TOKENS)
-        || has_any_token(icon_ns, USER_TOKENS)
-        || has_any_token(&sem.label, USER_TOKENS)
-        || has_any_token(sub, USER_TOKENS)
-    {
-        return FallbackIconKind::Actor;
-    }
-    if has_any_token(sub, REPO_TOKENS)
-        || has_any_token(slug, CODE_TOKENS)
-        || has_any_token(icon_ns, CODE_TOKENS)
-        || has_any_token(&sem.label, CODE_TOKENS)
-        || has_any_token(sub, CODE_TOKENS)
-    {
-        return FallbackIconKind::Code;
-    }
-
-    match sem.kind {
-        NodeKind::ExternalSystem => FallbackIconKind::ExternalSystem,
-        _ => FallbackIconKind::Badge,
+fn fallback_kind_for_node(sem: &Node, registry: &CatalogRegistry) -> FallbackIconKind {
+    match registry.classify_node_fallback_role(sem) {
+        FallbackIconRole::Badge => FallbackIconKind::Badge,
+        FallbackIconRole::Actor => FallbackIconKind::Actor,
+        FallbackIconRole::Code => FallbackIconKind::Code,
+        FallbackIconRole::ExternalSystem => FallbackIconKind::ExternalSystem,
     }
 }
 
@@ -168,7 +70,7 @@ pub(super) fn render_nodes(
             String::new()
         };
 
-        let fallback = classify_node_fallback(sem);
+        let fallback = fallback_kind_for_node(sem, registry);
         let icon = resolve_icon(
             ctx,
             assets,

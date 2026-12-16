@@ -7,11 +7,23 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::error::PersistenceError;
 
-use super::SqliteRepository;
+use super::SqliteDbHandle;
 
-impl ModelProfileMetadataRepository for SqliteRepository {
+/// Narrow SQLite repository implementing [`ModelProfileMetadataRepository`].
+#[derive(Debug, Clone)]
+pub struct SqliteModelProfileRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteModelProfileRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
+
+impl ModelProfileMetadataRepository for SqliteModelProfileRepo {
     fn list_metadata(&self) -> Result<Vec<ModelProfileMetadataRecord>, PortError> {
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, provider_preset, protocol, model_id, base_url, reasoning_effort, max_output_tokens, sort_order, created_at_ms, updated_at_ms
                  FROM model_profiles
@@ -27,7 +39,7 @@ impl ModelProfileMetadataRepository for SqliteRepository {
     }
 
     fn get_metadata(&self, id: &str) -> Result<Option<ModelProfileMetadataRecord>, PortError> {
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT id, provider_preset, protocol, model_id, base_url, reasoning_effort, max_output_tokens, sort_order, created_at_ms, updated_at_ms
                  FROM model_profiles
@@ -46,7 +58,7 @@ impl ModelProfileMetadataRepository for SqliteRepository {
             .filter(|e| *e != ReasoningEffort::Auto)
             .map(|e| e.as_str());
         let max_tokens = record.max_output_tokens.map(i64::from);
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             conn.execute(
                 "INSERT INTO model_profiles
                  (id, provider_preset, protocol, model_id, base_url, reasoning_effort, max_output_tokens, sort_order, created_at_ms, updated_at_ms)
@@ -78,7 +90,7 @@ impl ModelProfileMetadataRepository for SqliteRepository {
     }
 
     fn delete_metadata(&self, id: &str) -> Result<bool, PortError> {
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             let deleted = conn.execute("DELETE FROM model_profiles WHERE id = ?1", params![id])?;
             Ok(deleted > 0)
         })

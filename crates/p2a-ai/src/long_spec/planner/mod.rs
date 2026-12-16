@@ -8,16 +8,15 @@ mod sections;
 use std::sync::Mutex;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_ports::{AiProviderPort, CancellationCheck};
+use p2a_ports::{AiProviderPort, CancellationCheck, ClockPort};
 use p2a_schema::{ArchitectureDocument, CatalogSnapshotRef, DocumentMeta};
 
+use crate::budget::MonotonicBudgetTracker;
 use crate::error::AiError;
-use crate::healer::{
-    MonotonicBudgetTracker, MonotonicClock, NormalizationReport, SemanticHealConfig,
-};
-use crate::long_spec::analyzer::SpecAnalysis;
+use crate::healer::{NormalizationReport, SemanticHealConfig};
 use crate::long_spec::blueprint::ArchitectureBlueprint;
 use crate::progress::AiProgressSink;
+use crate::spec::SpecAnalysis;
 
 use budget::resolve_planner_hygiene_mode;
 use parallel::{synthesize_pages_bounded_parallel, SharedPageContext, MAX_PARALLEL_PAGES};
@@ -32,7 +31,7 @@ pub struct PlannerInput<'a> {
     pub blueprint: &'a ArchitectureBlueprint,
     pub config: &'a SemanticHealConfig,
     pub tracker: &'a mut MonotonicBudgetTracker,
-    pub clock: &'a MonotonicClock,
+    pub clock: &'a dyn ClockPort,
     pub cancel: &'a dyn CancellationCheck,
     pub progress: &'a dyn AiProgressSink,
 }

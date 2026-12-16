@@ -71,6 +71,7 @@ export default defineConfig({
           if (norm.includes("QuickSearchModal")) return "modal-search";
           if (norm.includes("VersionHistoryModal")) return "modal-history";
           if (norm.includes("McpApprovalInboxModal")) return "modal-inbox";
+          if (norm.includes("/src/components/tour/")) return "modal-tour";
           if (
             norm.includes("IacImportPreviewModal") ||
             norm.includes("importClassifier") ||

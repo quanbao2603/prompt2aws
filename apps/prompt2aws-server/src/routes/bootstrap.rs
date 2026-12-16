@@ -1,7 +1,5 @@
 //! Bootstrap HTML shell, static asset serving, health endpoint, and CSP/security headers (`P3-4`).
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -9,11 +7,9 @@ use axum::Json;
 use p2a_ports::NetworkState;
 
 use crate::dto::{ApiError, HealthCapabilitiesDto, HealthResponseDto, API_CONTRACT_VERSION};
-use crate::middleware::{
-    generate_random_nonce, ROTATED_TOKEN_HEADER_NAME, ROTATED_TOKEN_WIRE_NAME,
-};
+use crate::middleware::{ROTATED_TOKEN_HEADER_NAME, ROTATED_TOKEN_WIRE_NAME};
 use crate::routes::unix_now_secs;
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, McpBridgeState, SessionAuthState};
 
 mod embedded_web {
     include!(concat!(env!("OUT_DIR"), "/embedded_web.rs"));
@@ -45,7 +41,7 @@ fn sanitize_static_asset_rel_path(raw: &str) -> Option<String> {
 }
 
 pub async fn static_asset_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(asset_path): AxumPath<String>,
 ) -> Response {
     let rel = format!("assets/{asset_path}");
@@ -69,7 +65,7 @@ pub async fn static_asset_handler(
         _ => "application/octet-stream",
     };
 
-    if let Some(web_dir) = state.static_web_dir.clone() {
+    if let Some(web_dir) = app.clone_static_web_dir() {
         let safe_clone = safe_rel.clone();
         let read_res = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
             let canon_root = std::fs::canonicalize(&web_dir).ok()?;
@@ -146,31 +142,27 @@ fn inject_bootstrap_script(raw: &str, bootstrap_script: &str) -> String {
 }
 
 pub async fn index_bootstrap_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(session_auth): State<SessionAuthState>,
+    State(mcp_bridge): State<McpBridgeState>,
     req_headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = crate::mcp_auth::reject_mcp_token_on_web_root(&state, &req_headers) {
+    if let Err(err) = crate::mcp_auth::reject_mcp_token_on_web_root(&mcp_bridge, &req_headers) {
         return err.into_response();
     }
     // Inject ephemeral per-process session token ONLY into volatile JS memory (never localStorage),
     // guarded by a fresh CSPRNG CSP nonce (`P3-4`) and strict anti-framing/anti-caching headers.
-    let nonce = match generate_random_nonce() {
+    let nonce = match session_auth.random_nonce_hex() {
         Ok(n) => n,
         Err(err) => {
-            return ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SECURITY_RNG_ERROR",
-                err,
-                false,
-            )
-            .into_response();
+            return err.into_response();
         }
     };
     let headers = match build_bootstrap_headers(&nonce) {
         Ok(h) => h,
         Err(err) => return err.into_response(),
     };
-    let active_token = match state.ensure_bootstrap_session_token(unix_now_secs()) {
+    let active_token = match session_auth.ensure_bootstrap_session_token(unix_now_secs()) {
         Ok(tok) => tok,
         Err(err) => {
             return ApiError::new(
@@ -186,7 +178,7 @@ pub async fn index_bootstrap_handler(
         "<script nonce=\"{nonce}\">window.__P2A_BOOTSTRAP__={{apiVersion:\"{API_CONTRACT_VERSION}\",token:\"{active_token}\"}};</script>",
     );
 
-    if let Some(dir) = &state.static_web_dir {
+    if let Some(dir) = app.static_web_dir() {
         let index_path = dir.join("index.html");
         if let Ok(Ok(raw)) =
             tokio::task::spawn_blocking(move || std::fs::read_to_string(&index_path)).await
@@ -228,8 +220,8 @@ pub async fn favicon_handler() -> Response {
         .into_response()
 }
 
-pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<HealthResponseDto> {
-    let catalog = state.services.catalog.snapshot();
+pub async fn health_handler(State(app): State<AppFacadeState>) -> Json<HealthResponseDto> {
+    let catalog = app.catalog().snapshot();
     Json(HealthResponseDto {
         api_version: API_CONTRACT_VERSION.to_string(),
         status: "ok".to_string(),
@@ -246,19 +238,20 @@ pub async fn health_handler(State(state): State<Arc<ServerState>>) -> Json<Healt
 
 /// `POST /api/v1/session/refresh` — Rotates the active session token via CSPRNG while
 /// keeping `previous_token` valid for `ROTATED_TOKEN_GRACE_SECS` (`F-R17-10`).
-pub async fn session_refresh_handler(State(state): State<Arc<ServerState>>) -> Response {
-    let (api_token, expires_at_unix) = match state.rotate_session_token_csprng(unix_now_secs()) {
-        Ok(pair) => pair,
-        Err(err) => {
-            return ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SECURITY_RNG_ERROR",
-                err,
-                false,
-            )
-            .into_response();
-        }
-    };
+pub async fn session_refresh_handler(State(session_auth): State<SessionAuthState>) -> Response {
+    let (api_token, expires_at_unix) =
+        match session_auth.rotate_session_token_csprng(unix_now_secs()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                return ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SECURITY_RNG_ERROR",
+                    err,
+                    false,
+                )
+                .into_response();
+            }
+        };
 
     let mut resp = Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,

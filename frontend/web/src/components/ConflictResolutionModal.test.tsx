@@ -350,7 +350,8 @@ describe("WLP-5 useConflictRecovery & ConflictResolutionModal", () => {
     expect(screen.queryByTestId("conflict-resolution-modal")).toBeNull();
 
     // APP_DUPLICATE_EDGE -> error banner, NO conflict modal
-    fireEvent.click(screen.getByTestId("dock-outline"));
+    fireEvent.click(screen.getByTestId("dock-panel"));
+    fireEvent.click(screen.getByTestId("panel-menu-outline"));
     fireEvent.click(await screen.findByRole("button", { name: /Application LB/i }));
     fireEvent.click(screen.getByTestId("dock-delete"));
     await waitFor(() => expect(screen.getByTestId("status-banner").textContent).toContain("APP_DUPLICATE_EDGE"));

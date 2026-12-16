@@ -7,7 +7,9 @@
 //!   `p2a_validator::ArchitectureValidator` before preview.
 //! - Self-healing is strictly bounded (`1..=5`, default `3`) and never auto-commits.
 
+#[cfg(feature = "benchmark")]
 pub mod benchmark;
+pub mod budget;
 pub mod context;
 pub mod diff;
 pub mod error;
@@ -16,7 +18,9 @@ pub mod long_spec;
 pub mod parser;
 pub mod progress;
 pub mod prompt;
+pub mod spec;
 
+#[cfg(feature = "benchmark")]
 pub use benchmark::{
     aggregate_suite_report, render_markdown_report, BenchmarkTier, ExpectedContainer, ExpectedEdge,
     ExpectedNode, PrecisionRecallF1, VisionBenchmarkCase, VisionBenchmarkCaseInput,
@@ -33,14 +37,14 @@ pub use healer::{
     canonicalize_patch_catalog_refs, compute_effective_long_spec_budget,
     extract_source_boundary_evidence, find_disconnected_component_groups,
     find_isolated_vision_nodes, find_suspicious_aws_edge_anomalies, normalize_ai_topology_patch,
-    run_semantic_healing, run_semantic_healing_request, run_semantic_healing_with_progress,
-    AiEgressPolicy, DisconnectedComponentGroup, EffectiveLongSpecBudget, HealRoundOutcome,
-    HealRoundTrace, HygieneChange, HygieneContext, HygieneDiagnostic, HygieneError, HygieneMode,
-    HygieneRule, LongSpecAdmissionPolicy, MonotonicBudgetTracker, NormalizationReport,
-    SemanticHealConfig, SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
-    SourceBoundaryEvidence, AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE,
-    AI_VISION_EDGE_SANITY_CODE, AI_VISION_ISOLATED_NODE_CODE, HYGIENE_RULE_VERSION,
-    MAX_ALLOWED_HEAL_ROUNDS, MAX_EDGE_LABEL_SCALARS,
+    run_semantic_healing_request, AiEgressPolicy, DisconnectedComponentGroup,
+    EffectiveLongSpecBudget, HealRoundOutcome, HealRoundTrace, HygieneChange, HygieneContext,
+    HygieneDiagnostic, HygieneError, HygieneMode, HygieneRule, LongSpecAdmissionPolicy,
+    MonotonicBudgetTracker, NormalizationReport, SemanticHealConfig, SemanticHealOutcome,
+    SemanticHealRequest, SemanticHealStatus, SourceBoundaryEvidence,
+    AI_VISION_DISCONNECTED_GROUP_CODE, AI_VISION_EDGE_AUDIT_CODE, AI_VISION_EDGE_SANITY_CODE,
+    AI_VISION_ISOLATED_NODE_CODE, HYGIENE_RULE_VERSION, MAX_ALLOWED_HEAL_ROUNDS,
+    MAX_EDGE_LABEL_SCALARS,
 };
 pub use long_spec::{
     analyze_spec, audit_requirements_coverage, build_blueprint_source_sections,
@@ -61,8 +65,9 @@ pub use parser::{
     MAX_AI_RESPONSE_BYTES,
 };
 pub use progress::{
-    complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
-    AiRetryProgress, FnProgressSink, NoopProgressSink, AI_PROGRESS_SCHEMA_VERSION,
+    complete_structured_request, complete_structured_with_progress, AiProgressEvent,
+    AiProgressSink, AiProgressStage, AiRetryProgress, CompleteStructuredRequest, FnProgressSink,
+    NoopProgressSink, AI_PROGRESS_SCHEMA_VERSION,
 };
 pub use prompt::{
     build_completion_request, distill_spec_deterministic, distill_spec_with_progress, DistillMode,

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IconLoaderPort } from "../../api/client";
 import { classifyFallbackIcon } from "../SvgIcon";
 import { AwsServiceNode } from "./AwsServiceNode";
-import { CanvasIconContext, CanvasThemeContext } from "./canvasContext";
+import { CanvasInteractionContext, DEFAULT_CANVAS_INTERACTION } from "./canvasContext";
 
 afterEach(() => {
   cleanup();
@@ -62,7 +62,7 @@ describe("Semantic Fallback Icons in AwsServiceNode", () => {
   it("renders distinct IcoCode, IcoUser, and IcoServer SVGs across icon & card modes and prefers official AWS SVG when loaded", async () => {
     const { container } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light" }}>
           <AwsServiceNode
             {...baseNodeProps}
             id="gh_repo"
@@ -129,7 +129,7 @@ describe("Semantic Fallback Icons in AwsServiceNode", () => {
               height: 64
             }}
           />
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 
@@ -156,8 +156,7 @@ describe("Semantic Fallback Icons in AwsServiceNode", () => {
     };
     const { container: loadedContainer } = render(
       <ReactFlowProvider>
-        <CanvasThemeContext.Provider value={{ theme: "light", resolvedTheme: "light" }}>
-          <CanvasIconContext.Provider value={iconLoader}>
+        <CanvasInteractionContext.Provider value={{ ...DEFAULT_CANVAS_INTERACTION, theme: "light", resolvedTheme: "light", iconLoader }}>
             <AwsServiceNode
               {...baseNodeProps}
               id="users_official"
@@ -173,8 +172,7 @@ describe("Semantic Fallback Icons in AwsServiceNode", () => {
                 height: 64
               }}
             />
-          </CanvasIconContext.Provider>
-        </CanvasThemeContext.Provider>
+        </CanvasInteractionContext.Provider>
       </ReactFlowProvider>
     );
 

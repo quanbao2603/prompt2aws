@@ -62,7 +62,7 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(persistedCssSize.h).toBeGreaterThan(initialCssSize.h + 20);
 
     // 1c. Verify Appearance 3-mode switcher (Light = bright #f8fafc, Dark = deep blue #061124, System = navy blue #0b1a30).
-    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+    await page.getByTestId("dock-tools").click();
     await page.getByRole("radio", { name: /^Light$/ }).click();
     const lightBg = await page
       .locator(".react-flow__background")
@@ -216,7 +216,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     // 4b. Open floating AWS Catalog via compact left dock, switch to Groups filter, and add Public Subnet (`op: add_container`).
     const containerCountBefore = await page.locator(".react-flow__node-awsContainer").count();
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Groups$/ }).click();
     await page.getByRole("button", { name: "Add Public Subnet to canvas" }).click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS container "Public Subnet" (public_subnet)');
@@ -242,7 +243,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
       expect(Math.abs(nodeCenterX - vpCenterX)).toBeLessThan(60);
       expect(Math.abs(nodeCenterY - vpCenterY)).toBeLessThan(60);
     }
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     // Click a container header to select it (showing resize handles) and verify it NEVER elevates above AWS service icons.
     await page.locator(".react-flow__node-awsContainer .p2a-container-drag-handle").first().click({ force: true });
@@ -293,8 +295,9 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await expect(page.locator(".react-flow__edge")).toHaveCount(edgesBeforeDragConnect + 1);
     await expect(page.getByTestId("quick-connect-picker")).toHaveCount(0);
 
-    // 4e. Click Auto Layout button on left floating dock -> standardizes diagram via Rust p2a-layout cleanly.
+    // 4e. Open Canvas Tools -> Auto Layout -> standardizes diagram via Rust p2a-layout cleanly.
     const nodesBeforeAutoLayout = await page.locator(".react-flow__node-awsService").count();
+    await page.getByTestId("dock-tools").click();
     await page.getByTestId("dock-auto-layout").click();
     await expect(page.getByTestId("status-banner")).toContainText("Auto-layout applied");
     await expect(page.locator(".react-flow__node-awsService")).toHaveCount(nodesBeforeAutoLayout);
@@ -311,7 +314,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(awsCloudBoxBefore).not.toBeNull();
 
     const revBeforeLambdaAdd = Number(await main.getAttribute("data-document-revision"));
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
@@ -326,7 +330,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     expect(firstAddedLambdaId).toBeTruthy();
 
     // Close catalog, blur any input, and verify 1-step Undo (Ctrl+Z) removes AWS Lambda cleanly!
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
     await page.keyboard.press("Control+z");
     await expect(page.getByTestId("status-banner")).toContainText(/Undid|Restored/i);
@@ -334,13 +339,15 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     // Re-add AWS Lambda (again +1 revision) and drag it inside unpinned aws_cloud.
     const revBeforeReadd = Number(await main.getAttribute("data-document-revision"));
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
     expect(Number(await main.getAttribute("data-document-revision"))).toBe(revBeforeReadd + 1);
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     const awsCloudBoxAfterAdd = await awsCloudNode.boundingBox();
     expect(awsCloudBoxAfterAdd).not.toBeNull();
@@ -710,12 +717,14 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     // Page 2 becomes active (empty); add an AWS Lambda node on Page 2.
     await expect(page.locator(".react-flow__node-awsService")).toHaveCount(0);
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await expect(page.locator(".react-flow__node-awsService")).toHaveCount(1);
 
     // Switch Page 1 <-> Page 2.
@@ -865,12 +874,14 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
 
     // Ensure no container is selected so added AWS Lambda starts at root (parent: null).
     await page.locator(".react-flow__pane").click({ position: { x: 12, y: 12 }, force: true });
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
     await page.getByRole("button", { name: /^Services$/ }).click();
     await page.getByPlaceholder("Search EC2, Lambda, RDS, S3...").fill("Lambda");
     await page.getByRole("button", { name: /Add AWS Lambda to canvas/i }).first().click();
     await expect(page.getByTestId("status-banner")).toContainText('Added AWS service "AWS Lambda"');
-    await page.getByTestId("dock-catalog").click();
+    await page.getByTestId("dock-panel").click();
+    await page.getByTestId("panel-menu-catalog").click();
 
     const movedNode = page.locator(".react-flow__node-awsService.selected").first();
     const movedId = await movedNode.getAttribute("data-id");
@@ -968,7 +979,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     while ((await page.getByLabel("Dismiss notification").count()) > 0) {
       await page.getByLabel("Dismiss notification").first().click();
     }
-    await page.getByRole("button", { name: "Fit architecture to view" }).click();
+    await page.getByTestId("dock-tools").click();
+    await page.getByTestId("dock-fit-view").click();
     await page.waitForTimeout(150);
     await expect.poll(async () => {
       const box = await legendNode.boundingBox();

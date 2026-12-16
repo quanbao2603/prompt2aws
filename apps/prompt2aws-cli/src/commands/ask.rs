@@ -10,14 +10,14 @@ use p2a_ports::{ApprovalActor, CancellationCheck};
 use p2a_schema::ArchitectureDocument;
 
 use crate::commands::ai::AiProviderArg;
-use crate::commands::ai_long_spec::resolve_provider_opts;
+use crate::commands::ai_long_spec::{resolve_provider_opts, CliProviderResolveRequest};
 use crate::commands::input::{read_bounded_stdin_bytes, read_safe_prompt_file, InputTarget};
 use crate::commands::models::ReasoningEffortArg;
 use crate::commands::output::load_document_with_global;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::vision_image::load_cli_image_attachment;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Args)]
 pub struct AskArgs {
@@ -205,15 +205,17 @@ pub fn run_ask(
     let question = resolve_ask_question(inline_q, args.prompt_file.as_deref())?;
     let doc = load_document_with_global(target, global)?;
 
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     let resolved = resolve_provider_opts(
         &ro,
-        args.profile.clone(),
-        args.provider,
-        args.model.clone(),
-        args.ollama_endpoint.clone(),
-        args.base_url.clone(),
-        args.region.clone(),
+        CliProviderResolveRequest {
+            profile: args.profile.clone(),
+            provider: args.provider,
+            model: args.model.clone(),
+            ollama_endpoint: args.ollama_endpoint.clone(),
+            base_url: args.base_url.clone(),
+            region: args.region.clone(),
+        },
     )?;
 
     let now = unix_now_secs();
@@ -221,20 +223,22 @@ pub fn run_ask(
 
     let progress = StderrProgressSink::new(ro.is_quiet());
     let (resp, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-        let services = &ro.services;
+        let ro_ref = &ro;
         let provider = resolved.provider.as_ref();
         let doc_ref = &doc;
         let req_ref = &req;
         let progress_ref = &progress;
         async move {
             let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-            services
+            ro_ref
+                .read_services()
                 .ask_architecture_question_with_progress(
                     provider,
                     doc_ref,
                     req_ref,
                     cancel_ref,
                     progress_ref,
+                    None,
                 )
                 .await
         }

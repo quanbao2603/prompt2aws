@@ -1,7 +1,6 @@
 //! Bounded semantic self-healing engine (`AGENTS.md` §7.2 & §12).
 
 mod catalog_canonicalize;
-mod egress;
 mod loop_engine;
 pub mod topology_hygiene;
 mod vision_audit;
@@ -11,7 +10,7 @@ mod vision_sanity;
 use std::sync::Arc;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_ports::{AiImageAttachment, AiProviderPort, CancellationCheck, TokenUsage};
+use p2a_ports::{AiImageAttachment, AiProviderPort, CancellationCheck, ClockPort, TokenUsage};
 use p2a_schema::patch::PatchConflict;
 use p2a_schema::{
     AiSelection, ArchitectureDocument, CatalogHint, TopologyPatch, ValidationIssue,
@@ -21,16 +20,19 @@ use p2a_security_core::Redactor;
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::budget::RunClock;
 use crate::context::DEFAULT_MAX_CATALOG_HINTS;
-use crate::error::AiError;
-use crate::long_spec::LongSpecMode;
-use crate::progress::{AiProgressEvent, AiProgressSink, AiProgressStage, NoopProgressSink};
+use crate::error::ai_error_codes;
+use crate::parser::extract_and_parse_wire_patch;
+use crate::progress::{AiProgressEvent, AiProgressSink, AiProgressStage};
+use crate::spec::LongSpecMode;
 
-pub use catalog_canonicalize::canonicalize_patch_catalog_refs;
-pub use egress::{
+pub(crate) use crate::budget::usage_token_count;
+pub use crate::budget::{
     compute_effective_long_spec_budget, AiEgressPolicy, EffectiveLongSpecBudget,
     LongSpecAdmissionPolicy, MonotonicBudgetTracker,
 };
+pub use catalog_canonicalize::canonicalize_patch_catalog_refs;
 pub use loop_engine::run_semantic_healing_request;
 pub use topology_hygiene::{
     extract_source_boundary_evidence, normalize_ai_topology_patch, HygieneChange, HygieneContext,
@@ -73,12 +75,49 @@ impl std::fmt::Debug for SemanticHealRequest<'_> {
     }
 }
 
-pub(crate) fn usage_token_count(usage: &TokenUsage) -> u32 {
-    let io_sum = usage
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_add(usage.output_tokens.unwrap_or(0));
-    io_sum.max(usage.total_tokens.unwrap_or(0))
+/// Boundary helper for multi-page synthesis: parses a raw wire patch, verifies `expected_page_id`,
+/// canonicalizes catalog references, and normalizes topology hygiene without exposing `parser` or
+/// `healer` internals to `long_spec`.
+pub(crate) enum PagePatchPrepError {
+    Wire {
+        code: &'static str,
+        path: &'static str,
+        message: String,
+        truncated: bool,
+    },
+    Apply(String),
+}
+
+pub(crate) fn prepare_page_wire_patch(
+    raw_content: &str,
+    expected_page_id: &str,
+    base_doc: &ArchitectureDocument,
+    registry: &CatalogRegistry,
+    hygiene_ctx: &HygieneContext,
+) -> Result<(TopologyPatch, NormalizationReport), PagePatchPrepError> {
+    let mut patch =
+        extract_and_parse_wire_patch(raw_content).map_err(|err| PagePatchPrepError::Wire {
+            code: err.code(),
+            path: "$",
+            message: err.to_string(),
+            truncated: err.code() == ai_error_codes::RESPONSE_TRUNCATED,
+        })?;
+
+    if patch.target_page_id != expected_page_id {
+        return Err(PagePatchPrepError::Wire {
+            code: ai_error_codes::WIRE_CONTRACT_VIOLATION,
+            path: "$.target_page_id",
+            message: format!(
+                "page synthesis patch targeted '{}' instead of scoped page '{expected_page_id}'",
+                patch.target_page_id
+            ),
+            truncated: false,
+        });
+    }
+
+    canonicalize_patch_catalog_refs(&mut patch, registry);
+    normalize_ai_topology_patch(base_doc, expected_page_id, &patch, registry, hygiene_ctx)
+        .map_err(|err| PagePatchPrepError::Apply(err.to_string()))
 }
 
 pub(crate) struct HealRunCtx<'a> {
@@ -96,7 +135,7 @@ pub(crate) struct HealRunCtx<'a> {
     pub(crate) has_images: bool,
     pub(crate) effective_max_output_tokens: u32,
     pub(crate) effective_max_context_bytes: usize,
-    pub(crate) clock: MonotonicClock,
+    pub(crate) clock: RunClock,
     pub(crate) hints: Vec<CatalogHint>,
     pub(crate) validator: ArchitectureValidator<'a>,
     pub(crate) redactor: Redactor,
@@ -212,32 +251,6 @@ pub(crate) struct Pass1Candidate {
 }
 
 #[derive(Clone)]
-pub struct MonotonicClock(Arc<dyn Fn() -> u64 + Send + Sync>);
-
-impl std::fmt::Debug for MonotonicClock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MonotonicClock").finish()
-    }
-}
-
-impl MonotonicClock {
-    pub fn from_fn(f: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
-    }
-
-    pub fn platform_start() -> Self {
-        let start = std::time::Instant::now();
-        Self(Arc::new(move || {
-            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
-        }))
-    }
-
-    pub fn elapsed_ms(&self) -> u64 {
-        (self.0)()
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct SemanticHealConfig {
     pub max_heal_rounds: u8,
     pub max_catalog_hints: usize,
@@ -249,9 +262,32 @@ pub struct SemanticHealConfig {
     pub spec_mode: LongSpecMode,
     pub admission_policy: LongSpecAdmissionPolicy,
     pub deadline_ms: Option<u64>,
-    pub clock: Option<MonotonicClock>,
+    pub clock: Option<Arc<dyn ClockPort>>,
     pub peer_supports_edge_description: bool,
     pub source_evidence: Option<SourceBoundaryEvidence>,
+}
+
+impl std::fmt::Debug for SemanticHealConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SemanticHealConfig")
+            .field("max_heal_rounds", &self.max_heal_rounds)
+            .field("max_catalog_hints", &self.max_catalog_hints)
+            .field("max_output_tokens", &self.max_output_tokens)
+            .field("model", &self.model)
+            .field("validator_options", &self.validator_options)
+            .field("egress_policy", &self.egress_policy)
+            .field("image_attachments", &self.image_attachments)
+            .field("spec_mode", &self.spec_mode)
+            .field("admission_policy", &self.admission_policy)
+            .field("deadline_ms", &self.deadline_ms)
+            .field("clock", &self.clock.as_ref().map(|_| "<ClockPort>"))
+            .field(
+                "peer_supports_edge_description",
+                &self.peer_supports_edge_description,
+            )
+            .field("source_evidence", &self.source_evidence)
+            .finish()
+    }
 }
 
 impl Default for SemanticHealConfig {
@@ -317,68 +353,4 @@ pub struct SemanticHealOutcome {
     pub normalization_report: Option<NormalizationReport>,
     pub last_raw_response_redacted: Option<String>,
     pub prompt_redactions: usize,
-}
-
-/// Runs bounded semantic generation/patching with strict wire firewalling, Edit Gate checks,
-/// and domain + AWS validation. NEVER commits or writes to disk.
-///
-/// Prefer [`run_semantic_healing_request`] with [`SemanticHealRequest`] for new call sites;
-/// this positional wrapper is preserved for backward compatibility across sibling crates.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_semantic_healing(
-    provider: &dyn AiProviderPort,
-    registry: &CatalogRegistry,
-    base_doc: &ArchitectureDocument,
-    page_id: &str,
-    user_prompt: &str,
-    selection: AiSelection,
-    request_id: &str,
-    config: &SemanticHealConfig,
-    cancel: &dyn CancellationCheck,
-) -> Result<SemanticHealOutcome, AiError> {
-    run_semantic_healing_request(SemanticHealRequest {
-        provider,
-        registry,
-        base_doc,
-        page_id,
-        user_prompt,
-        selection,
-        request_id,
-        config,
-        cancel,
-        progress: &NoopProgressSink,
-    })
-    .await
-}
-
-/// Variant of `run_semantic_healing` that emits pure, runtime-independent `AiProgressEvent`s.
-///
-/// Prefer [`run_semantic_healing_request`] with [`SemanticHealRequest`] for new call sites;
-/// this positional wrapper is preserved for backward compatibility across sibling crates.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_semantic_healing_with_progress(
-    provider: &dyn AiProviderPort,
-    registry: &CatalogRegistry,
-    base_doc: &ArchitectureDocument,
-    page_id: &str,
-    user_prompt: &str,
-    selection: AiSelection,
-    request_id: &str,
-    config: &SemanticHealConfig,
-    cancel: &dyn CancellationCheck,
-    progress: &dyn AiProgressSink,
-) -> Result<SemanticHealOutcome, AiError> {
-    run_semantic_healing_request(SemanticHealRequest {
-        provider,
-        registry,
-        base_doc,
-        page_id,
-        user_prompt,
-        selection,
-        request_id,
-        config,
-        cancel,
-        progress,
-    })
-    .await
 }

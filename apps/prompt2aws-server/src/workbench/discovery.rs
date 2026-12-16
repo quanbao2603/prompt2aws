@@ -1,13 +1,9 @@
 //! Read-only cloud/MiniStack/mock discovery targets & preview routes (`requires_approval: true`).
 
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::app_services::{
-    canonicalize_discovery_target, validate_loopback_http_endpoint,
-};
+use p2a_application::app_services::canonicalize_discovery_target;
 use p2a_ports::cloud::is_valid_aws_profile_name;
 use p2a_ports::{CloudDiscoveryTargetRequest, DiscoveryRequest};
 
@@ -16,20 +12,21 @@ use crate::dto::{
     API_CONTRACT_VERSION,
 };
 use crate::routes::{server_join_error, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 /// `GET /api/v1/discovery/targets` — Lists discovery targets and redacted AWS profile names.
 pub async fn discovery_targets_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<DiscoveryTargetsResponseDto>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let (targets, profiles) = tokio::task::spawn_blocking(move || {
         let targets: Vec<DiscoveryTargetDto> = services
+            .cloud_pricing()
             .discovery_targets()
             .into_iter()
             .map(Into::into)
             .collect();
-        (targets, services.list_aws_profiles())
+        (targets, services.cloud_pricing().list_aws_profiles())
     })
     .await
     .map_err(server_join_error)?;
@@ -44,7 +41,7 @@ pub async fn discovery_targets_handler(
 
 /// `POST /api/v1/discovery/preview` — Read-only cloud/MiniStack/mock discovery preview (`requires_approval: true`).
 pub async fn discovery_preview_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<DiscoveryPreviewRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let target = canonicalize_discovery_target(req.target.as_deref())
@@ -63,13 +60,13 @@ pub async fn discovery_preview_handler(
     let ministack_endpoint = req
         .ministack_endpoint
         .as_deref()
-        .map(validate_loopback_http_endpoint)
+        .map(|raw| app.cloud_pricing().validate_loopback_http_endpoint(raw))
         .transpose()
         .map_err(ApiError::from_app)?;
 
     if target == "aws-live" {
-        if let Some(info) = state
-            .services
+        if let Some(info) = app
+            .cloud_pricing()
             .discovery_targets()
             .into_iter()
             .find(|t| t.target == "aws-live" && !t.available)
@@ -94,8 +91,8 @@ pub async fn discovery_preview_handler(
         .unwrap_or_else(|| format!("discovered_{}", region.replace('-', "_")));
     let existing_doc = match req.merge_into_document_id {
         Some(merge_id) => {
-            let services = Arc::clone(&state.services);
-            tokio::task::spawn_blocking(move || services.workspace().open_document(&merge_id))
+            let services = app.services_arc();
+            tokio::task::spawn_blocking(move || services.document_queries().get_document(&merge_id))
                 .await
                 .map_err(server_join_error)?
                 .map_err(ApiError::from_app)?
@@ -110,8 +107,8 @@ pub async fn discovery_preview_handler(
         ministack_endpoint,
     };
     let cancel_guard = CancelOnDrop::new();
-    let preview = state
-        .services
+    let preview = app
+        .cloud_pricing()
         .discover_cloud_preview(
             &target_req,
             DiscoveryRequest {

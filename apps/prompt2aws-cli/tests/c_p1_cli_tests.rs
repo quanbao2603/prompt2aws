@@ -724,12 +724,14 @@ fn c_p1_3_parity_tests() -> TestResult {
         .unwrap_or(rev_now.saturating_add(2));
     let mut patched_preview_doc = container
         .services
+        .document_queries()
         .get_document(&doc_id)?
         .ok_or("missing doc for proposal preview")?;
     patched_preview_doc.meta.title = "Proposal Preview Title".to_string();
     let created_prop = container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
             proposal_id: "cp1_prop_preview_1".to_string(),
             document_id: doc_id.clone(),

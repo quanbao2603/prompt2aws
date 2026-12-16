@@ -5,18 +5,11 @@ use p2a_security_core::Redactor;
 use serde_json::{json, Map, Value};
 
 use super::builder::ParsedTfResource;
-use crate::mapping::{build_imported_node, ImportedNodeSpec};
+use crate::descriptors::{
+    addr_is_resource, by_tf_type, descriptor, imported_node_spec, AwsResourceKey,
+};
+use crate::model_helpers::{build_imported_node, ImportedElementInput, ImportedNodeSpec};
 use crate::IacWarning;
-
-pub(super) fn is_companion_wiring_type(rtype: &str) -> bool {
-    matches!(
-        rtype,
-        "aws_cloudwatch_event_target"
-            | "aws_lambda_permission"
-            | "aws_iam_role_policy_attachment"
-            | "aws_iam_role_policy"
-    )
-}
 
 pub(super) fn apply_companion_wiring(
     parsed_resources: &[ParsedTfResource],
@@ -27,14 +20,14 @@ pub(super) fn apply_companion_wiring(
     redactor: &Redactor,
 ) {
     for res in parsed_resources {
-        match res.rtype.as_str() {
-            "aws_cloudwatch_event_target" => {
+        match by_tf_type(res.rtype.as_str()).map(|d| d.key) {
+            Some(AwsResourceKey::EventTarget) => {
                 apply_event_target(res, addr_to_id, nodes, edges, edge_seen, redactor);
             }
-            "aws_lambda_permission" => {
+            Some(AwsResourceKey::LambdaPermission) => {
                 apply_lambda_permission(res, addr_to_id, nodes, edges, edge_seen, redactor);
             }
-            "aws_iam_role_policy_attachment" | "aws_iam_role_policy" => {
+            Some(AwsResourceKey::IamRolePolicyAttachment | AwsResourceKey::IamRolePolicy) => {
                 // Recognized IAM attachment/inline policy resource; edges already captured via ref scan.
             }
             _ => {}
@@ -50,9 +43,8 @@ fn apply_event_target(
     edge_seen: &mut BTreeSet<(String, String)>,
     redactor: &Redactor,
 ) {
-    let rule_ref = find_referenced_addr(&res.body, addr_to_id, "aws_cloudwatch_event_rule.");
-    let target_ref =
-        find_referenced_target_addr(&res.body, addr_to_id, "aws_cloudwatch_event_rule.");
+    let rule_ref = find_referenced_addr(&res.body, addr_to_id, AwsResourceKey::EventRule);
+    let target_ref = find_referenced_target_addr(&res.body, addr_to_id, AwsResourceKey::EventRule);
 
     let mut target_entry = Map::new();
     if let Some(tid) = res.attrs.get("target_id") {
@@ -101,19 +93,21 @@ fn apply_event_target(
         meta.insert("terraform_address".to_string(), json!(res.addr));
         meta.insert("terraform_type".to_string(), json!(res.rtype));
         meta.insert("target".to_string(), Value::Object(target_entry));
-        nodes.push(build_imported_node(
-            stable_id,
-            ImportedNodeSpec {
-                slug: "amazon-eventbridge",
-                entry_id: "service:application-integration:amazon-eventbridge",
-                category: "application-integration",
-                kind: NodeKind::Resource,
-            },
-            &res.rname,
-            &res.rtype,
-            meta,
-            None,
-        ));
+        if let Some(base) = imported_node_spec(descriptor(AwsResourceKey::EventRule)) {
+            nodes.push(build_imported_node(
+                ImportedNodeSpec {
+                    kind: NodeKind::Resource,
+                    ..base
+                },
+                ImportedElementInput {
+                    id: stable_id,
+                    label: &res.rname,
+                    resource_type: &res.rtype,
+                    metadata: meta,
+                    aws_ref: None,
+                },
+            ));
+        }
     }
 }
 
@@ -125,8 +119,8 @@ fn apply_lambda_permission(
     edge_seen: &mut BTreeSet<(String, String)>,
     redactor: &Redactor,
 ) {
-    let fn_ref = find_referenced_addr(&res.body, addr_to_id, "aws_lambda_function.");
-    let rule_ref = find_referenced_addr(&res.body, addr_to_id, "aws_cloudwatch_event_rule.");
+    let fn_ref = find_referenced_addr(&res.body, addr_to_id, AwsResourceKey::LambdaFunction);
+    let rule_ref = find_referenced_addr(&res.body, addr_to_id, AwsResourceKey::EventRule);
 
     let mut perm = Map::new();
     for k in [
@@ -173,19 +167,18 @@ fn apply_lambda_permission(
         meta.insert("terraform_address".to_string(), json!(res.addr));
         meta.insert("terraform_type".to_string(), json!(res.rtype));
         meta.insert("lambda_permission".to_string(), Value::Object(perm));
-        nodes.push(build_imported_node(
-            stable_id,
-            ImportedNodeSpec {
-                slug: "aws-lambda",
-                entry_id: "service:compute:aws-lambda",
-                category: "compute",
-                kind: NodeKind::Resource,
-            },
-            &res.rname,
-            &res.rtype,
-            meta,
-            None,
-        ));
+        if let Some(spec) = imported_node_spec(descriptor(AwsResourceKey::LambdaPermission)) {
+            nodes.push(build_imported_node(
+                spec,
+                ImportedElementInput {
+                    id: stable_id,
+                    label: &res.rname,
+                    resource_type: &res.rtype,
+                    metadata: meta,
+                    aws_ref: None,
+                },
+            ));
+        }
     }
 }
 
@@ -195,7 +188,7 @@ pub(super) fn enrich_serverless_tf_metadata(
     warnings: &mut Vec<IacWarning>,
     redactor: &Redactor,
 ) {
-    if res.rtype == "aws_ssm_parameter" {
+    if res.rtype == AwsResourceKey::SsmParameter.tf_type() {
         let is_secure = res
             .attrs
             .get("type")
@@ -219,7 +212,7 @@ pub(super) fn enrich_serverless_tf_metadata(
         }
     }
 
-    if res.rtype == "aws_cloudwatch_metric_alarm" {
+    if res.rtype == AwsResourceKey::MetricAlarm.tf_type() {
         for num_key in ["period", "evaluation_periods", "threshold"] {
             if let Some(raw) = res.attrs.get(num_key) {
                 if let Ok(n) = raw.trim().parse::<u64>() {
@@ -234,7 +227,7 @@ pub(super) fn enrich_serverless_tf_metadata(
         }
     }
 
-    if res.rtype == "aws_cloudwatch_log_group" {
+    if res.rtype == AwsResourceKey::LogGroup.tf_type() {
         if let Some(raw) = res.attrs.get("retention_in_days") {
             if let Ok(n) = raw.trim().parse::<u64>() {
                 metadata.insert("retention_in_days".to_string(), json!(n));
@@ -246,10 +239,10 @@ pub(super) fn enrich_serverless_tf_metadata(
 fn find_referenced_addr<'a>(
     body: &str,
     addr_to_id: &'a BTreeMap<String, String>,
-    prefix: &str,
+    key: AwsResourceKey,
 ) -> Option<(&'a str, String)> {
     for (addr, id) in addr_to_id {
-        if addr.starts_with(prefix) && body.contains(addr.as_str()) {
+        if addr_is_resource(addr, key) && body.contains(addr.as_str()) {
             return Some((addr.as_str(), id.clone()));
         }
     }
@@ -259,10 +252,10 @@ fn find_referenced_addr<'a>(
 fn find_referenced_target_addr<'a>(
     body: &str,
     addr_to_id: &'a BTreeMap<String, String>,
-    exclude_prefix: &str,
+    exclude_key: AwsResourceKey,
 ) -> Option<(&'a str, String)> {
     for (addr, id) in addr_to_id {
-        if !addr.starts_with(exclude_prefix) && body.contains(addr.as_str()) {
+        if !addr_is_resource(addr, exclude_key) && body.contains(addr.as_str()) {
             return Some((addr.as_str(), id.clone()));
         }
     }

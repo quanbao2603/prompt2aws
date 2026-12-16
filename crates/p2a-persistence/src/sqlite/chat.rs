@@ -6,15 +6,27 @@ use rusqlite::params;
 
 use crate::error::PersistenceError;
 
-use super::SqliteRepository;
+use super::SqliteDbHandle;
 
 const MAX_CHAT_MESSAGES_PER_DOCUMENT: i64 = 100;
 
-impl ChatHistoryRepository for SqliteRepository {
+/// Narrow SQLite repository implementing [`ChatHistoryRepository`].
+#[derive(Debug, Clone)]
+pub struct SqliteChatRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteChatRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
+
+impl ChatHistoryRepository for SqliteChatRepo {
     fn append_message(&self, msg: &ChatMessageRecord) -> Result<(), PortError> {
         let (safe_content, _) = Redactor::new().redact_text(&msg.content_redacted);
         let safe_role = normalize_role(&msg.role);
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             conn.execute(
                 "INSERT INTO ai_chat_messages
                  (message_id, document_id, role, content_redacted, proposal_id, model_id, created_at)
@@ -53,7 +65,7 @@ impl ChatHistoryRepository for SqliteRepository {
             return Ok(Vec::new());
         }
         let capped = limit.clamp(1, 500) as i64;
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT message_id, document_id, role, content_redacted, proposal_id, model_id, created_at
                  FROM (
@@ -75,7 +87,7 @@ impl ChatHistoryRepository for SqliteRepository {
     }
 
     fn clear_messages(&self, document_id: &str) -> Result<usize, PortError> {
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             let deleted = conn.execute(
                 "DELETE FROM ai_chat_messages WHERE document_id = ?1",
                 params![document_id],

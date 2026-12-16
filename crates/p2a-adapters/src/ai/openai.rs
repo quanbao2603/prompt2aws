@@ -3,22 +3,23 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink, AiExecutionHooks,
     AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
-    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
+    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretReader,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
-    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
-};
+use crate::ai::capabilities::{model_supports_openai_vision, normalize_request_images};
 pub use crate::ai::openai_parse::{
     parse_openai_response_body, parse_openai_response_body_with_provider,
 };
 use crate::ai::streaming_parsers::OpenAiStreamAccumulator;
+use crate::shared::http_transport::{
+    get_secret_nonblocking, post_json_bounded_with_observer, post_json_streaming_lines,
+    with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4.1-mini";
@@ -29,13 +30,12 @@ pub(crate) struct OpenAiWireClient {
     pub(crate) provider_id: &'static str,
     pub(crate) endpoint: String,
     pub(crate) default_model: String,
-    pub(crate) secret_store: Arc<dyn SecretStore>,
+    pub(crate) secret_store: Arc<dyn SecretReader>,
     pub(crate) secret_key: SecretKey,
     pub(crate) missing_key_message: &'static str,
     pub(crate) invalid_key_message: &'static str,
     pub(crate) policy: OutboundNetPolicy,
     pub(crate) http_cfg: AiHttpConfig,
-    pub(crate) client: reqwest::Client,
 }
 
 impl std::fmt::Debug for OpenAiWireClient {
@@ -53,7 +53,7 @@ pub(crate) struct OpenAiWireConfig {
     pub(crate) provider_id: &'static str,
     pub(crate) endpoint: String,
     pub(crate) default_model: String,
-    pub(crate) secret_store: Arc<dyn SecretStore>,
+    pub(crate) secret_store: Arc<dyn SecretReader>,
     pub(crate) secret_key: SecretKey,
     pub(crate) missing_key_message: &'static str,
     pub(crate) invalid_key_message: &'static str,
@@ -63,7 +63,10 @@ pub(crate) struct OpenAiWireConfig {
 
 impl OpenAiWireClient {
     pub(crate) fn new(config: OpenAiWireConfig) -> Result<Self, PortError> {
-        let client = build_http_client(&config.http_cfg)?;
+        config
+            .policy
+            .validate_url(&config.endpoint)
+            .map_err(|err| PortError::policy_denied(err.to_string()))?;
         Ok(Self {
             provider_id: config.provider_id,
             endpoint: config.endpoint,
@@ -74,17 +77,17 @@ impl OpenAiWireClient {
             invalid_key_message: config.invalid_key_message,
             policy: config.policy,
             http_cfg: config.http_cfg,
-            client,
         })
     }
 
     pub(crate) async fn complete_structured_streaming(
         &self,
-        request: AiCompletionRequest,
+        mut request: AiCompletionRequest,
         cancel: &dyn CancellationCheck,
         observer: Option<Arc<dyn AiRetryObserver>>,
         delta_sink: Option<Arc<dyn AiDeltaSink>>,
     ) -> Result<AiCompletionResponse, PortError> {
+        normalize_request_images(&mut request)?;
         let api_key = {
             self.policy
                 .validate_url(&self.endpoint)
@@ -112,7 +115,6 @@ impl OpenAiWireClient {
             let raw = post_json_bounded_with_observer(
                 BoundedJsonPost {
                     provider_id: self.provider_id,
-                    client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &self.endpoint,
@@ -143,7 +145,6 @@ impl OpenAiWireClient {
         post_json_streaming_lines(
             BoundedJsonPost {
                 provider_id: self.provider_id,
-                client: &self.client,
                 policy: &self.policy,
                 cfg: &self.http_cfg,
                 url: &self.endpoint,
@@ -174,20 +175,45 @@ impl std::fmt::Debug for OpenAiAdapter {
 
 impl OpenAiAdapter {
     pub fn new(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
+        Self::new_with_policy(
+            secret_store,
+            None,
+            default_model,
+            http_cfg,
+            OutboundNetPolicy::cloud_ai_default(),
+        )
+    }
+
+    /// Constructs the adapter with fail-fast endpoint validation against `policy`.
+    pub fn new_with_policy(
+        secret_store: Arc<dyn SecretReader>,
+        endpoint: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+        policy: OutboundNetPolicy,
+    ) -> Result<Self, PortError> {
+        let resolved_endpoint = endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_OPENAI_ENDPOINT.to_string());
         let wire = OpenAiWireClient::new(OpenAiWireConfig {
             provider_id: "openai",
-            endpoint: DEFAULT_OPENAI_ENDPOINT.to_string(),
-            default_model: default_model.unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string()),
+            endpoint: resolved_endpoint,
+            default_model: default_model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string()),
             secret_store,
-            secret_key: SecretKey::openai_api_key(),
+            secret_key: SecretKey::provider_api_key("openai"),
             missing_key_message:
                 "OpenAI API key missing; configure P2A_OPENAI_API_KEY or OS keyring",
             invalid_key_message: "OpenAI API key contains invalid header characters",
-            policy: OutboundNetPolicy::cloud_ai_default(),
+            policy,
             http_cfg,
         })?;
         Ok(Self { wire })
@@ -211,7 +237,7 @@ impl OpenAiAdapter {
 
 /// Returns `true` for DeepSeek models whose `json_object` constrained decoding
 /// can degenerate into repeated whitespace loops (`\r\n\n `) until `max_tokens`.
-fn model_avoids_json_object_mode(model: &str) -> bool {
+pub(crate) fn model_avoids_json_object_mode(model: &str) -> bool {
     model.to_ascii_lowercase().contains("deepseek")
 }
 
@@ -225,23 +251,9 @@ fn bare_model_name(model: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Returns `true` for OpenAI reasoning / newer model families (`o1`, `o3`, `o4-mini`, `gpt-5`)
-/// that expect `max_completion_tokens` instead of `max_tokens` (`Wave U8 / P1-4`).
-pub fn model_uses_max_completion_tokens(model: &str) -> bool {
-    let bare = bare_model_name(model);
-    bare == "o1"
-        || bare.starts_with("o1-")
-        || bare == "o3"
-        || bare.starts_with("o3-")
-        || bare == "o4-mini"
-        || bare.starts_with("o4-mini-")
-        || bare == "gpt-5"
-        || bare.starts_with("gpt-5-")
-        || bare.starts_with("gpt-5.")
-}
-
-/// Returns `true` for OpenAI `o1`/`o3`/`o4-mini`/`gpt-5*` models that reject `temperature` (`CORE-P0-3`).
-pub fn model_forbids_temperature(model: &str) -> bool {
+/// Returns `true` for OpenAI reasoning / newer model families (`o1`, `o3`, `o4-mini`, `gpt-5*`)
+/// that forbid `temperature` and expect `max_completion_tokens` instead of `max_tokens` (`CORE-P0-3`, `Wave U8 / P1-4`).
+pub fn is_reasoning_model_family(model: &str) -> bool {
     let bare = bare_model_name(model);
     bare == "o1"
         || bare.starts_with("o1-")
@@ -256,7 +268,7 @@ pub fn model_forbids_temperature(model: &str) -> bool {
 
 /// Returns `true` for reasoning models supporting the `reasoning_effort` parameter (`CORE-P0-3`).
 pub fn model_supports_reasoning_effort(model: &str) -> bool {
-    model_uses_max_completion_tokens(model) || model_avoids_json_object_mode(model)
+    is_reasoning_model_family(model) || model_avoids_json_object_mode(model)
 }
 
 /// Pure wire request builder (unit-testable offline).
@@ -289,10 +301,10 @@ pub fn build_openai_request_body(request: &AiCompletionRequest, default_model: &
             { "role": "user", "content": user_content }
         ]
     });
-    if !model_forbids_temperature(model) {
+    if !is_reasoning_model_family(model) {
         body["temperature"] = serde_json::json!(f64::from(request.temperature_tenths) / 10.0);
     }
-    if model_uses_max_completion_tokens(model) {
+    if is_reasoning_model_family(model) {
         body["max_completion_tokens"] = serde_json::json!(request.max_output_tokens);
     } else {
         body["max_tokens"] = serde_json::json!(request.max_output_tokens);
@@ -320,9 +332,10 @@ impl AiProviderPort for OpenAiAdapter {
         AiProviderCapabilities {
             provider_id: self.wire.provider_id.to_string(),
             model_id: self.wire.default_model.clone(),
-            supports_structured_json: true,
-            supports_vision: true,
-            supports_tool_calls: true,
+            supports_structured_json: !model_avoids_json_object_mode(&self.wire.default_model),
+            supports_vision: model_supports_openai_vision(&self.wire.default_model),
+            supports_tool_calls: false,
+            supports_streaming: true,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::OnlineRequired,
@@ -330,33 +343,15 @@ impl AiProviderPort for OpenAiAdapter {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_streaming(request, cancel, observer, None)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             self.wire
-                .complete_structured_streaming(request, cancel, observer, delta_sink)
+                .complete_structured_streaming(request, cancel, hooks.observer, hooks.delta_sink)
                 .await
         })
     }

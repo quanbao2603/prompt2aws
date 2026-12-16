@@ -4,11 +4,9 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use p2a_ai::healer::MonotonicClock;
 use p2a_ai::{
     ai_error_codes, analyze_spec, compute_effective_long_spec_budget, run_semantic_healing_request,
     AiEgressPolicy, AiError, AiProgressEvent, AiProgressStage, FnProgressSink,
@@ -17,9 +15,9 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiImageAttachment, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    PortErrorCategory, TokenUsage,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiImageAttachment,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, ClockPort, FixedClock,
+    NetworkState, NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::{
     fingerprint_topology,
@@ -50,6 +48,7 @@ fn default_caps(supports_vision: bool, max_output_tokens: u32) -> AiProviderCapa
         supports_structured_json: true,
         supports_vision,
         supports_tool_calls: false,
+        supports_streaming: false,
         max_context_bytes: 256 * 1024,
         max_output_tokens,
         network_state: NetworkState::LocalOnly,
@@ -112,9 +111,10 @@ impl AiProviderPort for BudgetTestProvider {
         default_caps(self.supports_vision, self.max_output_tokens)
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -599,25 +599,23 @@ fn deadline_exceeded_diagnostic_enriches_only_when_prior_failure_exists() -> Tes
     let base_fp = fingerprint_topology(&doc)?;
 
     // 1. Round 1 post_provider deadline exceeded with empty feedback_errors -> message unchanged.
-    let ticks_r1 = Arc::new(AtomicU64::new(0));
-    let ticks_r1_cb = Arc::clone(&ticks_r1);
+    let clock_r1 = Arc::new(FixedClock::zero());
+    let clock_r1_cb = Arc::clone(&clock_r1);
     let provider_r1 = BudgetTestProvider::new(
         vec![ScriptStep {
             content: "not json".to_string(),
             usage: token_usage(100),
             on_call: Some(Arc::new(move || {
-                ticks_r1_cb.store(600, Ordering::SeqCst);
+                clock_r1_cb.set_monotonic_ms(600);
             })),
         }],
         false,
         4096,
     );
-    let ticks_r1_read = Arc::clone(&ticks_r1);
+    let clock_r1_port: Arc<dyn ClockPort> = clock_r1;
     let cfg_r1 = SemanticHealConfig {
         deadline_ms: Some(500),
-        clock: Some(MonotonicClock::from_fn(move || {
-            ticks_r1_read.load(Ordering::SeqCst)
-        })),
+        clock: Some(clock_r1_port),
         ..Default::default()
     };
     let err_r1 = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -642,8 +640,8 @@ fn deadline_exceeded_diagnostic_enriches_only_when_prior_failure_exists() -> Tes
     );
 
     // 2. Round 2 post_provider deadline exceeded after Round 1 failure -> enriches with redacted Round 1 failure.
-    let ticks_r2 = Arc::new(AtomicU64::new(0));
-    let ticks_r2_cb = Arc::clone(&ticks_r2);
+    let clock_r2 = Arc::new(FixedClock::zero());
+    let clock_r2_cb = Arc::clone(&clock_r2);
     let r1_secret_fail = missing_parent_patch(&base_fp, "AKIAIOSFODNN7EXAMPLE", "bad_parent", None);
     let provider_r2 = BudgetTestProvider::new(
         vec![
@@ -656,19 +654,17 @@ fn deadline_exceeded_diagnostic_enriches_only_when_prior_failure_exists() -> Tes
                 content: valid_add_sns_patch(&base_fp),
                 usage: token_usage(100),
                 on_call: Some(Arc::new(move || {
-                    ticks_r2_cb.store(600, Ordering::SeqCst);
+                    clock_r2_cb.set_monotonic_ms(600);
                 })),
             },
         ],
         false,
         4096,
     );
-    let ticks_r2_read = Arc::clone(&ticks_r2);
+    let clock_r2_port: Arc<dyn ClockPort> = clock_r2;
     let cfg_r2 = SemanticHealConfig {
         deadline_ms: Some(500),
-        clock: Some(MonotonicClock::from_fn(move || {
-            ticks_r2_read.load(Ordering::SeqCst)
-        })),
+        clock: Some(clock_r2_port),
         ..Default::default()
     };
     let err_r2 = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -761,9 +757,10 @@ fn vision_pass2_uses_elevated_effective_budget_when_egress_is_default() -> TestR
         fn capabilities(&self) -> AiProviderCapabilities {
             default_caps(true, 16_384)
         }
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             request: AiCompletionRequest,
+            _hooks: AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async move {
@@ -905,7 +902,7 @@ fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_
     let cfg = SemanticHealConfig {
         max_heal_rounds: 3,
         egress_policy: policy.clone(),
-        clock: Some(MonotonicClock::from_fn(|| 0)),
+        clock: Some(Arc::new(FixedClock::zero())),
         ..Default::default()
     };
 
@@ -951,7 +948,7 @@ fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_
     let capped_rounds = SemanticHealConfig {
         max_heal_rounds: 2,
         egress_policy: policy.clone(),
-        clock: Some(MonotonicClock::from_fn(|| 0)),
+        clock: Some(Arc::new(FixedClock::zero())),
         ..Default::default()
     };
     let round_limited = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -970,15 +967,15 @@ fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_
     assert_eq!(round_limited.status, SemanticHealStatus::ValidationFailed);
     assert_eq!(round_limited.rounds_used, 2);
 
-    let ticks = Arc::new(AtomicU64::new(0));
-    let ticks_cb = Arc::clone(&ticks);
+    let dl_clock = Arc::new(FixedClock::zero());
+    let dl_clock_cb = Arc::clone(&dl_clock);
     let deadline_provider = BudgetTestProvider::new(
         vec![
             ScriptStep {
                 content: "bad-1".to_string(),
                 usage: token_usage(40_000),
                 on_call: Some(Arc::new(move || {
-                    ticks_cb.store(1_000, Ordering::SeqCst);
+                    dl_clock_cb.set_monotonic_ms(1_000);
                 })),
             },
             ScriptStep {
@@ -990,13 +987,12 @@ fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_
         false,
         16_384,
     );
+    let dl_clock_port: Arc<dyn ClockPort> = dl_clock;
     let deadline_cfg = SemanticHealConfig {
         max_heal_rounds: 3,
         egress_policy: policy,
         deadline_ms: Some(500),
-        clock: Some(MonotonicClock::from_fn(move || {
-            ticks.load(Ordering::SeqCst)
-        })),
+        clock: Some(dl_clock_port),
         ..Default::default()
     };
     let deadline_err = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -1015,5 +1011,97 @@ fn unbounded_tokens_policy_allows_above_65536_across_rounds_while_keeping_round_
     .err()
     .ok_or("expected deadline error")?;
     assert_eq!(deadline_err.code(), ai_error_codes::DEADLINE_EXCEEDED);
+    Ok(())
+}
+
+#[test]
+fn clock_port_measures_run_relative_elapsed_and_none_fallback_never_trips_tight_deadline(
+) -> TestResult {
+    let registry = CatalogRegistry::from_embedded()?;
+    let doc = parse_yaml(GOLDEN_AWS)?;
+    let base_fp = fingerprint_topology(&doc)?;
+
+    // 1. clock: None falls back to pure FixedClock::zero() so even deadline_ms = 1 does not trip falsely.
+    let provider_none = BudgetTestProvider::new(
+        vec![ScriptStep {
+            content: valid_add_sns_patch(&base_fp),
+            usage: token_usage(100),
+            on_call: None,
+        }],
+        false,
+        4096,
+    );
+    let cfg_none = SemanticHealConfig {
+        deadline_ms: Some(1),
+        clock: None,
+        ..Default::default()
+    };
+    let ok_none = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_none,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add SNS",
+        selection: AiSelection::default(),
+        request_id: "req-clock-none",
+        config: &cfg_none,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future remained pending")??;
+    assert_eq!(ok_none.status, SemanticHealStatus::ReadyForApproval);
+
+    // 2. ClockPort starting at a non-zero monotonic offset (e.g. 50_000 ms uptime) tracks run-relative elapsed ms.
+    let uptime_clock = Arc::new(FixedClock::new(50_000, 1_700_000_000));
+    let uptime_clock_r1 = Arc::clone(&uptime_clock);
+    let uptime_clock_r2 = Arc::clone(&uptime_clock);
+    let provider_offset = BudgetTestProvider::new(
+        vec![
+            ScriptStep {
+                content: "not json".to_string(),
+                usage: token_usage(100),
+                on_call: Some(Arc::new(move || {
+                    uptime_clock_r1.advance_ms(200);
+                })),
+            },
+            ScriptStep {
+                content: valid_add_sns_patch(&base_fp),
+                usage: token_usage(100),
+                on_call: Some(Arc::new(move || {
+                    // Total run elapsed becomes 200 + 350 = 550ms >= 500ms.
+                    uptime_clock_r2.advance_ms(350);
+                })),
+            },
+        ],
+        false,
+        4096,
+    );
+    let uptime_clock_port: Arc<dyn ClockPort> = uptime_clock;
+    let cfg_offset = SemanticHealConfig {
+        max_heal_rounds: 3,
+        deadline_ms: Some(500),
+        clock: Some(uptime_clock_port),
+        ..Default::default()
+    };
+    let offset_err = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
+        provider: &provider_offset,
+        registry: &registry,
+        base_doc: &doc,
+        page_id: "page_main",
+        user_prompt: "Add SNS",
+        selection: AiSelection::default(),
+        request_id: "req-clock-offset",
+        config: &cfg_offset,
+        cancel: &NeverCancelled,
+        progress: &NoopProgressSink,
+    }))
+    .ok_or("future remained pending")?
+    .err()
+    .ok_or("expected run-relative deadline exceeded after 550ms")?;
+    assert_eq!(offset_err.code(), ai_error_codes::DEADLINE_EXCEEDED);
+    assert!(
+        offset_err.to_string().contains("550ms >= 500ms"),
+        "expected run-relative elapsed 550ms (not raw 50_550ms), got: {offset_err}"
+    );
     Ok(())
 }

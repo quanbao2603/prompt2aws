@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Pure, deterministic AWS Well-Architected 6-pillar review engine and security/cost guardrails for prompt2aws."
 
 [dependencies]
+p2a-catalog.workspace = true
 p2a-schema.workspace = true
 p2a-security-core.workspace = true
 serde.workspace = true

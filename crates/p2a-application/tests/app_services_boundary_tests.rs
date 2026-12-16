@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use p2a_application::{
     AppServicePorts, AppServices, ArchitectureGovernanceService, AuthDeleteOutcome, CatalogService,
     DefaultApprovalPolicy, IacService, ModelProfileService, NewChatTurn, PricingService,
-    RuntimeRunService, SampleDocumentService, SimulationService, ValidationService,
+    SampleDocumentService, SimulationService, ValidationService,
 };
 use p2a_ports::cloud::{AvailableAwsProfiles, AwsProfileDiscoveryPort};
 use p2a_ports::{
@@ -15,13 +15,15 @@ use p2a_ports::{
     AiProviderProbePort, ApprovalActor, ApprovalDecision, ApprovalTokenVerifierPort,
     AuditEventRecord, AuditLogPort, CancellationCheck, ChatHistoryRepository, ChatMessageRecord,
     CloudDiscoveryFactoryPort, CloudDiscoveryPort, CloudDiscoveryTargetInfo,
-    CloudDiscoveryTargetRequest, CloudTargetKind, DocumentHistoryCursor, DocumentRepository,
+    CloudDiscoveryTargetRequest, CloudTargetKind, DocumentHistoryCursor, DocumentReadPort,
     DocumentSummary, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    EntropySourcePort, ModelProfileStore, ModelStorageMode, PolicyPort, PortError,
-    ProposalTerminalReceipt, ProposedAction, RuntimeRunRecord, RuntimeRunRepository,
-    RuntimeRunSyncSummary, SecretKey, SecretStore, SecretString, SessionModelProfile,
-    VersionRepository, WorkspaceIacFileEntry, WorkspaceIacFilePort, WorkspaceLeaseGuard,
-    WorkspaceLeaseHandle, WorkspaceLeaseInfo, WorkspaceLeasePort,
+    DocumentWritePort, EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort,
+    ModelProfileRepository, ModelStorageMode, PolicyPort, PortError, ProposalLifecyclePort,
+    ProposalQueryPort, ProposalTerminalReceipt, ProposedAction, RuntimeRunRecord, RuntimeRunStore,
+    RuntimeRunSyncSummary, SecretKey, SecretReader, SecretString, SecretWriter, SessionByokStore,
+    SessionModelProfile, VersionSnapshotPort, WorkspaceIacFileEntry, WorkspaceIacReader,
+    WorkspaceIacWriter, WorkspaceLeaseGuard, WorkspaceLeaseHandle, WorkspaceLeaseInfo,
+    WorkspaceLeasePort,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_security_core::ApprovalTokenGuard;
@@ -51,7 +53,7 @@ struct MemStore {
     audits: Mutex<Vec<AuditEventRecord>>,
 }
 
-impl SecretStore for MemStore {
+impl SecretReader for MemStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         let g = self
             .secrets
@@ -60,7 +62,9 @@ impl SecretStore for MemStore {
         Ok(g.get(&(key.service.clone(), key.account.clone()))
             .map(|s| SecretString::new(s.as_str())))
     }
+}
 
+impl SecretWriter for MemStore {
     fn set_secret(&self, key: &SecretKey, val: &SecretString) -> Result<(), PortError> {
         let mut g = self
             .secrets
@@ -140,35 +144,20 @@ impl AuditLogPort for MemStore {
 
 struct NoopPorts;
 
-impl DocumentRepository for NoopPorts {
+impl DocumentReadPort for NoopPorts {
     fn get_document(&self, _: &str) -> Result<Option<ArchitectureDocument>, PortError> {
         Ok(None)
-    }
-    fn save_document(
-        &self,
-        _: Option<u64>,
-        _: &ArchitectureDocument,
-        _: u64,
-    ) -> Result<DocumentSummary, PortError> {
-        Err(PortError::not_supported("noop"))
     }
     fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
         Ok(Vec::new())
     }
+}
+
+impl DocumentWritePort for NoopPorts {
     fn delete_document(&self, _: u64, _: &str) -> Result<(), PortError> {
         Err(PortError::not_supported("noop"))
     }
-    fn commit_document_change_atomic(
-        &self,
-        _: &ArchitectureDocument,
-        _: Option<u64>,
-        _: Option<&DocumentVersionRecord>,
-        _: Option<&AuditEventRecord>,
-        _: Option<(&str, &str, &str, u64)>,
-    ) -> Result<DocumentSummary, PortError> {
-        Err(PortError::not_supported("noop"))
-    }
-    fn commit_document_change_with_cas_v6(
+    fn commit_atomic(
         &self,
         _: &ArchitectureDocument,
         _: Option<u64>,
@@ -188,6 +177,12 @@ impl DocumentRepository for NoopPorts {
     ) -> Result<(), PortError> {
         Err(PortError::not_supported("noop"))
     }
+}
+
+impl HistoryCursorPort for NoopPorts {
+    fn get_history_cursor(&self, _: &str) -> Result<Option<DocumentHistoryCursor>, PortError> {
+        Ok(None)
+    }
     fn apply_history_cursor_transition_atomic(
         &self,
         _: &ArchitectureDocument,
@@ -200,7 +195,7 @@ impl DocumentRepository for NoopPorts {
     }
 }
 
-impl VersionRepository for NoopPorts {
+impl VersionSnapshotPort for NoopPorts {
     fn create_version(
         &self,
         _: &ArchitectureDocument,
@@ -221,22 +216,9 @@ impl VersionRepository for NoopPorts {
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
         Ok(None)
     }
-    fn get_history_cursor(&self, _: &str) -> Result<Option<DocumentHistoryCursor>, PortError> {
-        Ok(None)
-    }
-    fn restore_version(
-        &self,
-        _: u64,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        Err(PortError::not_supported("noop"))
-    }
 }
 
-impl RuntimeRunRepository for NoopPorts {
+impl RuntimeRunStore for NoopPorts {
     fn save_run(&self, _: &RuntimeRunRecord) -> Result<(), PortError> {
         Ok(())
     }
@@ -261,6 +243,9 @@ impl RuntimeRunRepository for NoopPorts {
     ) -> Result<Vec<RuntimeRunSyncSummary>, PortError> {
         Ok(Vec::new())
     }
+}
+
+impl ProposalLifecyclePort for NoopPorts {
     fn save_proposal(&self, _: &p2a_ports::ProposalRecord) -> Result<(), PortError> {
         Err(PortError::not_supported("noop"))
     }
@@ -273,6 +258,15 @@ impl RuntimeRunRepository for NoopPorts {
     ) -> Result<p2a_ports::ProposalRecord, PortError> {
         Err(PortError::not_supported("noop"))
     }
+    fn get_terminal_receipt(&self, _: &str) -> Result<Option<ProposalTerminalReceipt>, PortError> {
+        Ok(None)
+    }
+    fn purge_expired_with_retention(&self, _: u64, _: u64) -> Result<usize, PortError> {
+        Ok(0)
+    }
+}
+
+impl ProposalQueryPort for NoopPorts {
     fn query_proposals_paged(
         &self,
         _: &p2a_ports::ProposalQueryFilter,
@@ -287,15 +281,9 @@ impl RuntimeRunRepository for NoopPorts {
     ) -> Result<(Vec<p2a_ports::ProposalSyncSummary>, Option<String>), PortError> {
         Ok((Vec::new(), None))
     }
-    fn get_terminal_receipt(&self, _: &str) -> Result<Option<ProposalTerminalReceipt>, PortError> {
-        Ok(None)
-    }
-    fn purge_expired_with_retention(&self, _: u64, _: u64) -> Result<usize, PortError> {
-        Ok(0)
-    }
 }
 
-impl ModelProfileStore for NoopPorts {
+impl ModelProfileRepository for NoopPorts {
     fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, PortError> {
         Ok(Vec::new())
     }
@@ -316,6 +304,12 @@ impl ModelProfileStore for NoopPorts {
     fn delete_profile(&self, _: &str) -> Result<(), PortError> {
         Ok(())
     }
+    fn persistent_storage_mode(&self) -> ModelStorageMode {
+        ModelStorageMode::Memory
+    }
+}
+
+impl SessionByokStore for NoopPorts {
     fn get_session_provider_secret(&self, _: &str) -> Result<Option<SecretString>, PortError> {
         Ok(None)
     }
@@ -335,9 +329,6 @@ impl ModelProfileStore for NoopPorts {
     fn set_openai_compatible_base_url(&self, _: Option<&str>) -> Result<(), PortError> {
         Ok(())
     }
-    fn persistent_storage_mode(&self) -> ModelStorageMode {
-        ModelStorageMode::Memory
-    }
 }
 
 impl AiProviderFactoryPort for NoopPorts {
@@ -347,6 +338,9 @@ impl AiProviderFactoryPort for NoopPorts {
     ) -> Result<Arc<dyn AiProviderPort>, PortError> {
         Err(PortError::not_supported("noop"))
     }
+}
+
+impl EndpointUrlValidatorPort for NoopPorts {
     fn normalize_and_validate_endpoint(&self, _: &str, url: &str) -> Result<String, PortError> {
         Ok(url.to_string())
     }
@@ -391,16 +385,16 @@ impl AwsProfileDiscoveryPort for NoopPorts {
     }
 }
 
-impl WorkspaceIacFilePort for NoopPorts {
+impl WorkspaceIacReader for NoopPorts {
     fn list_iac_files(&self, _: usize, _: usize) -> Result<Vec<WorkspaceIacFileEntry>, PortError> {
         Ok(Vec::new())
     }
     fn read_bounded_iac_file(&self, _: &str, _: usize) -> Result<String, PortError> {
         Err(PortError::not_found("not found"))
     }
-    fn write_bounded_iac_file(&self, _: &str, _: &str) -> Result<(), PortError> {
-        Ok(())
-    }
+}
+
+impl WorkspaceIacWriter for NoopPorts {
     fn write_iac_files_atomic(&self, _: &[(String, String)]) -> Result<(), PortError> {
         Ok(())
     }
@@ -440,21 +434,13 @@ fn build_services(store: Arc<MemStore>) -> Result<AppServices, Box<dyn std::erro
         Arc::new(ApprovalTokenGuard::from_entropy(entropy.as_ref())?);
     let policy: Arc<dyn PolicyPort> = Arc::new(DefaultApprovalPolicy);
     let noop = Arc::new(NoopPorts);
-    let runtime_runs = Arc::new(RuntimeRunService::new(
-        Arc::clone(&noop) as Arc<dyn RuntimeRunRepository>,
-        Arc::clone(&noop) as Arc<dyn DocumentRepository>,
-        Arc::clone(&noop) as Arc<dyn VersionRepository>,
-        Arc::clone(&store) as Arc<dyn AuditLogPort>,
-        Arc::clone(&policy),
-        Arc::clone(&verifier),
-        Arc::clone(&catalog),
-        Arc::clone(&entropy),
-    ));
     let models = Arc::new(ModelProfileService::new(
-        Arc::clone(&noop) as Arc<dyn ModelProfileStore>,
+        Arc::clone(&noop) as Arc<dyn ModelProfileRepository>,
+        Arc::clone(&noop) as Arc<dyn SessionByokStore>,
         Arc::clone(&noop) as Arc<dyn AiProviderFactoryPort>,
+        Arc::clone(&noop) as Arc<dyn EndpointUrlValidatorPort>,
         Arc::clone(&noop) as Arc<dyn AiProviderProbePort>,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     ));
     Ok(AppServices::from_ports(AppServicePorts {
         catalog: Arc::clone(&catalog),
@@ -465,20 +451,28 @@ fn build_services(store: Arc<MemStore>) -> Result<AppServices, Box<dyn std::erro
         pricing: PricingService::new(),
         samples: Arc::new(SampleDocumentService::new(Arc::clone(&catalog))),
         models,
-        runtime_runs,
-        docs: Arc::clone(&noop) as Arc<dyn DocumentRepository>,
-        versions: Arc::clone(&noop) as Arc<dyn VersionRepository>,
+        run_store: Arc::clone(&noop) as Arc<dyn RuntimeRunStore>,
+        proposal_lifecycle: Arc::clone(&noop) as Arc<dyn ProposalLifecyclePort>,
+        proposal_queries: Arc::clone(&noop) as Arc<dyn ProposalQueryPort>,
+        drift_intents: None,
+        doc_reads: Arc::clone(&noop) as Arc<dyn DocumentReadPort>,
+        doc_writes: Arc::clone(&noop) as Arc<dyn DocumentWritePort>,
+        history_cursor: Arc::clone(&noop) as Arc<dyn HistoryCursorPort>,
+        versions: Arc::clone(&noop) as Arc<dyn VersionSnapshotPort>,
         audit: Arc::clone(&store) as Arc<dyn AuditLogPort>,
         chat_history: Arc::clone(&store) as Arc<dyn ChatHistoryRepository>,
         policy,
         approval_verifier: verifier,
         cloud_discovery_factory: Arc::clone(&noop) as Arc<dyn CloudDiscoveryFactoryPort>,
         aws_profiles: Arc::clone(&noop) as Arc<dyn AwsProfileDiscoveryPort>,
-        workspace_iac: Arc::clone(&noop) as Arc<dyn WorkspaceIacFilePort>,
+        workspace_iac_reader: Arc::clone(&noop) as Arc<dyn WorkspaceIacReader>,
+        workspace_iac_writer: Arc::clone(&noop) as Arc<dyn WorkspaceIacWriter>,
         workspace_lease: Arc::clone(&noop) as Arc<dyn WorkspaceLeasePort>,
         watermark: None,
         cloud_pricing: None,
-        secret_store: store,
+        cloud_logs: None,
+        secret_reader: Arc::clone(&store) as Arc<dyn SecretReader>,
+        secret_writer: store as Arc<dyn SecretWriter>,
         entropy,
     }))
 }
@@ -487,7 +481,13 @@ fn build_services(store: Arc<MemStore>) -> Result<AppServices, Box<dyn std::erro
 fn app_services_raw_port_fields_are_pub_crate_not_pub() -> TestResult {
     let wiring_src = include_str!("../src/app_services/wiring.rs");
     let raw_fields = [
-        "docs",
+        "run_store",
+        "proposal_lifecycle",
+        "proposal_queries",
+        "drift_intents",
+        "doc_reads",
+        "doc_writes",
+        "history_cursor",
         "versions",
         "audit",
         "chat_history",
@@ -495,11 +495,14 @@ fn app_services_raw_port_fields_are_pub_crate_not_pub() -> TestResult {
         "approval_verifier",
         "cloud_discovery_factory",
         "aws_profiles",
-        "workspace_iac",
+        "workspace_iac_reader",
+        "workspace_iac_writer",
         "workspace_lease",
         "watermark",
         "cloud_pricing",
-        "secret_store",
+        "cloud_logs",
+        "secret_reader",
+        "secret_writer",
         "entropy",
     ];
     let struct_start = wiring_src
@@ -527,14 +530,18 @@ fn app_services_raw_port_fields_are_pub_crate_not_pub() -> TestResult {
 fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> TestResult {
     let store = Arc::new(MemStore::default());
     let services = build_services(Arc::clone(&store))?;
+    let auth = services.auth_model();
+    let ai = services.ai_architect();
+    let ws_policy = services.workspace_policy();
+    let cloud = services.cloud_pricing();
 
     // 1. Auth facades
-    services.auth_set_secret("openai", &SecretString::new("sk-test-1234567890"))?;
-    let status = services.auth_status();
+    auth.auth_set_secret("openai", &SecretString::new("sk-test-1234567890"))?;
+    let status = auth.auth_status();
     assert!(status
         .iter()
         .any(|(p, configured)| *p == "openai" && *configured));
-    let del = services.auth_delete_secret("openai")?;
+    let del = auth.auth_delete_secret("openai")?;
     assert_eq!(
         del,
         AuthDeleteOutcome {
@@ -542,12 +549,12 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
             still_present_in_store: false,
         }
     );
-    assert!(services
+    assert!(auth
         .auth_set_secret("unknown_provider", &SecretString::new("x"))
         .is_err());
 
     // 2. Chat facades (redacted on append, bounded list, clear)
-    services.append_chat_turns(
+    ai.append_chat_turns(
         "doc_1",
         Some("prop_1"),
         Some("gpt-4o"),
@@ -557,11 +564,11 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
             created_at: 1_700_000_000,
         }],
     )?;
-    let msgs = services.list_chat_messages("doc_1", 10)?;
+    let msgs = ai.list_chat_messages("doc_1", 10)?;
     assert_eq!(msgs.len(), 1);
     assert!(!msgs[0].content_redacted.contains("sk-proj-secret"));
-    assert_eq!(services.clear_chat_messages("doc_1")?, 1);
-    assert!(services.list_chat_messages("doc_1", 10)?.is_empty());
+    assert_eq!(ai.clear_chat_messages("doc_1")?, 1);
+    assert!(ai.list_chat_messages("doc_1", 10)?.is_empty());
 
     // 3. Audit facades (redacted & strips token fields on list)
     store.record_event(&AuditEventRecord {
@@ -580,7 +587,7 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
         }),
         created_at_epoch_secs: 100,
     })?;
-    let audits = services.list_audit_events(Some("doc_1"), 10)?;
+    let audits = ws_policy.list_audit_events(Some("doc_1"), 10)?;
     assert_eq!(audits.len(), 1);
     let dumped = audits[0].details_redacted.to_string();
     assert!(!dumped.contains("RAW_NONCE"));
@@ -589,12 +596,16 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
     assert!(!dumped.contains("dirtySecret"));
 
     // 4. Cloud / Pricing / Policy / Entropy facades
-    assert_eq!(services.list_aws_profiles().names, vec!["default"]);
-    assert_eq!(services.discovery_targets().len(), 1);
-    assert!(!services.has_cloud_pricing());
-    assert!(services.workspace_change_watermark().is_err());
+    assert_eq!(cloud.list_aws_profiles().names, vec!["default"]);
+    assert_eq!(cloud.discovery_targets().len(), 1);
+    assert!(!cloud.has_cloud_pricing());
+    assert!(!cloud.has_cloud_logs());
+    assert!(services
+        .document_queries()
+        .workspace_change_watermark()
+        .is_err());
     assert!(matches!(
-        services.evaluate_approval(
+        ws_policy.evaluate_approval(
             &ApprovalActor::McpAgent {
                 client: "claude".to_string()
             },
@@ -605,7 +616,7 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
         ApprovalDecision::RequiresApproval { .. }
     ));
     assert!(matches!(
-        services.evaluate_approval(
+        ws_policy.evaluate_approval(
             &ApprovalActor::McpAgent {
                 client: "claude".to_string()
             },
@@ -615,8 +626,8 @@ fn app_services_narrow_facades_cover_auth_chat_audit_cloud_and_approvals() -> Te
         ),
         ApprovalDecision::Denied { .. }
     ));
-    assert_eq!(services.random_nonce_hex()?.len(), 32);
-    let _guard = services.create_ephemeral_approval_guard()?;
+    assert_eq!(auth.random_nonce_hex()?.len(), 32);
+    let _guard = auth.create_ephemeral_approval_guard()?;
 
     Ok(())
 }

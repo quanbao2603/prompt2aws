@@ -135,10 +135,15 @@ pub struct DriftSyncIntentRecord {
     pub updated_at_epoch_secs: u64,
 }
 
-/// Out-of-document runtime artifact and unified proposal repository (DB v6+ required contract).
-pub trait RuntimeRunRepository: Send + Sync {
+/// Out-of-document runtime run execution artifact store (`ADR-023`).
+pub trait RuntimeRunStore: Send + Sync {
+    /// Persists or updates a runtime run record.
     fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError>;
+
+    /// Loads a runtime run record by ID.
     fn get_run(&self, run_id: &str) -> Result<Option<RuntimeRunRecord>, PortError>;
+
+    /// Lists runtime runs for `document_id`, optionally filtered by `kind`.
     fn list_runs(
         &self,
         document_id: &str,
@@ -155,38 +160,51 @@ pub trait RuntimeRunRepository: Send + Sync {
         kind: &str,
         limit: usize,
     ) -> Result<Vec<RuntimeRunSyncSummary>, PortError>;
+}
 
+/// Governed proposal lifecycle state machine & terminal receipt store (`ADR-013`, `F-R17-11`, `ADR-023`).
+pub trait ProposalLifecyclePort: Send + Sync {
+    /// Persists a proposal record (`F-R17-11` required).
     fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError>;
 
+    /// Loads a proposal record by `run_id` (`F-R17-11` required).
     fn get_proposal(&self, run_id: &str) -> Result<Option<ProposalRecord>, PortError>;
 
+    /// Atomically transitions proposal state with optimistic CAS on `state_revision` (`F-R17-11` required).
     fn transition_run_cas(
         &self,
         update: RunStateCasUpdate<'_>,
     ) -> Result<ProposalRecord, PortError>;
 
+    /// Loads an immutable terminal execution receipt for `run_id` (`F-R17-11` required).
+    fn get_terminal_receipt(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<ProposalTerminalReceipt>, PortError>;
+
+    /// Purges expired proposal runs honoring terminal retention (`F-R17-11` required).
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        retention_secs: u64,
+    ) -> Result<usize, PortError>;
+}
+
+/// Paged read-only queries across proposals and sync summaries (`F-R17-11`, `ADR-023`).
+pub trait ProposalQueryPort: Send + Sync {
+    /// Queries paged proposal records matching `filter` (`F-R17-11` required).
     fn query_proposals_paged(
         &self,
         filter: &ProposalQueryFilter,
     ) -> Result<(Vec<ProposalRecord>, Option<String>), PortError>;
 
+    /// Lists paged compact proposal sync summaries for `kinds` (`F-R17-11` required).
     fn list_proposal_sync_summaries_paged(
         &self,
         kinds: &[&str],
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<ProposalSyncSummary>, Option<String>), PortError>;
-
-    fn get_terminal_receipt(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<ProposalTerminalReceipt>, PortError>;
-
-    fn purge_expired_with_retention(
-        &self,
-        now_epoch_secs: u64,
-        retention_secs: u64,
-    ) -> Result<usize, PortError>;
 }
 
 /// Durable intent repository for two-phase filesystem + SQLite `drift_sync` recovery (`ADR-013`).

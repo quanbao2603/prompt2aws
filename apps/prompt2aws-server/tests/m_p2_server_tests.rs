@@ -7,15 +7,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::{log_redacted_stderr, AppContainer};
+use p2a_security::OsEntropySource;
 use prompt2aws_mcp::{
     McpHttpBridge, McpHttpConfig, MCP_INITIALIZE_2025_06_18, MCP_MODERN_PROTOCOL_VERSION,
     META_PROTOCOL_VERSION_KEY,
 };
 use prompt2aws_server::cli_args::ServerArgs;
-use prompt2aws_server::runtime_descriptor::read_runtime_descriptor_bounded;
 use prompt2aws_server::{
-    build_router, generate_mcp_http_token, generate_session_token, preflight_server_startup,
-    run_server_with_shutdown, ServerRuntimeDeps, ServerState,
+    build_router, generate_mcp_http_token_with, generate_session_token_with,
+    preflight_server_startup, run_server_with_shutdown, ServerRuntimeDeps, ServerState,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -44,20 +44,21 @@ async fn p2_1_http_legacy_route_opt_in_vs_modern_405() -> TestResult {
     let dir_modern = unique_temp_dir("modern_only");
     let _ = std::fs::remove_dir_all(&dir_modern);
     let container_mod = AppContainer::in_memory_with_workspace(&dir_modern)?;
-    let ws_mod = container_mod.workspace_fs.clone();
-    let writer_mod: prompt2aws_mcp::ExportWriteFn = Arc::new(move |rel, bytes| {
-        ws_mod
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
+    let writer_mod: prompt2aws_mcp::ExportWriteFn = container_mod.workspace_bytes_writer();
     let bridge_mod = Arc::new(McpHttpBridge::new(
         container_mod.services(),
         writer_mod,
         McpHttpConfig::new(&dir_modern),
     )?);
-    let tok_mod = generate_mcp_http_token()?;
-    let state_mod = ServerState::new(container_mod.services(), generate_session_token()?, None);
-    state_mod.enable_mcp_http(bridge_mod, tok_mod.clone());
+    let tok_mod = generate_mcp_http_token_with(&OsEntropySource)?;
+    let state_mod = ServerState::new(
+        container_mod.services(),
+        generate_session_token_with(&OsEntropySource)?,
+        None,
+    );
+    state_mod
+        .mcp_bridge
+        .enable_mcp_http(bridge_mod, tok_mod.clone());
     let app_mod = build_router(state_mod);
 
     // Modern-only (`enable_mcp_http_legacy = false`): GET/DELETE /mcp return 405 Method Not Allowed.
@@ -80,12 +81,7 @@ async fn p2_1_http_legacy_route_opt_in_vs_modern_405() -> TestResult {
     let dir_leg = unique_temp_dir("legacy_opt_in");
     let _ = std::fs::remove_dir_all(&dir_leg);
     let container_leg = AppContainer::in_memory_with_workspace(&dir_leg)?;
-    let ws_leg = container_leg.workspace_fs.clone();
-    let writer_leg: prompt2aws_mcp::ExportWriteFn = Arc::new(move |rel, bytes| {
-        ws_leg
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
+    let writer_leg: prompt2aws_mcp::ExportWriteFn = container_leg.workspace_bytes_writer();
     let mut cfg_leg = McpHttpConfig::new(&dir_leg);
     cfg_leg.enable_mcp_http_legacy = true;
     let bridge_leg = Arc::new(McpHttpBridge::new(
@@ -93,9 +89,15 @@ async fn p2_1_http_legacy_route_opt_in_vs_modern_405() -> TestResult {
         writer_leg,
         cfg_leg,
     )?);
-    let tok_leg = generate_mcp_http_token()?;
-    let state_leg = ServerState::new(container_leg.services(), generate_session_token()?, None);
-    state_leg.enable_mcp_http(bridge_leg, tok_leg.clone());
+    let tok_leg = generate_mcp_http_token_with(&OsEntropySource)?;
+    let state_leg = ServerState::new(
+        container_leg.services(),
+        generate_session_token_with(&OsEntropySource)?,
+        None,
+    );
+    state_leg
+        .mcp_bridge
+        .enable_mcp_http(bridge_leg, tok_leg.clone());
     let app_leg = build_router(state_leg);
 
     // 1. Legacy initialize returns Mcp-Session-Id response header.
@@ -242,8 +244,6 @@ async fn p2_runner_validates_legacy_flag_and_cleans_up_runtime_descriptor() -> T
     let dir = unique_temp_dir("runner");
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
-    let ws = container.workspace_fs.clone();
-
     let invalid_args = ServerArgs {
         host: "127.0.0.1".to_string(),
         port: 0,
@@ -273,9 +273,7 @@ async fn p2_runner_validates_legacy_flag_and_cleans_up_runtime_descriptor() -> T
     let deps = ServerRuntimeDeps {
         services: container.services(),
         workspace_root: dir.clone(),
-        write_workspace_bytes: Arc::new(move |rel, bytes| {
-            ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string())
-        }),
+        write_workspace_bytes: container.workspace_bytes_writer(),
         log_stderr: log_redacted_stderr,
     };
     let task = tokio::spawn(run_server_with_shutdown(valid_args, deps, async move {
@@ -283,9 +281,10 @@ async fn p2_runner_validates_legacy_flag_and_cleans_up_runtime_descriptor() -> T
     }));
 
     // Wait briefly for descriptor write, then shut down cleanly and verify cleanup.
+    let handoff = container.services().proposal_workflow().handoff();
     let mut saw_desc = false;
     for _ in 0..40 {
-        if read_runtime_descriptor_bounded(&dir)?.is_some() {
+        if handoff.read_verified_descriptor()?.is_some() {
             saw_desc = true;
             break;
         }
@@ -298,7 +297,7 @@ async fn p2_runner_validates_legacy_flag_and_cleans_up_runtime_descriptor() -> T
     let _ = tx.send(());
     let exit_code = task.await?;
     assert_eq!(exit_code, std::process::ExitCode::SUCCESS);
-    assert!(read_runtime_descriptor_bounded(&dir)?.is_none());
+    assert!(handoff.read_verified_descriptor()?.is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

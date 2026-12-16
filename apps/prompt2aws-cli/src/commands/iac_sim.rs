@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use clap::{Args, ValueEnum};
 use p2a_application::{
@@ -22,7 +21,7 @@ use crate::commands::policy_budget::{
 };
 use crate::commands::progress::run_cancellable_async;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum IacOutputFormatArg {
@@ -127,7 +126,7 @@ pub struct SimulateArgs {
 }
 
 pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     if !args.dry_run {
         if let Some(dir) = args.out.as_deref() {
             let _ = runtime.preflight_output_dir(dir)?;
@@ -140,8 +139,7 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
     val_opts.include_best_practices = true;
 
     let bundle = runtime
-        .services
-        .iac
+        .read_services()
         .generate_iac_bundle(
             &doc,
             args.page.as_deref(),
@@ -162,7 +160,7 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
         return Ok(());
     }
 
-    let approved_dir = if !args.dry_run {
+    let approved_out = if !args.dry_run {
         match args.out.as_deref() {
             Some(dir) => {
                 let preview_line = format!(
@@ -179,12 +177,10 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
                 } else {
                     println!("{preview_line}");
                 }
-                Some(runtime.prepare_output_dir(
-                    dir,
-                    args.yes,
-                    true,
-                    "write Terraform HCL bundle",
-                )?)
+                let writer = composition::build_output_writer(global)?;
+                let approved =
+                    writer.prepare_output_dir(dir, args.yes, true, "write Terraform HCL bundle")?;
+                Some((writer, approved))
             }
             None => None,
         }
@@ -192,13 +188,13 @@ pub fn run_terraform(args: TerraformArgs, global: &GlobalCliArgs) -> Result<(), 
         None
     };
 
-    if let Some(dir) = approved_dir.as_deref() {
+    if let Some((writer, dir)) = approved_out.as_ref() {
         let staged_files: BTreeMap<String, Vec<u8>> = bundle
             .files
             .iter()
             .map(|(fname, content)| (fname.clone(), content.as_bytes().to_vec()))
             .collect();
-        runtime.write_directory_staged(dir, &staged_files)?;
+        writer.write_directory_staged(dir, &staged_files)?;
     }
     if args.json_report || args.out.is_none() || args.dry_run {
         let report = serde_json::json!({
@@ -239,15 +235,15 @@ pub fn run_price(
         Some(path) => Some(load_document_from_path(path)?),
         None => None,
     };
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let (effective_budget, policy_snapshot) = resolve_price_budget_policy(&runtime, args.budget)?;
 
     if let Some(other_doc) = compare_doc.as_ref() {
         let delta = runtime
-            .services
+            .read_services()
             .compute_pricing_delta_with_options(&doc, other_doc, &options)
             .map_err(|err| CliFailure::from_application_error(&err))?;
-        verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
+        verify_policy_snapshot_unchanged(&runtime, &policy_snapshot)?;
         if args.json {
             let pretty = serde_json::to_string_pretty(&delta)
                 .map_err(|err| CliFailure::runtime(err.to_string()))?;
@@ -280,22 +276,23 @@ pub fn run_price(
                 "UNSUPPORTED_OPTION: --online pricing does not support --page or --what-if overrides",
             ));
         }
-        if !runtime.services.has_cloud_pricing() {
+        if !runtime.read_services().has_cloud_pricing() {
             return Err(CliFailure::runtime(
                 "UNSUPPORTED: online AWS pricing port is unavailable (compile with `--features aws-live`)",
             ));
         }
         let (outcome, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-            let services = &runtime.services;
+            let rt_ref = &runtime;
             let doc_ref = &doc;
             let opts_ref = &options;
             async move {
-                services
+                rt_ref
+                    .read_services()
                     .estimate_online_cost(doc_ref, opts_ref, cancel.as_ref())
                     .await
             }
         })?;
-        verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
+        verify_policy_snapshot_unchanged(&runtime, &policy_snapshot)?;
         let budget_eval = evaluate_budget_against_pricing(&outcome.report, effective_budget);
         if args.json {
             let val = serde_json::to_value(&outcome)
@@ -319,7 +316,7 @@ pub fn run_price(
 
     let report = estimate_offline_for_page(&doc, &options)
         .map_err(|err| CliFailure::from_application_error(&err))?;
-    verify_policy_snapshot_unchanged(&runtime, policy_snapshot.as_ref())?;
+    verify_policy_snapshot_unchanged(&runtime, &policy_snapshot)?;
     let budget_eval = evaluate_budget_against_pricing(&report, effective_budget);
     if args.json {
         let val =
@@ -339,7 +336,7 @@ pub fn run_simulate(
 ) -> Result<(), CliFailure> {
     let input_target = args.target.resolve()?;
     let doc = load_document_with_global(input_target, global)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let sim_cfg = serde_json::from_value(serde_json::json!({
         "page_id": args.page,
         "seed": args.seed,
@@ -350,11 +347,11 @@ pub fn run_simulate(
     .map_err(|err| CliFailure::runtime(format!("invalid simulation config: {err}")))?;
 
     let (outcome, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-        let services = Arc::clone(&runtime.services);
+        let simulation = runtime.read_services().to_owned_reader();
         let doc_owned = doc.clone();
         async move {
             tokio::task::spawn_blocking(move || {
-                services.simulation.simulate_architecture(
+                simulation.simulate_architecture(
                     &doc_owned,
                     &sim_cfg,
                     Default::default(),

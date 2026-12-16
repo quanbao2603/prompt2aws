@@ -1,18 +1,23 @@
-//! Workbench & creation MCP tool argument schemas and descriptors (`MCP-0`).
+//! Workbench & creation MCP tool argument schemas and descriptors (`MCP-0`, `S3-5`).
 
 use p2a_application::SampleDocumentService;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::enums::{DiscoveryTargetArg, DocumentFormatArg, IacFormatArg};
 use super::output_schemas::{
     CreateDocumentOutput, DiscoverPreviewOutput, EstimatePricingOutput, GenerateTerraformOutput,
     ImportPreviewOutput, RenderLayoutSummaryOutput, RunSimulationOutput,
 };
+use super::profiles::ToolProfile;
 use super::types::{
-    build_tool, McpToolAnnotations, RegisteredTool, ToolExecutionPolicy, ToolToolset,
+    build_tool, schema_value, ActionScope, McpToolAnnotationsSpec, McpToolEntry, McpToolHandlerFn,
+    RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
+use crate::handlers::{discovery, documents, iac_sim, import_preview};
+use crate::protocol::mcp_apps::{UI_URI_DIAGRAM_VIEWER, UI_URI_PROPOSAL_DIFF};
+use crate::protocol::tool_router::ToolReplyPayload;
 
 /// Create a blank or AWS-sample architecture document.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -167,28 +172,18 @@ pub struct ImportDocumentPreviewArgs {
     pub document_id: Option<String>,
 }
 
-pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
+fn create_document_description() -> String {
+    let sample_list_str = SampleDocumentService::list_sample_keys().join(" | ");
+    format!(
+        "Create a new blank or Golden AWS sample architecture document in the local workspace (samples: {sample_list_str})."
+    )
+}
+
+fn create_document_input_schema() -> Value {
     let sample_keys = SampleDocumentService::list_sample_keys();
     let sample_list_str = sample_keys.join(" | ");
-
-    let mut create_doc = build_tool::<CreateDocumentArgs>(
-        "p2a_create_document",
-        format!(
-            "Create a new blank or Golden AWS sample architecture document in the local workspace (samples: {sample_list_str})."
-        ),
-        vec![ToolToolset::Workbench],
-        ToolExecutionPolicy::MutatesWorkspaceOrDb,
-        McpToolAnnotations {
-            title: "Create Document".to_string(),
-            read_only_hint: false,
-            destructive_hint: false,
-            idempotent_hint: false,
-            open_world_hint: false,
-        },
-    );
-    if let Some(sample_prop) = create_doc
-        .descriptor
-        .input_schema
+    let mut schema = schema_value::<CreateDocumentArgs>();
+    if let Some(sample_prop) = schema
         .get_mut("properties")
         .and_then(|p| p.get_mut("sample_id"))
         .and_then(|s| s.as_object_mut())
@@ -199,106 +194,182 @@ pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
         );
         sample_prop.insert("enum".to_string(), json!(sample_keys));
     }
+    schema
+}
 
-    vec![
-        create_doc.with_output_schema::<CreateDocumentOutput>(),
-        build_tool::<GenerateTerraformArgs>(
-            "p2a_generate_terraform",
-            "Generate deterministic offline Terraform HCL baseline preview + provenance (always requires_approval=true; never executes terraform apply).",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "Generate Terraform Preview".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<GenerateTerraformOutput>(),
-        build_tool::<EstimatePricingArgs>(
-            "p2a_estimate_pricing",
-            "Run offline monthly AWS cost estimation returning itemized costs, container totals, and unpriced node IDs.",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "Estimate Pricing".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<EstimatePricingOutput>(),
-        build_tool::<RunSimulationArgs>(
-            "p2a_run_simulation",
-            "Run deterministic bounded discrete-event simulation returning p50/p95/p99 latency metrics and bottleneck node IDs.",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "Run Architecture Simulation".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<RunSimulationOutput>(),
-        build_tool::<DiscoverPreviewArgs>(
-            "p2a_discover_preview",
-            "Run cloud/MiniStack/mock discovery preview and persist durable pending_approval proposal (requires_approval=true; never auto-commits or returns approval secrets).",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::MutatesWorkspaceOrDb,
-            McpToolAnnotations {
-                title: "Discover Cloud Preview".to_string(),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: false,
-                open_world_hint: true,
-            },
-        )
-        .with_output_schema::<DiscoverPreviewOutput>(),
-        build_tool::<RenderLayoutSummaryArgs>(
-            "p2a_render_layout_summary",
-            "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::ReadOnlyCompute,
-            McpToolAnnotations {
-                title: "Render Layout Summary".to_string(),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<RenderLayoutSummaryOutput>(),
-        build_tool::<ImportDrawioPreviewArgs>(
-            "p2a_import_drawio_preview",
-            "Parse and validate Draw.io mxfile XML into a canonical preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::MutatesWorkspaceOrDb,
-            McpToolAnnotations {
-                title: "Import Draw.io Preview".to_string(),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: false,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<ImportPreviewOutput>(),
-        build_tool::<ImportDocumentPreviewArgs>(
-            "p2a_import_document_preview",
-            "Parse and validate canonical .p2a.yaml/.p2a.json content into a preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
-            vec![ToolToolset::Workbench],
-            ToolExecutionPolicy::MutatesWorkspaceOrDb,
-            McpToolAnnotations {
-                title: "Import Document Preview".to_string(),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: false,
-                open_world_hint: false,
-            },
-        )
-        .with_output_schema::<ImportPreviewOutput>(),
-    ]
+pub(crate) const WORKBENCH_TOOL_ENTRIES: &[McpToolEntry] = &[
+    build_tool::<CreateDocumentArgs>(
+        "p2a_create_document",
+        "Create a new blank or Golden AWS sample architecture document in the local workspace.",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Create Document",
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            documents::create_document(&c.commands(), c.ctx.actor(), args)
+        }),
+    )
+    .with_description_fn(create_document_description)
+    .with_input_schema_fn(create_document_input_schema)
+    .with_output_schema::<CreateDocumentOutput>()
+    .with_profiles(&[ToolProfile::Minimal, ToolProfile::Architect])
+    .with_scopes(&[ActionScope::WorkspaceWrite]),
+    build_tool::<GenerateTerraformArgs>(
+        "p2a_generate_terraform",
+        "Generate deterministic offline Terraform HCL baseline preview + provenance (always requires_approval=true; never executes terraform apply).",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "Generate Terraform Preview",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            iac_sim::generate_terraform(&c.queries(), &c.governance(), args)
+        }),
+    )
+    .with_output_schema::<GenerateTerraformOutput>()
+    .with_profiles(&[ToolProfile::Iac]),
+    build_tool::<EstimatePricingArgs>(
+        "p2a_estimate_pricing",
+        "Run offline monthly AWS cost estimation returning itemized costs, container totals, and unpriced node IDs.",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "Estimate Pricing",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            iac_sim::estimate_pricing(&c.queries(), &c.proposals(), &c.pricing(), c.ctx.policy(), args)
+        }),
+    )
+    .with_output_schema::<EstimatePricingOutput>()
+    .with_profiles(&[ToolProfile::Reviewer, ToolProfile::Architect]),
+    build_tool::<RunSimulationArgs>(
+        "p2a_run_simulation",
+        "Run deterministic bounded discrete-event simulation returning p50/p95/p99 latency metrics and bottleneck node IDs.",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "Run Architecture Simulation",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            iac_sim::run_simulation(&c.queries(), &c.governance(), args, c.cancel)
+        }),
+    )
+    .with_output_schema::<RunSimulationOutput>()
+    .with_profiles(&[ToolProfile::Architect]),
+    build_tool::<DiscoverPreviewArgs>(
+        "p2a_discover_preview",
+        "Run cloud/MiniStack/mock discovery preview and persist durable pending_approval proposal (requires_approval=true; never auto-commits or returns approval secrets).",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Discover Cloud Preview",
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: true,
+        },
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                discovery::discover_preview(c.discover_preview_deps(), args, c.cancel.as_check())
+                    .await
+                    .map(ToolReplyPayload::Json)
+            })
+        }),
+    )
+    .with_output_schema::<DiscoverPreviewOutput>()
+    .with_profiles(&[ToolProfile::Iac])
+    .with_scopes(&[
+        ActionScope::WorkspaceWrite,
+        ActionScope::NetworkRead,
+        ActionScope::ApprovalRequired,
+    ])
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+    build_tool::<RenderLayoutSummaryArgs>(
+        "p2a_render_layout_summary",
+        "Compute deterministic compound layout and return bounds, hard/soft quality metrics, and validation summary.",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::ReadOnlyCompute,
+        McpToolAnnotationsSpec {
+            title: "Render Layout Summary",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            documents::render_layout_summary(&c.queries(), &c.render_export(), args, c.cancel)
+        }),
+    )
+    .with_output_schema::<RenderLayoutSummaryOutput>()
+    .with_ui_resource(UI_URI_DIAGRAM_VIEWER),
+    build_tool::<ImportDrawioPreviewArgs>(
+        "p2a_import_drawio_preview",
+        "Parse and validate Draw.io mxfile XML into a canonical preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Import Draw.io Preview",
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            import_preview::import_drawio_preview(c.import_preview_deps(), args)
+        }),
+    )
+    .with_output_schema::<ImportPreviewOutput>()
+    .with_profiles(&[ToolProfile::Architect])
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+    build_tool::<ImportDocumentPreviewArgs>(
+        "p2a_import_document_preview",
+        "Parse and validate canonical .p2a.yaml/.p2a.json content into a preview with fidelity report, persisting ONLY a pending_approval proposal (requires_approval=true; never auto-commits).",
+        &[ToolToolset::Workbench],
+        ToolExecutionPolicy::MutatesWorkspaceOrDb,
+        McpToolAnnotationsSpec {
+            title: "Import Document Preview",
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        },
+        McpToolHandlerFn::Sync(|call| {
+            let (c, args) = call.split()?;
+            import_preview::import_document_preview(c.import_preview_deps(), args)
+        }),
+    )
+    .with_output_schema::<ImportPreviewOutput>()
+    .with_profiles(&[ToolProfile::Architect])
+    .with_ui_resource(UI_URI_PROPOSAL_DIFF),
+];
+
+pub(super) fn workbench_registered_tools() -> Vec<RegisteredTool> {
+    WORKBENCH_TOOL_ENTRIES
+        .iter()
+        .map(McpToolEntry::to_registered_tool)
+        .collect()
 }

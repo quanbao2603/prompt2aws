@@ -10,9 +10,10 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
 use crate::hcl_emit::{build_file_header, emit_providers_tf, emit_variables_tf};
 use crate::hygiene::scan_secret_hygiene;
+use crate::registry::{IacEmitContext, IacRegistry};
 use crate::{
-    generate_iac_bundle, generate_terraform_bundle, generate_terraform_page_files, IacError,
-    IacProvenance, IacTargetFormat, TerraformBundle, IAC_GENERATOR_VERSION,
+    generate_terraform_bundle, generate_terraform_page_files, IacBundle, IacError, IacProvenance,
+    IacTargetFormat, IAC_GENERATOR_VERSION,
 };
 
 fn sanitize_module_dir(raw: &str) -> String {
@@ -38,14 +39,12 @@ pub fn generate_iac_multipage_bundle(
     registry: &CatalogRegistry,
     format: IacTargetFormat,
     validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
+) -> Result<IacBundle, IacError> {
     match format {
         IacTargetFormat::Terraform => {
             generate_terraform_multipage(doc, registry, validator_options)
         }
-        IacTargetFormat::CloudFormation | IacTargetFormat::CdkTypeScript => {
-            generate_non_tf_multipage(doc, registry, format, validator_options)
-        }
+        other => generate_non_tf_multipage(doc, registry, other, validator_options),
     }
 }
 
@@ -54,7 +53,7 @@ pub fn generate_terraform_multipage(
     doc: &ArchitectureDocument,
     registry: &CatalogRegistry,
     validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
+) -> Result<IacBundle, IacError> {
     if doc.pages.len() <= 1 {
         return generate_terraform_bundle(doc, registry, None, validator_options);
     }
@@ -144,7 +143,7 @@ pub fn generate_terraform_multipage(
     files.insert("main.tf".to_string(), root_main);
     files.insert("outputs.tf".to_string(), root_outputs);
 
-    Ok(TerraformBundle {
+    Ok(IacBundle {
         provenance: IacProvenance {
             generator_version: IAC_GENERATOR_VERSION.to_string(),
             document_id: canonical.meta.id,
@@ -167,9 +166,16 @@ fn generate_non_tf_multipage(
     registry: &CatalogRegistry,
     format: IacTargetFormat,
     validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
+) -> Result<IacBundle, IacError> {
+    let iac_registry = IacRegistry::builtin();
     if doc.pages.len() <= 1 {
-        return generate_iac_bundle(doc, registry, None, format, validator_options);
+        let ctx = IacEmitContext {
+            doc,
+            catalog: registry,
+            page_id: None,
+            validator_options,
+        };
+        return iac_registry.emit(format, &ctx);
     }
     let validator = ArchitectureValidator::new(registry);
     let report = validator.validate(doc, validator_options);
@@ -190,13 +196,13 @@ fn generate_non_tf_multipage(
     let mut warnings = Vec::new();
 
     for page in &canonical.pages {
-        let single = generate_iac_bundle(
-            &canonical,
-            registry,
-            Some(&page.id),
-            format,
+        let ctx = IacEmitContext {
+            doc: &canonical,
+            catalog: registry,
+            page_id: Some(&page.id),
             validator_options,
-        )?;
+        };
+        let single = iac_registry.emit(format, &ctx)?;
         let dir = sanitize_module_dir(&page.id);
         for (fname, content) in single.files {
             files.insert(format!("pages/{dir}/{fname}"), content);
@@ -206,7 +212,7 @@ fn generate_non_tf_multipage(
         warnings.extend(single.warnings);
     }
 
-    Ok(TerraformBundle {
+    Ok(IacBundle {
         provenance: IacProvenance {
             generator_version: IAC_GENERATOR_VERSION.to_string(),
             document_id: canonical.meta.id,

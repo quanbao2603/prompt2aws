@@ -71,22 +71,10 @@ pub trait ModelProfileMetadataRepository: Send + Sync {
     fn delete_metadata(&self, id: &str) -> Result<bool, PortError>;
 }
 
-/// Single-purpose port managing custom AI model profiles and their scoped per-profile API key secrets.
-pub trait ModelProfileStore: Send + Sync {
+/// Single-purpose port managing custom AI model profiles and their scoped per-profile API key secrets (`ADR-023`).
+pub trait ModelProfileRepository: Send + Sync {
     /// Lists all custom model profiles without exposing secret material.
     fn list_profiles(&self) -> Result<Vec<SessionModelProfile>, PortError>;
-
-    /// Upserts a validated custom model profile.
-    ///
-    /// When `api_key` is `Some`, updates/sets the profile's scoped secret; when `None`,
-    /// preserves any existing secret already attached to `profile.id`.
-    fn save_profile(
-        &self,
-        profile: SessionModelProfile,
-        api_key: Option<&SecretString>,
-    ) -> Result<SessionModelProfile, PortError> {
-        self.save_profile_with_clear(profile, api_key, false)
-    }
 
     /// Upserts a validated custom model profile, clearing any stored API key when `clear_api_key` is `true`.
     fn save_profile_with_clear(
@@ -97,9 +85,7 @@ pub trait ModelProfileStore: Send + Sync {
     ) -> Result<SessionModelProfile, PortError>;
 
     /// Reports where persistent custom model profile secrets are stored (`"keyring"` vs `"memory"`).
-    fn persistent_storage_mode(&self) -> ModelStorageMode {
-        ModelStorageMode::Memory
-    }
+    fn persistent_storage_mode(&self) -> ModelStorageMode;
 
     /// Deletes a custom model profile and wipes its associated secret.
     /// Returns `PortErrorCategory::NotFound` if `profile_id` does not exist.
@@ -110,40 +96,29 @@ pub trait ModelProfileStore: Send + Sync {
         &self,
         profile_id: &str,
     ) -> Result<Option<(SessionModelProfile, Option<SecretString>)>, PortError>;
+}
 
-    /// Legacy BYOK compatibility helper: reads a volatile session key for `provider`.
+/// Volatile RAM-only session BYOK secret and base-URL store (`ADR-023`).
+pub trait SessionByokStore: Send + Sync {
+    /// Reads a volatile RAM-only session API key for `provider`.
     fn get_session_provider_secret(
         &self,
-        _provider: &str,
-    ) -> Result<Option<SecretString>, PortError> {
-        Ok(None)
-    }
+        provider: &str,
+    ) -> Result<Option<SecretString>, PortError>;
 
-    /// Legacy BYOK compatibility helper: sets or clears a volatile RAM-only session key for `provider`.
+    /// Sets or clears a volatile RAM-only session API key for `provider`.
     fn set_session_provider_secret(
         &self,
-        _provider: &str,
-        _api_key: Option<&SecretString>,
-    ) -> Result<(), PortError> {
-        Err(PortError::not_supported(
-            "legacy session provider secrets are not supported by this ModelProfileStore",
-        ))
-    }
+        provider: &str,
+        api_key: Option<&SecretString>,
+    ) -> Result<(), PortError>;
 
-    /// Legacy BYOK compatibility helper: deletes a volatile RAM-only session key for `provider`.
-    fn delete_session_provider_secret(&self, provider: &str) -> Result<(), PortError> {
-        self.set_session_provider_secret(provider, None)
-    }
+    /// Deletes a volatile RAM-only session API key for `provider`.
+    fn delete_session_provider_secret(&self, provider: &str) -> Result<(), PortError>;
 
-    /// Legacy BYOK compatibility helper: reads the volatile `openai_compatible` base URL.
-    fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError> {
-        Ok(None)
-    }
+    /// Reads the volatile `openai_compatible` base URL override.
+    fn get_openai_compatible_base_url(&self) -> Result<Option<String>, PortError>;
 
-    /// Legacy BYOK compatibility helper: sets or clears the volatile `openai_compatible` base URL.
-    fn set_openai_compatible_base_url(&self, _base_url: Option<&str>) -> Result<(), PortError> {
-        Err(PortError::not_supported(
-            "legacy openai_compatible base URL is not supported by this ModelProfileStore",
-        ))
-    }
+    /// Sets or clears the volatile `openai_compatible` base URL override.
+    fn set_openai_compatible_base_url(&self, base_url: Option<&str>) -> Result<(), PortError>;
 }

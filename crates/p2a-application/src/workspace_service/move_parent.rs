@@ -17,8 +17,8 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
 use super::element_builder::validate_pin_position;
-use super::{AtomicCommitSpec, WorkspaceDocumentService};
-use crate::render_export_service::{LayoutService, RenderArchitectureRequest};
+use super::{AtomicCommitSpec, CanvasEditService};
+use crate::render_export::{LayoutService, RenderArchitectureRequest};
 use crate::ApplicationError;
 
 /// Request DTO for `move_node_parent_atomic` (`POST /api/v1/documents/{id}/commands/move-node-parent`).
@@ -49,7 +49,7 @@ pub struct MoveNodeParentResult {
     pub new_parent_id: Option<String>,
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> CanvasEditService<'a> {
     /// Atomically reparents `req.node_id` on `req.page_id` into `req.new_parent_id` (or `None`
     /// for page root), optionally pins ONLY `req.node_id`, validates AWS scope + cycle rules,
     /// computes fresh Rust layout, and commits in ONE atomic revision/version/audit transaction.
@@ -62,8 +62,10 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
         cancel: &dyn CancellationCheck,
     ) -> Result<MoveNodeParentResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
-        let (current, page_idx, page_id) = self.load_for_cas(
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let (current, page_idx, page_id) = self.lifecycle.load_for_cas(
             document_id,
             req.expected_document_revision,
             Some(&req.page_id),
@@ -132,26 +134,28 @@ impl<'a> WorkspaceDocumentService<'a> {
             Some(pid) => format!("Move node '{}' into '{pid}'", req.node_id),
             None => format!("Move node '{}' to page root", req.node_id),
         };
-        let parent_ver = self.latest_version_id(&next_doc.meta.id);
-        let (summary, version) = self.commit_document_atomic_with_audit(AtomicCommitSpec {
-            expected_revision: Some(req.expected_document_revision),
-            document: &next_doc,
-            actor,
-            summary: &summary_text,
-            parent_version_id: parent_ver,
-            audit_action: "move_node_parent",
-            audit_details: serde_json::json!({
-                "request_id": req.request_id,
-                "page_id": page_id,
-                "node_id": req.node_id,
-                "new_parent_id": target_parent,
-                "pinned": req.pin_position.is_some(),
-                "document_revision": next_doc.document_revision,
-                "topology_fingerprint": topology_fingerprint
-            }),
-            run_cas: None,
-            now_epoch_secs,
-        })?;
+        let parent_ver = self.lifecycle.latest_version_id(&next_doc.meta.id);
+        let (summary, version) =
+            self.lifecycle
+                .commit_document_atomic_with_audit(AtomicCommitSpec {
+                    expected_revision: Some(req.expected_document_revision),
+                    document: &next_doc,
+                    actor,
+                    summary: &summary_text,
+                    parent_version_id: parent_ver,
+                    audit_action: "move_node_parent",
+                    audit_details: serde_json::json!({
+                        "request_id": req.request_id,
+                        "page_id": page_id,
+                        "node_id": req.node_id,
+                        "new_parent_id": target_parent,
+                        "pinned": req.pin_position.is_some(),
+                        "document_revision": next_doc.document_revision,
+                        "topology_fingerprint": topology_fingerprint
+                    }),
+                    run_cas: None,
+                    now_epoch_secs,
+                })?;
 
         Ok(MoveNodeParentResult {
             document: next_doc,

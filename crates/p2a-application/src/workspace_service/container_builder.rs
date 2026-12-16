@@ -1,4 +1,4 @@
-//! Container construction and ID hygiene helpers for `WorkspaceDocumentService::add_element_atomic`.
+//! Container construction and ID hygiene helpers for `CanvasEditService::add_element_atomic`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

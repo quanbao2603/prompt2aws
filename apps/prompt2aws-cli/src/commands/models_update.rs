@@ -6,9 +6,9 @@ use p2a_application::SaveModelProfileRequest;
 use super::models::{
     profile_json_view, read_optional_api_key, ModelProtocolArg, ReasoningEffortArg,
 };
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Args)]
 pub struct UpdateModelArgs {
@@ -62,7 +62,7 @@ pub struct UpdateModelArgs {
 pub(super) fn run_update(args: UpdateModelArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
     let protocol_override = args.protocol.map(|p| p.as_str().to_string());
 
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     match ro.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => {}
         CliDbState::NotInitialized => {
@@ -84,9 +84,8 @@ pub(super) fn run_update(args: UpdateModelArgs, global: &GlobalCliArgs) -> Resul
     }
 
     let existing = ro
-        .services
-        .models
-        .get_profile(&args.profile_id)
+        .workspace_read_services()
+        .get_model_profile(&args.profile_id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| {
             CliFailure::runtime(format!("model profile '{}' not found", args.profile_id))
@@ -126,10 +125,10 @@ pub(super) fn run_update(args: UpdateModelArgs, global: &GlobalCliArgs) -> Resul
     };
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let (saved, _) = runtime
-        .services
-        .models
+        .services()
+        .auth_model()
         .save_profile(
             SaveModelProfileRequest {
                 id: Some(existing.id),

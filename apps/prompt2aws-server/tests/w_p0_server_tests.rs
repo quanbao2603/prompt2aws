@@ -8,13 +8,14 @@ use axum::body::Body;
 use axum::http::{header::CACHE_CONTROL, Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::ApprovalActor;
+use p2a_security::OsEntropySource;
 use prompt2aws_server::state::{unix_now_secs, McpTokenSource};
 use prompt2aws_server::token_state::{
     load_mcp_http_token_from_env, load_mcp_http_token_from_file, validate_canonical_mcp_token,
 };
 use prompt2aws_server::workbench::wal_watcher::{poll_wal_once, WalWatcherState};
 use prompt2aws_server::{
-    build_router, generate_mcp_http_token, generate_session_token, ServerState,
+    build_router, generate_mcp_http_token_with, generate_session_token_with, ServerState,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -45,7 +46,7 @@ fn setup_disk_server(
         outbound_net_policy_override: None,
         iac_cli_binary: None,
     })?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     let app = build_router(Arc::clone(&state));
     Ok((state, app, token))
@@ -183,14 +184,18 @@ async fn w_p0_8_mcp_token_endpoints_enforce_webuser_auth_and_no_store(
     assert_eq!(st_rot_disabled, StatusCode::CONFLICT);
 
     // Also test state rotation helper + McpTokenSource metadata.
-    let initial = generate_mcp_http_token()?;
-    state.set_mcp_http_token_with_source(initial.clone(), McpTokenSource::Env);
-    let rotated = generate_mcp_http_token()?;
+    let initial = generate_mcp_http_token_with(&OsEntropySource)?;
+    state
+        .mcp_bridge
+        .set_mcp_http_token_with_source(initial.clone(), McpTokenSource::Env);
+    let rotated = generate_mcp_http_token_with(&OsEntropySource)?;
     let now = unix_now_secs();
-    state.rotate_mcp_http_token_at(rotated.clone(), 600, now);
-    assert!(state.verify_mcp_http_token(&initial, now + 10));
-    assert!(state.verify_mcp_http_token(&rotated, now + 10));
-    assert!(!state.verify_mcp_http_token(&initial, now + 400));
+    state
+        .mcp_bridge
+        .rotate_mcp_http_token_at(rotated.clone(), 600, now);
+    assert!(state.mcp_bridge.verify_mcp_http_token(&initial, now + 10));
+    assert!(state.mcp_bridge.verify_mcp_http_token(&rotated, now + 10));
+    assert!(!state.mcp_bridge.verify_mcp_http_token(&initial, now + 400));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -347,6 +352,7 @@ async fn w_p0_7_get_review_dedupes_identical_runtime_runs() -> Result<(), Box<dy
     let (state, app, token) = setup_disk_server(&dir)?;
     seed_doc(&app, &token, "doc_review_dedupe", "Review Dedupe").await?;
 
+    // (a) GET /review is strictly read-only and writes ZERO runtime_runs rows.
     for _ in 0..3 {
         let (st, _) = send_json(
             &app,
@@ -358,23 +364,52 @@ async fn w_p0_7_get_review_dedupes_identical_runtime_runs() -> Result<(), Box<dy
         .await?;
         assert_eq!(st, StatusCode::OK);
     }
-    let runs_same = state.services.runtime_runs.list_runs(
+    let runs_after_get = state.app.proposal_workflow().list_runs(
+        "doc_review_dedupe",
+        Some("architecture_findings"),
+        20,
+    )?;
+    assert_eq!(runs_after_get.len(), 0);
+
+    // (b) POST /review/runs persists & deduplicates identical review runs; changing ?budget=750 writes a 2nd run.
+    let mut first_run_id = String::new();
+    for idx in 0..3 {
+        let (st, body) = send_json(
+            &app,
+            "POST",
+            &token,
+            "/api/v1/documents/doc_review_dedupe/review/runs?budget=500",
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        if idx == 0 {
+            assert_eq!(body["deduplicated"], json!(false));
+            first_run_id = body["run_id"].as_str().unwrap_or_default().to_string();
+            assert!(first_run_id.starts_with("waf_doc_review_dedupe_"));
+        } else {
+            assert_eq!(body["deduplicated"], json!(true));
+            assert_eq!(body["run_id"], json!(first_run_id));
+        }
+    }
+    let runs_same = state.app.proposal_workflow().list_runs(
         "doc_review_dedupe",
         Some("architecture_findings"),
         20,
     )?;
     assert_eq!(runs_same.len(), 1);
 
-    let (st2, _) = send_json(
+    let (st2, body2) = send_json(
         &app,
-        "GET",
+        "POST",
         &token,
-        "/api/v1/documents/doc_review_dedupe/review?budget=750",
+        "/api/v1/documents/doc_review_dedupe/review/runs?budget=750",
         None,
     )
     .await?;
     assert_eq!(st2, StatusCode::OK);
-    let runs_changed = state.services.runtime_runs.list_runs(
+    assert_eq!(body2["deduplicated"], json!(false));
+    let runs_changed = state.app.proposal_workflow().list_runs(
         "doc_review_dedupe",
         Some("architecture_findings"),
         20,
@@ -394,22 +429,25 @@ async fn w_p0_2_wal_watcher_preserves_baseline_and_tracks_digest(
     seed_doc(&app, &token, "doc_wal_base", "WAL Baseline").await?;
 
     let mut watcher = WalWatcherState::default();
-    let mut rx = state.events_tx.subscribe();
-    let initial = poll_wal_once(&state, &mut watcher).await?;
+    let mut rx = state.sse_hub.subscribe();
+    let initial = poll_wal_once(&state.app, &state.sse_hub, &mut watcher).await?;
     assert_eq!(initial, 0);
-    let digest_before = state.workspace_revision_digest();
+    let digest_before = state.sse_hub.workspace_revision_digest();
     assert!(digest_before.is_some());
 
     // Simulate zero active SSE streams while an external write occurs.
-    state.active_sse_streams.store(0, Ordering::SeqCst);
+    state
+        .sse_hub
+        .active_sse_streams()
+        .store(0, Ordering::SeqCst);
     let mut doc = state
-        .services
-        .workspace()
-        .open_document("doc_wal_base")?
+        .app
+        .document_queries()
+        .get_document("doc_wal_base")?
         .ok_or("missing seeded doc")?;
     doc.meta.title = "Mutated Externally".to_string();
     doc.document_revision = 1;
-    state.services.save_document(
+    state.app.document_commands().save_document(
         Some(0),
         &doc,
         &ApprovalActor::CliUser,
@@ -419,16 +457,19 @@ async fn w_p0_2_wal_watcher_preserves_baseline_and_tracks_digest(
     )?;
 
     // Reconnect and poll with the preserved WalWatcherState baseline.
-    state.active_sse_streams.store(1, Ordering::SeqCst);
-    let emitted = poll_wal_once(&state, &mut watcher).await?;
+    state
+        .sse_hub
+        .active_sse_streams()
+        .store(1, Ordering::SeqCst);
+    let emitted = poll_wal_once(&state.app, &state.sse_hub, &mut watcher).await?;
     assert_eq!(emitted, 1);
     let raw_event = rx.try_recv()?;
     let ev: Value = serde_json::from_str(&raw_event)?;
     assert_eq!(ev["event"], json!("external_doc_updated"));
-    assert_ne!(state.workspace_revision_digest(), digest_before);
+    assert_ne!(state.sse_hub.workspace_revision_digest(), digest_before);
 
     // W-P0-2: GET /api/v1/events "connected" event includes workspace_revision_digest.
-    let expected_digest = state.workspace_revision_digest();
+    let expected_digest = state.sse_hub.workspace_revision_digest();
     let sse_resp = app
         .clone()
         .oneshot(
@@ -464,6 +505,60 @@ async fn w_p0_2_wal_watcher_preserves_baseline_and_tracks_digest(
     Ok(())
 }
 
+#[tokio::test]
+async fn s0_7_save_document_assigns_next_revision_on_backend_without_client_increment(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = unique_temp_dir("s0_7_rev_assign");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_state, app, token) = setup_disk_server(&dir)?;
+    seed_doc(&app, &token, "doc_s0_7_rev", "Initial Title").await?;
+
+    let (_, mut fetched) =
+        send_json(&app, "GET", &token, "/api/v1/documents/doc_s0_7_rev", None).await?;
+    let mut doc = fetched["document"].take();
+    assert_eq!(doc["document_revision"], json!(0));
+    doc["meta"]["title"] = json!("Renamed Without Client Bump");
+    // Client sends stale/un-bumped document_revision=0 alongside expected_document_revision=0;
+    // backend assigns document_revision=1 atomically after CAS passes.
+    let (st_ok, ok_body) = send_json(
+        &app,
+        "POST",
+        &token,
+        "/api/v1/documents",
+        Some(json!({
+            "expected_document_revision": 0,
+            "summary": "Rename via CAS",
+            "document": doc
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK, "save failed: {ok_body}");
+    assert_eq!(ok_body["document"]["document_revision"], json!(1));
+    assert_eq!(
+        ok_body["document"]["title"],
+        json!("Renamed Without Client Bump")
+    );
+
+    // Stale expected_document_revision=0 against live revision 1 MUST still reject with 409 Conflict.
+    let (st_conflict, conflict_body) = send_json(
+        &app,
+        "POST",
+        &token,
+        "/api/v1/documents",
+        Some(json!({
+            "expected_document_revision": 0,
+            "summary": "Stale rename",
+            "document": doc
+        })),
+    )
+    .await?;
+    assert_eq!(st_conflict, StatusCode::CONFLICT);
+    assert_eq!(conflict_body["code"], json!("APP_EDIT_GATE_CONFLICT"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[cfg(feature = "mcp-http")]
 mod mcp_http_w_p0_tests {
     use super::*;
@@ -489,16 +584,15 @@ mod mcp_http_w_p0_tests {
             outbound_net_policy_override: None,
             iac_cli_binary: None,
         })?;
-        let web_tok = generate_session_token()?;
+        let web_tok = generate_session_token_with(&OsEntropySource)?;
         let state = ServerState::new(container.services(), web_tok.clone(), None);
-        let ws = container.workspace_fs.clone();
-        let writer: ExportWriteFn = Arc::new(move |rel, bytes| {
-            ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string())
-        });
-        let cfg = McpHttpConfig::new(container.workspace_fs.root());
+        let writer: ExportWriteFn = container.workspace_bytes_writer();
+        let cfg = McpHttpConfig::new(container.workspace_root());
         let bridge = Arc::new(McpHttpBridge::new(container.services(), writer, cfg)?);
-        state.enable_mcp_http_with_source(bridge, mcp_tok, McpTokenSource::File, true);
-        state.set_bound_port(47831);
+        state
+            .mcp_bridge
+            .enable_mcp_http_with_source(bridge, mcp_tok, McpTokenSource::File, true);
+        state.mcp_bridge.set_bound_port(47831);
         let app = build_router(Arc::clone(&state));
         Ok((state, app, web_tok))
     }
@@ -508,7 +602,7 @@ mod mcp_http_w_p0_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = unique_temp_dir("mcp_http_wp0");
         let _ = std::fs::remove_dir_all(&dir);
-        let mcp_tok = generate_mcp_http_token()?;
+        let mcp_tok = generate_mcp_http_token_with(&OsEntropySource)?;
         let (_state, app, web_tok) = setup_mcp_server(&dir, mcp_tok.clone())?;
 
         // GET /api/v1/mcp/token rejects mcp_http_token & accepts web_tok

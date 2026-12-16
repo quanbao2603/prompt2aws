@@ -6,7 +6,6 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ use serde_json::json;
 use crate::dto::ApiError;
 use crate::mcp_auth::{validate_mcp_http_browser_guards, verify_mcp_http_auth};
 use crate::routes::CancelOnDrop;
-use crate::state::ServerState;
+use crate::state::McpBridgeState;
 
 const MAX_MCP_HTTP_HEADER_COUNT: usize = 64;
 const MAX_MCP_HTTP_HEADER_BYTES: usize = 8192;
@@ -52,17 +51,17 @@ impl Stream for McpSseStream {
 
 /// `POST /mcp` — Stateless `2026-07-28` MCP Streamable HTTP endpoint (JSON, 202, or request-scoped SSE).
 pub async fn mcp_http_post_handler(
-    State(state): State<Arc<ServerState>>,
+    State(mcp_bridge): State<McpBridgeState>,
     req: Request,
 ) -> Response {
-    let Some(bridge) = state.mcp_bridge() else {
+    let Some(bridge) = mcp_bridge.mcp_bridge() else {
         return StatusCode::NOT_FOUND.into_response();
     };
 
     if let Err(err) = validate_mcp_http_browser_guards(req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
-    if let Err(err) = verify_mcp_http_auth(&state, req.uri().query(), req.headers()) {
+    if let Err(err) = verify_mcp_http_auth(&mcp_bridge, req.uri().query(), req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
     if let Err(err) = validate_header_bounds(req.headers()) {
@@ -153,14 +152,17 @@ pub async fn mcp_http_post_handler(
 }
 
 /// Opt-in legacy `GET /mcp` SSE stream (`--enable-mcp-http-legacy` only; otherwise `405`).
-pub async fn mcp_http_get_handler(State(state): State<Arc<ServerState>>, req: Request) -> Response {
-    let Some(bridge) = state.mcp_bridge() else {
+pub async fn mcp_http_get_handler(
+    State(mcp_bridge): State<McpBridgeState>,
+    req: Request,
+) -> Response {
+    let Some(bridge) = mcp_bridge.mcp_bridge() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Err(err) = validate_mcp_http_browser_guards(req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
-    if let Err(err) = verify_mcp_http_auth(&state, req.uri().query(), req.headers()) {
+    if let Err(err) = verify_mcp_http_auth(&mcp_bridge, req.uri().query(), req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
     if let Err(err) = validate_header_bounds(req.headers()) {
@@ -193,16 +195,16 @@ pub async fn mcp_http_get_handler(State(state): State<Arc<ServerState>>, req: Re
 
 /// Opt-in legacy `DELETE /mcp` session termination (`--enable-mcp-http-legacy` only; otherwise `405`).
 pub async fn mcp_http_delete_handler(
-    State(state): State<Arc<ServerState>>,
+    State(mcp_bridge): State<McpBridgeState>,
     req: Request,
 ) -> Response {
-    let Some(bridge) = state.mcp_bridge() else {
+    let Some(bridge) = mcp_bridge.mcp_bridge() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Err(err) = validate_mcp_http_browser_guards(req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
-    if let Err(err) = verify_mcp_http_auth(&state, req.uri().query(), req.headers()) {
+    if let Err(err) = verify_mcp_http_auth(&mcp_bridge, req.uri().query(), req.headers()) {
         return with_mcp_security_headers(err.into_response());
     }
     if let Err(err) = validate_header_bounds(req.headers()) {

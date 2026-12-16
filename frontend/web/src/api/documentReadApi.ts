@@ -2,7 +2,7 @@
  * Startup read-only document endpoints (`getHealth`, `listDocuments`, `getDocument`, `getLayout`, `listVersions`, `resetSample`).
  */
 
-import { docUrl, postJson, type TransportPort } from "./transport";
+import { docUrl, postJson, type JsonTransportPort } from "./transport";
 import type { DocumentMutationResult } from "./documentApi";
 import type {
   ArchitectureDocument,
@@ -14,7 +14,18 @@ import type {
   VersionSummary
 } from "./types";
 
-export function createDocumentReadApi(transport: TransportPort) {
+export interface DocumentReadApiPort {
+  getHealth(): Promise<HealthResponse>;
+  listDocuments(): Promise<DocumentSummary[]>;
+  getDocument(docId: string): Promise<ArchitectureDocument>;
+  resetSample(docId: string): Promise<DocumentMutationResult & { reset: boolean }>;
+  getLayout(docId: string, pageId?: string): Promise<DocumentLayoutResponse>;
+  listVersionHistory(docId: string): Promise<VersionListResponseDto>;
+  getCachedHistoryCursor(docId: string): HistoryCursorDto | null;
+  listVersions(docId: string): Promise<VersionSummary[]>;
+}
+
+export function createDocumentReadApi(transport: JsonTransportPort): DocumentReadApiPort {
   const cursorCache = new Map<string, HistoryCursorDto>();
 
   const listVersionHistory = async (docId: string): Promise<VersionListResponseDto> => {

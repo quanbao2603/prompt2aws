@@ -55,8 +55,8 @@ pub(crate) struct SubscriptionRegistryInner {
     pub(crate) watcher_handle: Option<JoinHandle<()>>,
 }
 
-/// Bounded subscription registry & on-demand WAL/revision poller (`M3-1`).
-pub struct SubscriptionManager {
+/// Bounded subscription registry & on-demand WAL/revision poller (`M3-1`, `S4-2`).
+pub struct McpSubscriptionHub {
     pub(crate) inner: Mutex<SubscriptionRegistryInner>,
     pub(crate) active_count: AtomicUsize,
     pub(crate) watcher_running: AtomicBool,
@@ -64,9 +64,12 @@ pub struct SubscriptionManager {
     pub(crate) poll_wake: Arc<Notify>,
 }
 
-impl std::fmt::Debug for SubscriptionManager {
+/// Backwards-compatible alias for [`McpSubscriptionHub`].
+pub type SubscriptionManager = McpSubscriptionHub;
+
+impl std::fmt::Debug for McpSubscriptionHub {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SubscriptionManager")
+        f.debug_struct("McpSubscriptionHub")
             .field("active_count", &self.active_count.load(Ordering::Relaxed))
             .field(
                 "watcher_running",
@@ -79,7 +82,7 @@ impl std::fmt::Debug for SubscriptionManager {
 /// RAII cleanup handle unregistering a subscription when its stream/request ends.
 #[derive(Debug)]
 pub(crate) struct SubscriptionGuard {
-    manager: Arc<SubscriptionManager>,
+    manager: Arc<McpSubscriptionHub>,
     subscription_id: String,
 }
 
@@ -89,13 +92,13 @@ impl Drop for SubscriptionGuard {
     }
 }
 
-impl Default for SubscriptionManager {
+impl Default for McpSubscriptionHub {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SubscriptionManager {
+impl McpSubscriptionHub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(SubscriptionRegistryInner {

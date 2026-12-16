@@ -1,8 +1,10 @@
 //! CLI argument enums and conversions for `render` export formats, routing styles, and themes.
 
 use clap::ValueEnum;
-use p2a_application::{CanonicalExportFormat, ExportFormat};
+use p2a_application::{CanonicalExportFormat, ExportFormat, RenderExportFacade};
 use p2a_schema::layout::{EdgeRoutingStyle, ThemePreset};
+
+use crate::commands::CliFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliExportFormat {
@@ -40,16 +42,10 @@ impl EdgeRoutingArg {
             Self::Straight => "straight",
         }
     }
-}
 
-impl From<EdgeRoutingArg> for EdgeRoutingStyle {
-    fn from(value: EdgeRoutingArg) -> Self {
-        match value {
-            EdgeRoutingArg::Orthogonal => Self::Orthogonal,
-            EdgeRoutingArg::SmoothStep => Self::SmoothStep,
-            EdgeRoutingArg::Bezier => Self::Bezier,
-            EdgeRoutingArg::Straight => Self::Straight,
-        }
+    pub fn parse_with_facade(self) -> Result<EdgeRoutingStyle, CliFailure> {
+        RenderExportFacade::parse_edge_routing(Some(self.as_str()))
+            .map_err(|err| CliFailure::from_application_error(&err))
     }
 }
 
@@ -98,7 +94,9 @@ impl CliExportFormat {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ThemePresetArg {
+    #[value(alias = "default")]
     AwsOfficial,
+    #[value(alias = "minimal-bw")]
     MinimalBw,
     Dark,
 }
@@ -111,14 +109,9 @@ impl ThemePresetArg {
             Self::Dark => "dark",
         }
     }
-}
 
-impl From<ThemePresetArg> for ThemePreset {
-    fn from(value: ThemePresetArg) -> Self {
-        match value {
-            ThemePresetArg::AwsOfficial => Self::AwsOfficial,
-            ThemePresetArg::MinimalBw => Self::MinimalBw,
-            ThemePresetArg::Dark => Self::Dark,
-        }
+    pub fn parse_with_facade(self) -> Result<ThemePreset, CliFailure> {
+        RenderExportFacade::parse_theme(Some(self.as_str()))
+            .map_err(|err| CliFailure::from_application_error(&err))
     }
 }

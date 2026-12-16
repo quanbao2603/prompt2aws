@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write as _};
-use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
@@ -14,7 +13,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::dto::ApiError;
 use crate::routes::export_bundle_zip::{sanitize_slug, MAX_BUNDLE_UNCOMPRESSED_BYTES};
 use crate::routes::{doc_not_found_error, server_join_error};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 use crate::workbench::iac::{parse_iac_target_format, WorkbenchIacQuery};
 
 fn is_safe_archive_entry(rel: &str) -> bool {
@@ -93,7 +92,7 @@ pub(crate) fn build_iac_zip_bytes(files: &BTreeMap<String, String>) -> Result<Ve
 
 /// `GET /api/v1/documents/{id}/iac/bundle.zip` — Deterministic ZIP download of generated IaC files.
 pub async fn workbench_iac_bundle_zip_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<WorkbenchIacQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -103,12 +102,12 @@ pub async fn workbench_iac_bundle_zip_handler(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let doc_slug = sanitize_slug(&id, "document");
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
 
     let zip_bytes = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
-            .workspace()
-            .open_document(&id)
+            .document_queries()
+            .get_document(&id)
             .map_err(ApiError::from_app)?
         else {
             return Err(doc_not_found_error());
@@ -121,7 +120,7 @@ pub async fn workbench_iac_bundle_zip_handler(
             }
         }
         let bundle = services
-            .iac
+            .governance_drift()
             .generate_iac_bundle(&doc, page_id.as_deref(), format, Default::default())
             .map_err(ApiError::from_app)?;
         build_iac_zip_bytes(&bundle.files)

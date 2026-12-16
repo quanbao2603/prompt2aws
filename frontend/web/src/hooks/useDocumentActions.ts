@@ -1,70 +1,38 @@
 /**
  * Workspace document actions: sample creation, rename, page management,
- * catalog sync, discovery approval, and lifecycle delegation.
+ * discovery approval, and lifecycle delegation (`S4-4` narrow options).
  */
 
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   DocumentSummary,
-  LayoutResult,
   ResolvedTheme,
   SampleId,
   VersionSummary,
   WorkbenchTab
 } from "../api/types";
 import { isExampleDocumentId } from "../canvas/docHelpers";
-import type { DocMutationCtx } from "./documentMutationActions";
+import type { DocMutationCtx, DocumentActionsApiPort } from "./documentMutationActions";
+import type { CommitDocFn, LatestDocSnapshot } from "./useActiveDocumentState";
 import type { CaptureConflictFn, ConflictSource } from "./useConflictRecovery";
 import { useDocumentLifecycleActions } from "./useDocumentLifecycleActions";
-import type { CommitDocOptions, LatestDocSnapshot } from "./useWorkspaceDocs";
 
-export {
-  buildIconAssetIndex,
-  isExampleDocument,
-  isExampleDocumentId,
-  readDeepLinkFromLocation,
-  readDocIdFromHash,
-  readPageIdFromHash,
-  readProposalIdFromHash,
-  writeDocIdToHash
-} from "../canvas/docHelpers";
+export type { DocumentActionsApiPort };
 
-export interface UseDocumentActionsOptions {
-  api: LocalCanvasApiPort;
-  resolvedTheme: ResolvedTheme;
+export interface DocumentActionsDocSlice {
   activeDocId: string;
   documents: DocumentSummary[];
   latestDocRef: MutableRefObject<LatestDocSnapshot>;
   enqueueWrite: (task: () => Promise<void>) => Promise<void>;
-  syncLatestDocState: (
-    docId: string,
-    doc: ArchitectureDocument | null,
-    rev: number,
-    topoFp: string,
-    fullFp: string,
-    nextLayout: LayoutResult | null
-  ) => void;
-  commitDocState: (
-    docId: string,
-    doc: ArchitectureDocument,
-    rev: number,
-    topoFp: string,
-    fullFp: string,
-    nextLayout: LayoutResult | null,
-    opts?: CommitDocOptions
-  ) => void;
+  commitDocState: CommitDocFn;
   setDocuments: Dispatch<SetStateAction<DocumentSummary[]>>;
-  setVersions: Dispatch<SetStateAction<VersionSummary[]>>;
-  setActiveDoc: Dispatch<SetStateAction<ArchitectureDocument | null>>;
-  setRevision: Dispatch<SetStateAction<number>>;
-  setTopoFp: Dispatch<SetStateAction<string>>;
-  setCatalogMode: Dispatch<SetStateAction<string>>;
-  setCatalogRevision: Dispatch<SetStateAction<number>>;
   loadDocument: (docId: string) => Promise<void>;
   refreshDocLists: (docId: string) => Promise<void>;
+}
+
+export interface DocumentActionsCallbacks {
   refreshAll: (preferredDocId?: string) => Promise<void>;
   onSwitchTab: (tab: WorkbenchTab) => void;
   setBusy: (busy: boolean) => void;
@@ -73,16 +41,25 @@ export interface UseDocumentActionsOptions {
   onRevisionConflict?: CaptureConflictFn;
 }
 
+export interface UseDocumentActionsOptions {
+  api: DocumentActionsApiPort;
+  resolvedTheme: ResolvedTheme;
+  docState: DocumentActionsDocSlice;
+  setVersions: Dispatch<SetStateAction<VersionSummary[]>>;
+  callbacks: DocumentActionsCallbacks;
+}
+
 const loadDocActions = () => import("./documentMutationActions");
 
-export function useDocumentActions(opts: UseDocumentActionsOptions) {
-  const {
-    api, resolvedTheme, activeDocId, documents, latestDocRef, enqueueWrite,
-    syncLatestDocState, commitDocState, setDocuments, setVersions,
-    setActiveDoc, setRevision, setTopoFp, setCatalogMode, setCatalogRevision,
-    loadDocument, refreshDocLists, refreshAll, onSwitchTab, setBusy, showInfo,
-    showError, onRevisionConflict
-  } = opts;
+export function useDocumentActions({
+  api,
+  resolvedTheme,
+  docState,
+  setVersions,
+  callbacks
+}: UseDocumentActionsOptions) {
+  const { activeDocId, documents, latestDocRef, enqueueWrite, commitDocState, setDocuments, loadDocument, refreshDocLists } = docState;
+  const { refreshAll, onSwitchTab, setBusy, showInfo, showError, onRevisionConflict } = callbacks;
 
   const runBusy = useCallback(
     async (
@@ -103,27 +80,23 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   );
 
   const getCtx = useCallback((): DocMutationCtx => ({
-    api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
-    setDocuments, setVersions, setActiveDoc, setRevision, setTopoFp,
-    loadDocument, refreshDocLists, refreshAll, onSwitchTab,
-    isExampleId: isExampleDocumentId, showInfo
+    api, activeDocId, documents, latestDocRef, commitDocState,
+    setDocuments, setVersions, loadDocument, refreshDocLists, refreshAll,
+    onSwitchTab, isExampleId: isExampleDocumentId, showInfo
   }), [
-    api, activeDocId, documents, latestDocRef, syncLatestDocState, commitDocState,
-    setDocuments, setVersions, setActiveDoc, setRevision, setTopoFp,
-    loadDocument, refreshDocLists, refreshAll, onSwitchTab, showInfo
+    api, activeDocId, documents, latestDocRef, commitDocState,
+    setDocuments, setVersions, loadDocument, refreshDocLists, refreshAll,
+    onSwitchTab, showInfo
   ]);
-
-  const handleSyncCatalog = useCallback(async () => {
-    try { await (await loadDocActions()).execSyncCatalog(api, setCatalogMode, setCatalogRevision, refreshAll, showInfo); }
-    catch (err) { showError(err); }
-  }, [api, setCatalogMode, setCatalogRevision, refreshAll, showError, showInfo]);
 
   const handleCreateSample = useCallback(
     (sampleId: SampleId, customTitle?: string) => runBusy(async () => (await loadDocActions()).execCreateSample(getCtx(), sampleId, customTitle)),
     [getCtx, runBusy]
   );
 
-  const lifecycle = useDocumentLifecycleActions({ api, resolvedTheme, activeDocId, documents, enqueueWrite, getCtx, refreshAll, onSwitchTab, runBusy, showInfo });
+  const lifecycle = useDocumentLifecycleActions({
+    api, resolvedTheme, activeDocId, documents, enqueueWrite, getCtx, refreshAll, onSwitchTab, runBusy, showInfo
+  });
 
   const handleRenameDocument = useCallback(
     (docId: string, nextTitle: string) => {
@@ -182,7 +155,7 @@ export function useDocumentActions(opts: UseDocumentActionsOptions) {
   );
 
   return {
-    handleSyncCatalog, handleCreateSample, handleRenameDocument, handleApproveDiscoveredDoc,
+    handleCreateSample, handleRenameDocument, handleApproveDiscoveredDoc,
     handleAddPage, handleRenamePage, handleDeletePage, ...lifecycle
   };
 }

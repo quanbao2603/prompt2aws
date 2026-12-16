@@ -9,17 +9,21 @@
 //! - DNS-aware SSRF enforcement via `OutboundNetPolicy` from `p2a-security`.
 //! - Streaming response byte cap (`MAX_HTTP_BODY_BYTES`) on Discovery, Logs, and Pricing.
 //! - RFC-3986 / SigV4 percent-encoding of `NextToken` pagination cursors.
-//! - Exhaustive `DiscoveryAction` dispatch with zero silently dropped actions.
+//! - Open/Closed [`AwsResourceDiscoverer`] dispatch with zero silently dropped actions.
 //! - Consistent HTTP status classification + mandatory `Redactor` on all transport/body errors.
 //! - Blocking credential file I/O offloaded via `tokio::task::spawn_blocking`.
 
 mod actions;
 mod client;
+mod cursors;
 mod discovery;
 mod discovery_extract;
 mod extract_extended;
 mod extract_network;
 mod extract_services;
+mod family_extended;
+mod family_network;
+mod family_services;
 mod logs;
 mod pricing;
 mod transport;
@@ -36,7 +40,7 @@ pub use pricing::AwsOnlinePricingAdapter;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud::sigv4::AwsCredentials;
+    use crate::shared::aws_sigv4::AwsCredentials;
     use p2a_ports::{
         CloudDiscoveryPort, CloudLogsPort, CloudPricingPort, DiscoveryRequest, LogQueryRequest,
         NeverCancelled, PortErrorCategory, PriceQuoteRequest, SecretString,
@@ -56,8 +60,8 @@ mod tests {
     #[test]
     fn discovery_iam_actions_cover_all_discovery_action_variants_without_duplicates() {
         let mut expected = std::collections::BTreeSet::new();
-        for &action in actions::DiscoveryAction::ALL {
-            for &iam in action.iam_actions() {
+        for discoverer in actions::AwsDiscovererRegistry::default_registry().all() {
+            for &iam in discoverer.iam_actions() {
                 assert!(expected.insert(iam));
             }
         }

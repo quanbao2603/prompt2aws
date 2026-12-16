@@ -21,8 +21,10 @@ use crate::commands::input::{
     resolve_and_check_no_reparse,
 };
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
+use crate::composition_opts::{current_working_dir, resolve_runtime_paths, CliRuntimeOptions};
 
+const GENERATED_CATALOG_FILENAME: &str = "catalog.generated.json";
 const MAX_CATALOG_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SINGLE_ICON_BYTES: usize = 2 * 1024 * 1024;
 
@@ -303,16 +305,27 @@ fn verify_embedded_catalog(loaded_hash: &str) -> CatalogStatusReport {
     report
 }
 
+fn resolve_catalog_dir_for_status(
+    global: &GlobalCliArgs,
+) -> Result<Option<(PathBuf, bool)>, CliFailure> {
+    let cwd = current_working_dir()?;
+    let paths = resolve_runtime_paths(&cwd, &CliRuntimeOptions::compute_only(global));
+    if let Some(explicit) = paths.catalog_dir {
+        return Ok(Some((explicit, true)));
+    }
+    if let Ok(cache_dir) = composition::resolve_default_icon_cache_dir() {
+        let gen_file = cache_dir.join(GENERATED_CATALOG_FILENAME);
+        if fs::symlink_metadata(&gen_file).is_ok() {
+            return Ok(Some((cache_dir, false)));
+        }
+    }
+    Ok(None)
+}
+
 pub fn run_icons_status(args: IconsStatusArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::for_icon_status(global))?;
-    let loaded_hash = runtime
-        .services
-        .catalog
-        .snapshot()
-        .catalog()
-        .content_hash
-        .clone();
-    let report = match composition::resolve_catalog_dir_for_status(global)? {
+    let runtime = composition::build_icon_status_runtime(global)?;
+    let loaded_hash = runtime.read_services().catalog_summary().content_hash;
+    let report = match resolve_catalog_dir_for_status(global)? {
         Some((dir, is_explicit)) => verify_dir_catalog(&dir, is_explicit),
         None => verify_embedded_catalog(&loaded_hash),
     };

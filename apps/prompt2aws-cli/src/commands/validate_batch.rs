@@ -2,25 +2,21 @@
 
 use std::path::Path;
 
-use p2a_application::{redact_chat_text, RenderArchitectureRequest};
+use p2a_application::redact_chat_text;
 use p2a_schema::{ArchitectureDocument, ValidationReport};
 
 use crate::commands::eca_batch::scan_p2a_directory_bounded;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess};
 
 pub(crate) fn validate_against_runtime(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     strict_aws: bool,
 ) -> ValidationReport {
-    let mut render_req = RenderArchitectureRequest::default();
-    render_req.validator_options.strict_aws = strict_aws;
-    render_req.validator_options.include_best_practices = true;
     runtime
-        .services
-        .validator
-        .validate_document(doc, render_req.validator_options)
+        .read_services()
+        .validate_document(doc, strict_aws, true)
 }
 
 pub(crate) fn run_validate_dir(
@@ -30,7 +26,7 @@ pub(crate) fn run_validate_dir(
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
     let entries = scan_p2a_directory_bounded(dir)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut files_json = Vec::with_capacity(entries.len());

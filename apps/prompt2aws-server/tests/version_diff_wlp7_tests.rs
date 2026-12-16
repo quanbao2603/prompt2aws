@@ -5,18 +5,19 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use p2a_infrastructure::AppContainer;
-use p2a_ports::{DocumentVersionSnapshot, DocumentVersionSummary, PortError, VersionRepository};
+use p2a_ports::{DocumentVersionSnapshot, DocumentVersionSummary, PortError, VersionSnapshotPort};
 use p2a_schema::ArchitectureDocument;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 struct CorruptingVersionRepo {
-    inner: Arc<dyn VersionRepository>,
+    inner: Arc<dyn VersionSnapshotPort>,
     corrupt_vid: String,
 }
 
-impl VersionRepository for CorruptingVersionRepo {
+impl VersionSnapshotPort for CorruptingVersionRepo {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -50,30 +51,6 @@ impl VersionRepository for CorruptingVersionRepo {
         }
         self.inner.get_version_snapshot(document_id, version_id)
     }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        self.inner.get_history_cursor(document_id)
-    }
-
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        self.inner.restore_version(
-            expected_revision,
-            document_id,
-            version_id,
-            actor,
-            now_epoch_secs,
-        )
-    }
 }
 
 fn setup_server(
@@ -93,7 +70,7 @@ fn setup_server(
             })
         }));
     }
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(services, token.clone(), None);
     Ok((build_router(state), token, dir))
 }

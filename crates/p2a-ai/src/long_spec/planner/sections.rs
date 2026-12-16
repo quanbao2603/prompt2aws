@@ -5,9 +5,9 @@ use p2a_schema::{
 };
 use p2a_security_core::{sanitize_untrusted_context, Redactor};
 
-use crate::long_spec::analyzer::SpecAnalysis;
 use crate::long_spec::blueprint::{ArchitectureBlueprint, PlannedPage};
 use crate::prompt::{SCOPED_PAGE_SYNTHESIS_NOTE, TRUNCATION_RECOVERY_NOTE};
+use crate::spec::SpecAnalysis;
 
 pub(super) fn build_page_pass_prompt(
     pass: u8,

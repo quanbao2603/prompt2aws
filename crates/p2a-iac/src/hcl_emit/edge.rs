@@ -1,27 +1,32 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use p2a_schema::{ArchitecturePage, EdgeRelation, Node};
+use p2a_schema::{EdgeRelation, Node};
 
-use super::containers::{find_auth_peer, find_connected_peer};
-use super::{
-    escape_hcl, is_placeholder_value, node_bool_arg, node_f64_arg, node_str_arg, node_str_list_arg,
-    node_u64_arg, MainTfEmitter,
-};
+use super::resources::HclResourceCtx;
+use super::{escape_hcl, MainTfEmitter};
+use crate::descriptors::AwsResourceKey;
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{
+    find_auth_peer, find_connected_peer, is_placeholder_value, node_bool_arg, node_f64_arg,
+    node_str_arg, node_str_list_arg, node_u64_arg, PeerLookup,
+};
 use crate::types::IacWarning;
 
 impl MainTfEmitter {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_cloudfront_body(
         &mut self,
-        page: &ArchitecturePage,
-        node_tf_type: &BTreeMap<String, String>,
-        ident: &str,
-        node: &Node,
+        ctx: &HclResourceCtx<'_>,
         companion_hcl: &mut String,
         skip_args: &mut BTreeSet<&'static str>,
     ) {
+        let HclResourceCtx {
+            page,
+            node_tf_type,
+            ident,
+            node,
+            ..
+        } = *ctx;
         skip_args.extend([
             "oac_enabled",
             "origin_access_control",
@@ -32,23 +37,22 @@ impl MainTfEmitter {
             "waf_enabled",
             "origin_domain_name",
         ]);
+        let s3_tf = AwsResourceKey::S3Bucket.tf_type();
+        let waf_tf = AwsResourceKey::WafV2WebAcl.tf_type();
+        let cf_tf = AwsResourceKey::CloudFrontDistribution.tf_type();
+        let oac_tf = AwsResourceKey::CloudFrontOac.tf_type();
+        let s3_pol_tf = AwsResourceKey::S3BucketPolicy.tf_type();
+        let oac_prefix = format!("{oac_tf}.");
+        let waf_prefix = format!("{waf_tf}.");
+
         let safe_label = redact_untrusted_text(&node.label);
-        let s3_origin = find_connected_peer(
+        let lookup = PeerLookup {
             page,
             node_tf_type,
-            &self.tf_ref_by_element,
-            &node.id,
-            "aws_s3_bucket",
-            true,
-        );
-        let waf_peer = find_connected_peer(
-            page,
-            node_tf_type,
-            &self.tf_ref_by_element,
-            &node.id,
-            "aws_wafv2_web_acl",
-            false,
-        );
+            ref_by_id: &self.tf_ref_by_element,
+        };
+        let s3_origin = find_connected_peer(&lookup, &node.id, s3_tf, true);
+        let waf_peer = find_connected_peer(&lookup, &node.id, waf_tf, false);
 
         let oac_raw = node_str_arg(
             node,
@@ -86,14 +90,11 @@ impl MainTfEmitter {
                 let oac_ident = format!("{ident}_oac");
                 let _ = writeln!(
                     companion_hcl,
-                    "resource \"aws_cloudfront_origin_access_control\" \"{oac_ident}\" {{\n  name                              = \"${{var.project_name}}-{ident}-oac\"\n  description                       = \"OAC for {}\"\n  origin_access_control_origin_type = \"s3\"\n  signing_behavior                  = \"always\"\n  signing_protocol                  = \"sigv4\"\n}}\n",
+                    "resource \"{oac_tf}\" \"{oac_ident}\" {{\n  name                              = \"${{var.project_name}}-{ident}-oac\"\n  description                       = \"OAC for {}\"\n  origin_access_control_origin_type = \"s3\"\n  signing_behavior                  = \"always\"\n  signing_protocol                  = \"sigv4\"\n}}\n",
                     escape_hcl(&safe_label)
                 );
-                self.mapped_resources
-                    .push(format!("aws_cloudfront_origin_access_control.{oac_ident}"));
-                origin_oac_expr = Some(format!(
-                    "aws_cloudfront_origin_access_control.{oac_ident}.id"
-                ));
+                self.mapped_resources.push(format!("{oac_tf}.{oac_ident}"));
+                origin_oac_expr = Some(format!("{oac_tf}.{oac_ident}.id"));
 
                 let has_policy_evidence = node_bool_arg(s3_node, &["oac_bucket_policy"])
                     == Some(true)
@@ -107,10 +108,10 @@ impl MainTfEmitter {
                     let pol_ident = format!("{s3_ident}_oac_policy");
                     let _ = writeln!(
                         companion_hcl,
-                        "resource \"aws_s3_bucket_policy\" \"{pol_ident}\" {{\n  bucket = {s3_addr}.id\n  policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Sid = \"AllowCloudFrontServicePrincipalReadOnly\", Effect = \"Allow\", Principal = {{ Service = \"cloudfront.amazonaws.com\" }}, Action = \"s3:GetObject\", Resource = \"${{{s3_addr}.arn}}/*\", Condition = {{ StringEquals = {{ \"AWS:SourceArn\" = aws_cloudfront_distribution.{ident}.arn }} }} }}] }})\n}}\n"
+                        "resource \"{s3_pol_tf}\" \"{pol_ident}\" {{\n  bucket = {s3_addr}.id\n  policy = jsonencode({{ Version = \"2012-10-17\", Statement = [{{ Sid = \"AllowCloudFrontServicePrincipalReadOnly\", Effect = \"Allow\", Principal = {{ Service = \"cloudfront.amazonaws.com\" }}, Action = \"s3:GetObject\", Resource = \"${{{s3_addr}.arn}}/*\", Condition = {{ StringEquals = {{ \"AWS:SourceArn\" = {cf_tf}.{ident}.arn }} }} }}] }})\n}}\n"
                     );
                     self.mapped_resources
-                        .push(format!("aws_s3_bucket_policy.{pol_ident}"));
+                        .push(format!("{s3_pol_tf}.{pol_ident}"));
                 } else {
                     self.warnings.push(IacWarning {
                         code: "IAC_CLOUDFRONT_BUCKET_POLICY_MISSING".to_string(),
@@ -140,17 +141,12 @@ impl MainTfEmitter {
                             let oac_ident = format!("{ident}_oac");
                             let _ = writeln!(
                                 companion_hcl,
-                                "resource \"aws_cloudfront_origin_access_control\" \"{oac_ident}\" {{\n  name                              = \"${{var.project_name}}-{ident}-oac\"\n  description                       = \"OAC for {}\"\n  origin_access_control_origin_type = \"s3\"\n  signing_behavior                  = \"always\"\n  signing_protocol                  = \"sigv4\"\n}}\n",
+                                "resource \"{oac_tf}\" \"{oac_ident}\" {{\n  name                              = \"${{var.project_name}}-{ident}-oac\"\n  description                       = \"OAC for {}\"\n  origin_access_control_origin_type = \"s3\"\n  signing_behavior                  = \"always\"\n  signing_protocol                  = \"sigv4\"\n}}\n",
                                 escape_hcl(&safe_label)
                             );
-                            self.mapped_resources
-                                .push(format!("aws_cloudfront_origin_access_control.{oac_ident}"));
-                            origin_oac_expr = Some(format!(
-                                "aws_cloudfront_origin_access_control.{oac_ident}.id"
-                            ));
-                        } else if oac_val.starts_with("aws_cloudfront_origin_access_control.")
-                            || oac_val.starts_with("var.")
-                        {
+                            self.mapped_resources.push(format!("{oac_tf}.{oac_ident}"));
+                            origin_oac_expr = Some(format!("{oac_tf}.{oac_ident}.id"));
+                        } else if oac_val.starts_with(&oac_prefix) || oac_val.starts_with("var.") {
                             origin_oac_expr = Some(oac_val.to_string());
                         } else {
                             origin_oac_expr = Some(format!("\"{}\"", escape_hcl(oac_val)));
@@ -181,7 +177,7 @@ impl MainTfEmitter {
             format!("\n  web_acl_id = {waf_addr}.arn")
         } else if let Some(val) = waf_valid {
             let safe = redact_untrusted_text(val);
-            if safe.starts_with("aws_wafv2_web_acl.") || safe.starts_with("var.") {
+            if safe.starts_with(&waf_prefix) || safe.starts_with("var.") {
                 format!("\n  web_acl_id = {safe}")
             } else {
                 format!("\n  web_acl_id = \"{}\"", escape_hcl(&safe))
@@ -209,10 +205,7 @@ impl MainTfEmitter {
 
     pub(super) fn emit_apigateway_body(
         &mut self,
-        page: &ArchitecturePage,
-        node_tf_type: &BTreeMap<String, String>,
-        ident: &str,
-        node: &Node,
+        ctx: &HclResourceCtx<'_>,
         companion_hcl: &mut String,
         skip_args: &mut BTreeSet<&'static str>,
     ) {
@@ -232,21 +225,26 @@ impl MainTfEmitter {
         ]);
         let _ = writeln!(
             self.main_tf,
-            "  name          = \"${{var.project_name}}-{ident}\"\n  protocol_type = \"HTTP\""
+            "  name          = \"${{var.project_name}}-{}\"\n  protocol_type = \"HTTP\"",
+            ctx.ident
         );
 
-        self.emit_apigw_authorizer_companion(page, node_tf_type, ident, node, companion_hcl);
-        self.emit_apigw_stage_companion(ident, node, companion_hcl);
+        self.emit_apigw_authorizer_companion(ctx, companion_hcl);
+        self.emit_apigw_stage_companion(ctx.ident, ctx.node, companion_hcl);
     }
 
     fn emit_apigw_authorizer_companion(
         &mut self,
-        page: &ArchitecturePage,
-        node_tf_type: &BTreeMap<String, String>,
-        ident: &str,
-        node: &Node,
+        ctx: &HclResourceCtx<'_>,
         companion_hcl: &mut String,
     ) {
+        let HclResourceCtx {
+            page,
+            node_tf_type,
+            ident,
+            node,
+            ..
+        } = *ctx;
         let auth_raw = node_str_arg(node, &["authorizer_type"]).map(|s| s.to_ascii_uppercase());
         if auth_raw.as_deref() == Some("NONE") {
             self.warnings.push(IacWarning {
@@ -267,20 +265,18 @@ impl MainTfEmitter {
             return;
         }
 
-        let auth_cognito = find_auth_peer(
+        let cog_tf = AwsResourceKey::CognitoUserPool.tf_type();
+        let lam_tf = AwsResourceKey::LambdaFunction.tf_type();
+        let api_tf = AwsResourceKey::ApiGatewayV2Api.tf_type();
+        let auth_tf = AwsResourceKey::ApiGatewayAuthorizer.tf_type();
+
+        let lookup = PeerLookup {
             page,
             node_tf_type,
-            &self.tf_ref_by_element,
-            &node.id,
-            "aws_cognito_user_pool",
-        );
-        let auth_lambda = find_auth_peer(
-            page,
-            node_tf_type,
-            &self.tf_ref_by_element,
-            &node.id,
-            "aws_lambda_function",
-        );
+            ref_by_id: &self.tf_ref_by_element,
+        };
+        let auth_cognito = find_auth_peer(&lookup, &node.id, cog_tf);
+        let auth_lambda = find_auth_peer(&lookup, &node.id, lam_tf);
 
         let has_auth_edge = page.topology.edges.iter().any(|e| {
             e.relation == Some(EdgeRelation::Auth) && (e.from == node.id || e.to == node.id)
@@ -316,11 +312,11 @@ impl MainTfEmitter {
                     let auth_ident = format!("{ident}_authorizer");
                     let _ = writeln!(
                         companion_hcl,
-                        "resource \"aws_apigatewayv2_authorizer\" \"{auth_ident}\" {{\n  api_id           = aws_apigatewayv2_api.{ident}.id\n  authorizer_type  = \"JWT\"\n  identity_sources = [\"$request.header.Authorization\"]\n  name             = \"${{var.project_name}}-{ident}-jwt-auth\"\n  jwt_configuration {{\n    audience = [{}]\n    issuer   = {issuer}\n  }}\n}}\n",
+                        "resource \"{auth_tf}\" \"{auth_ident}\" {{\n  api_id           = {api_tf}.{ident}.id\n  authorizer_type  = \"JWT\"\n  identity_sources = [\"$request.header.Authorization\"]\n  name             = \"${{var.project_name}}-{ident}-jwt-auth\"\n  jwt_configuration {{\n    audience = [{}]\n    issuer   = {issuer}\n  }}\n}}\n",
                         audiences.join(", ")
                     );
                     self.mapped_resources
-                        .push(format!("aws_apigatewayv2_authorizer.{auth_ident}"));
+                        .push(format!("{auth_tf}.{auth_ident}"));
                 } else {
                     self.warnings.push(IacWarning {
                         code: "IAC_APIGW_AUTHORIZER_INCOMPLETE".to_string(),
@@ -342,10 +338,10 @@ impl MainTfEmitter {
                     let auth_ident = format!("{ident}_authorizer");
                     let _ = writeln!(
                         companion_hcl,
-                        "resource \"aws_apigatewayv2_authorizer\" \"{auth_ident}\" {{\n  api_id                            = aws_apigatewayv2_api.{ident}.id\n  authorizer_type                   = \"REQUEST\"\n  authorizer_uri                    = {uri}\n  authorizer_payload_format_version = \"2.0\"\n  identity_sources                  = [\"$request.header.Authorization\"]\n  name                              = \"${{var.project_name}}-{ident}-lambda-auth\"\n}}\n"
+                        "resource \"{auth_tf}\" \"{auth_ident}\" {{\n  api_id                            = {api_tf}.{ident}.id\n  authorizer_type                   = \"REQUEST\"\n  authorizer_uri                    = {uri}\n  authorizer_payload_format_version = \"2.0\"\n  identity_sources                  = [\"$request.header.Authorization\"]\n  name                              = \"${{var.project_name}}-{ident}-lambda-auth\"\n}}\n"
                     );
                     self.mapped_resources
-                        .push(format!("aws_apigatewayv2_authorizer.{auth_ident}"));
+                        .push(format!("{auth_tf}.{auth_ident}"));
                 } else {
                     self.warnings.push(IacWarning {
                         code: "IAC_APIGW_AUTHORIZER_INCOMPLETE".to_string(),
@@ -391,6 +387,8 @@ impl MainTfEmitter {
 
         match (rate, burst) {
             (Some(r), Some(b)) => {
+                let api_tf = AwsResourceKey::ApiGatewayV2Api.tf_type();
+                let stage_tf = AwsResourceKey::ApiGatewayStage.tf_type();
                 let stage_ident = format!("{ident}_stage");
                 let rate_str = if r.fract() == 0.0 {
                     format!("{}", r as u64)
@@ -399,11 +397,11 @@ impl MainTfEmitter {
                 };
                 let _ = writeln!(
                     companion_hcl,
-                    "resource \"aws_apigatewayv2_stage\" \"{stage_ident}\" {{\n  api_id      = aws_apigatewayv2_api.{ident}.id\n  name        = \"{}\"\n  auto_deploy = true\n  default_route_settings {{\n    throttling_rate_limit  = {rate_str}\n    throttling_burst_limit = {b}\n  }}\n}}\n",
+                    "resource \"{stage_tf}\" \"{stage_ident}\" {{\n  api_id      = {api_tf}.{ident}.id\n  name        = \"{}\"\n  auto_deploy = true\n  default_route_settings {{\n    throttling_rate_limit  = {rate_str}\n    throttling_burst_limit = {b}\n  }}\n}}\n",
                     escape_hcl(&redact_untrusted_text(&stage_name))
                 );
                 self.mapped_resources
-                    .push(format!("aws_apigatewayv2_stage.{stage_ident}"));
+                    .push(format!("{stage_tf}.{stage_ident}"));
             }
             _ => {
                 if throttling_enabled == Some(true)

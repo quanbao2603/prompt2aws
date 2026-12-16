@@ -3,12 +3,26 @@
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, AuditEventRecord,
     DocumentHistoryCursor, DocumentHistoryState, DocumentSummary, PortError, ProposedAction,
-    MAX_REDO_STACK,
+    VerifyApprovalTokenRequest, MAX_REDO_STACK,
 };
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 
-use super::WorkspaceDocumentService;
+use super::{DocumentLifecycleService, UndoRedoService};
+use crate::approval_tokens::{ApprovalTokenService, IssueActionTokenRequest};
 use crate::ApplicationError;
+
+struct UndoRedoApprovalRequest<'a> {
+    audit_action: &'a str,
+    document_id: &'a str,
+    target_version_id: &'a str,
+    target_version_revision: u64,
+    expected_revision: u64,
+    live_fp: &'a str,
+    actor: &'a ApprovalActor,
+    approval_token: Option<&'a ApprovalToken>,
+    verifier: &'a dyn ApprovalTokenVerifierPort,
+    now_epoch_secs: u64,
+}
 
 /// Result of a logical Undo or Redo transition (`F-R17-06`).
 #[derive(Debug, Clone)]
@@ -20,18 +34,24 @@ pub struct UndoRedoResult {
     pub history: DocumentHistoryState,
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> UndoRedoService<'a> {
+    pub fn new(lifecycle: DocumentLifecycleService<'a>) -> Self {
+        Self { lifecycle }
+    }
+
     /// Returns the document's immutable version list paired with its persistent logical history cursor.
     pub fn get_history_state(
         &self,
         document_id: &str,
     ) -> Result<DocumentHistoryState, ApplicationError> {
         let versions = self
+            .lifecycle
             .versions
             .list_versions(document_id)
             .map_err(ApplicationError::Port)?;
         let cursor_opt = self
-            .versions
+            .lifecycle
+            .history_cursor
             .get_history_cursor(document_id)
             .map_err(ApplicationError::Port)?;
         let current_version_id = match &cursor_opt {
@@ -77,9 +97,12 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<UndoRedoResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let Some(live) = self
-            .docs
+            .lifecycle
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -99,10 +122,12 @@ impl<'a> WorkspaceDocumentService<'a> {
         }
 
         let cursor_opt = self
-            .versions
+            .lifecycle
+            .history_cursor
             .get_history_cursor(document_id)
             .map_err(ApplicationError::Port)?;
         let versions = self
+            .lifecycle
             .versions
             .list_versions(document_id)
             .map_err(ApplicationError::Port)?;
@@ -125,6 +150,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             })?;
 
         let Some(target_snapshot) = self
+            .lifecycle
             .versions
             .get_version_snapshot(document_id, &target_version_id)
             .map_err(ApplicationError::Port)?
@@ -135,18 +161,18 @@ impl<'a> WorkspaceDocumentService<'a> {
         };
         let target_version_revision = target_snapshot.meta.document_revision;
 
-        let (token_id, token_nonce) = self.enforce_undo_redo_approval(
-            "undo_document",
+        let token_id = self.enforce_undo_redo_approval(UndoRedoApprovalRequest {
+            audit_action: "undo_document",
             document_id,
-            &target_version_id,
+            target_version_id: &target_version_id,
             target_version_revision,
             expected_revision,
-            &live_fp,
+            live_fp: &live_fp,
             actor,
             approval_token,
             verifier,
             now_epoch_secs,
-        )?;
+        })?;
 
         let mut next_doc = target_snapshot.document;
         next_doc.meta.id = document_id.to_string();
@@ -163,7 +189,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         next_cursor.clamp_redo_stack();
 
         let audit_event = AuditEventRecord {
-            event_id: super::next_audit_event_id("undo_document", self.entropy)?,
+            event_id: self.lifecycle.next_audit_event_id("undo_document")?,
             document_id: Some(document_id.to_string()),
             actor: actor.audit_label(),
             action: "undo_document".to_string(),
@@ -175,13 +201,13 @@ impl<'a> WorkspaceDocumentService<'a> {
                 "new_revision": next_doc.document_revision,
                 "redo_count": next_cursor.redo_stack.len(),
                 "approval_verified": true,
-                "token_id": token_id,
-                "token_nonce": token_nonce
+                "token_id": token_id
             }),
             created_at_epoch_secs: now_epoch_secs,
         };
         let summary = self
-            .docs
+            .lifecycle
+            .history_cursor
             .apply_history_cursor_transition_atomic(
                 &next_doc,
                 expected_revision,
@@ -211,9 +237,12 @@ impl<'a> WorkspaceDocumentService<'a> {
         verifier: &dyn ApprovalTokenVerifierPort,
         now_epoch_secs: u64,
     ) -> Result<UndoRedoResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         let Some(live) = self
-            .docs
+            .lifecycle
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -233,7 +262,8 @@ impl<'a> WorkspaceDocumentService<'a> {
         }
 
         let cursor_opt = self
-            .versions
+            .lifecycle
+            .history_cursor
             .get_history_cursor(document_id)
             .map_err(ApplicationError::Port)?;
         let from_version_id = cursor_opt
@@ -249,6 +279,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         let target_version_id = redo_stack.remove(0);
 
         let Some(target_snapshot) = self
+            .lifecycle
             .versions
             .get_version_snapshot(document_id, &target_version_id)
             .map_err(ApplicationError::Port)?
@@ -259,18 +290,18 @@ impl<'a> WorkspaceDocumentService<'a> {
         };
         let target_version_revision = target_snapshot.meta.document_revision;
 
-        let (token_id, token_nonce) = self.enforce_undo_redo_approval(
-            "redo_document",
+        let token_id = self.enforce_undo_redo_approval(UndoRedoApprovalRequest {
+            audit_action: "redo_document",
             document_id,
-            &target_version_id,
+            target_version_id: &target_version_id,
             target_version_revision,
             expected_revision,
-            &live_fp,
+            live_fp: &live_fp,
             actor,
             approval_token,
             verifier,
             now_epoch_secs,
-        )?;
+        })?;
 
         let mut next_doc = target_snapshot.document;
         next_doc.meta.id = document_id.to_string();
@@ -285,7 +316,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         next_cursor.clamp_redo_stack();
 
         let audit_event = AuditEventRecord {
-            event_id: super::next_audit_event_id("redo_document", self.entropy)?,
+            event_id: self.lifecycle.next_audit_event_id("redo_document")?,
             document_id: Some(document_id.to_string()),
             actor: actor.audit_label(),
             action: "redo_document".to_string(),
@@ -297,13 +328,13 @@ impl<'a> WorkspaceDocumentService<'a> {
                 "new_revision": next_doc.document_revision,
                 "redo_count": next_cursor.redo_stack.len(),
                 "approval_verified": true,
-                "token_id": token_id,
-                "token_nonce": token_nonce
+                "token_id": token_id
             }),
             created_at_epoch_secs: now_epoch_secs,
         };
         let summary = self
-            .docs
+            .lifecycle
+            .history_cursor
             .apply_history_cursor_transition_atomic(
                 &next_doc,
                 expected_revision,
@@ -323,89 +354,85 @@ impl<'a> WorkspaceDocumentService<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn enforce_undo_redo_approval(
         &self,
-        audit_action: &str,
-        document_id: &str,
-        target_version_id: &str,
-        target_version_revision: u64,
-        expected_revision: u64,
-        live_fp: &str,
-        actor: &ApprovalActor,
-        approval_token: Option<&ApprovalToken>,
-        verifier: &dyn ApprovalTokenVerifierPort,
-        now_epoch_secs: u64,
-    ) -> Result<(String, String), ApplicationError> {
-        let decision = self.policy.evaluate_approval(
-            actor,
+        req: UndoRedoApprovalRequest<'_>,
+    ) -> Result<String, ApplicationError> {
+        let decision = self.lifecycle.policy.evaluate_approval(
+            req.actor,
             &ProposedAction::RestoreVersion {
-                document_id: document_id.to_string(),
-                target_version: target_version_revision,
+                document_id: req.document_id.to_string(),
+                target_version: req.target_version_revision,
             },
         );
         if decision.is_denied() {
             return Err(ApplicationError::ApprovalRejected {
-                reason: format!("policy denied {audit_action} to version '{target_version_id}'"),
-            });
-        }
-
-        if let Some(tok) = approval_token {
-            verifier
-                .verify_and_consume(
-                    tok,
-                    target_version_id,
-                    ApprovalAction::RestoreVersion,
-                    actor,
-                    document_id,
-                    expected_revision,
-                    live_fp,
-                    now_epoch_secs,
-                )
-                .map_err(|err| ApplicationError::ApprovalRejected {
-                    reason: err.message,
-                })?;
-            return Ok((tok.token_id.clone(), tok.nonce.clone()));
-        }
-
-        if matches!(
-            actor,
-            ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant | ApprovalActor::System
-        ) {
-            return Err(ApplicationError::ApprovalRejected {
                 reason: format!(
-                    "policy denied {audit_action} without explicit human approval token"
+                    "policy denied {} to version '{}'",
+                    req.audit_action, req.target_version_id
                 ),
             });
         }
 
-        let nonce = hex::encode(self.entropy.random_nonce_128()?);
-        let token = Self::issue_signed_action_token(
-            target_version_id,
-            ApprovalAction::RestoreVersion,
-            actor.clone(),
-            document_id,
-            expected_revision,
-            live_fp,
-            now_epoch_secs,
-            300,
-            nonce,
-            verifier,
+        if let Some(tok) = req.approval_token {
+            req.verifier
+                .verify_and_consume(&VerifyApprovalTokenRequest {
+                    token: tok,
+                    expected_proposal_id: req.target_version_id,
+                    expected_action: ApprovalAction::RestoreVersion,
+                    expected_actor: req.actor,
+                    expected_doc_id: req.document_id,
+                    expected_revision: req.expected_revision,
+                    expected_fingerprint: req.live_fp,
+                    now_epoch_secs: req.now_epoch_secs,
+                })
+                .map_err(|err| ApplicationError::ApprovalRejected {
+                    reason: err.message,
+                })?;
+            return Ok(tok.token_id.clone());
+        }
+
+        if matches!(
+            req.actor,
+            ApprovalActor::McpAgent { .. } | ApprovalActor::AiAssistant | ApprovalActor::System
+        ) {
+            return Err(ApplicationError::ApprovalRejected {
+                reason: format!(
+                    "policy denied {} without explicit human approval token",
+                    req.audit_action
+                ),
+            });
+        }
+
+        let nonce = hex::encode(self.lifecycle.entropy.random_nonce_128()?);
+        let token = ApprovalTokenService::issue_signed_action_token_req(
+            IssueActionTokenRequest {
+                proposal_id: req.target_version_id,
+                action: ApprovalAction::RestoreVersion,
+                actor: req.actor.clone(),
+                document_id: req.document_id,
+                expected_revision: req.expected_revision,
+                topology_fingerprint: req.live_fp,
+                now_epoch_secs: req.now_epoch_secs,
+                ttl_secs: 300,
+                nonce,
+            },
+            req.verifier,
         )?;
-        verifier
-            .verify_and_consume(
-                &token,
-                target_version_id,
-                ApprovalAction::RestoreVersion,
-                actor,
-                document_id,
-                expected_revision,
-                live_fp,
-                now_epoch_secs,
-            )
+        req.verifier
+            .verify_and_consume(&VerifyApprovalTokenRequest {
+                token: &token,
+                expected_proposal_id: req.target_version_id,
+                expected_action: ApprovalAction::RestoreVersion,
+                expected_actor: req.actor,
+                expected_doc_id: req.document_id,
+                expected_revision: req.expected_revision,
+                expected_fingerprint: req.live_fp,
+                now_epoch_secs: req.now_epoch_secs,
+            })
             .map_err(|err| ApplicationError::ApprovalRejected {
                 reason: err.message,
             })?;
-        Ok((token.token_id, token.nonce))
+        Ok(token.token_id)
     }
 }

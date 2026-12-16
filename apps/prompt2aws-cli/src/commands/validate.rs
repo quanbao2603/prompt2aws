@@ -16,13 +16,13 @@ use crate::commands::input::{
 use crate::commands::output::{format_schema_error, load_document_with_global};
 use crate::commands::validate_batch::{run_validate_dir, validate_against_runtime};
 use crate::commands::watch::{
-    run_doc_watch_with_ctrl_c, run_watch_with_ctrl_c, DEFAULT_WATCH_DEBOUNCE_MS,
+    run_doc_watch_with_ctrl_c, run_watch_with_ctrl_c, WatchLoopOptions, DEFAULT_WATCH_DEBOUNCE_MS,
     DEFAULT_WATCH_INTERVAL_MS, MAX_WATCH_DEBOUNCE_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_DEBOUNCE_MS,
     MIN_WATCH_INTERVAL_MS,
 };
 use crate::commands::watch_dir::run_validate_dir_watch;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess};
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
@@ -76,11 +76,11 @@ pub enum OutputFormat {
 }
 
 fn build_validate_json_value(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     report: &ValidationReport,
 ) -> serde_json::Value {
-    let asset_mode_str = runtime.services.catalog.asset_mode_str();
+    let asset_mode_str = runtime.read_services().catalog_asset_mode_str();
     serde_json::json!({
         "ok": !report.has_errors(),
         "document_id": doc.meta.id,
@@ -95,7 +95,7 @@ fn build_validate_json_value(
 }
 
 fn emit_single_validate_result(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     report: &ValidationReport,
     json: bool,
@@ -146,7 +146,7 @@ fn emit_single_validate_result(
         doc.spec_revision,
         doc.pages.len(),
         report.warnings().count(),
-        runtime.services.catalog.asset_mode_str()
+        runtime.read_services().catalog_asset_mode_str()
     );
     Ok(())
 }
@@ -174,18 +174,19 @@ pub fn run_validate(
         }
         BatchInputTarget::Single(input_target) => {
             if args.watch {
-                let runtime =
-                    composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+                let runtime = composition::build_compute_runtime(global)?;
                 let suppress_stderr = global.suppress_stderr_text();
                 return match input_target {
                     InputTarget::File(path) => {
                         let watch_path = path.to_path_buf();
                         run_watch_with_ctrl_c(
-                            &watch_path,
-                            args.interval_ms,
-                            args.debounce_ms,
-                            true,
-                            suppress_stderr,
+                            WatchLoopOptions {
+                                path: &watch_path,
+                                interval_ms: args.interval_ms,
+                                debounce_ms: args.debounce_ms,
+                                is_validate_mode: true,
+                                suppress_stderr_text: suppress_stderr,
+                            },
                             tokio_rt,
                             |bytes| {
                                 let doc = match parse_document_bytes(bytes, Some(&watch_path)) {
@@ -257,7 +258,7 @@ pub fn run_validate(
             }
 
             let doc = load_document_with_global(input_target, global)?;
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+            let runtime = composition::build_compute_runtime(global)?;
             let report = validate_against_runtime(&runtime, &doc, args.strict_aws);
             emit_single_validate_result(&runtime, &doc, &report, args.json, global.is_json_errors())
         }
@@ -361,9 +362,9 @@ pub fn run_format(args: FormatArgs, global: &GlobalCliArgs) -> Result<(), CliFai
         let InputTarget::File(path) = input_target else {
             return Err(CliFailure::runtime("--in-place requires a file path"));
         };
-        let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+        let writer = composition::build_output_writer(global)?;
         let approved =
-            runtime.prepare_output_file(path, args.yes, false, "format document in place")?;
+            writer.prepare_output_file(path, args.yes, false, "format document in place")?;
         let disk_doc = load_document_from_path(&approved)?;
         let disk_fp = fingerprint_topology(&disk_doc)
             .map_err(|err| CliFailure::validation(format_schema_error(err)))?;
@@ -372,7 +373,7 @@ pub fn run_format(args: FormatArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                 "EDIT_GATE_CONFLICT: file changed on disk during formatting; aborting",
             ));
         }
-        runtime.write_file_atomic(&approved, rendered.as_bytes())?;
+        writer.write_file_atomic(&approved, rendered.as_bytes())?;
         return Ok(());
     }
 

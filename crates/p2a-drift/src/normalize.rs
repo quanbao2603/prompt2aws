@@ -78,28 +78,63 @@ fn extract_identity(
     (format!("id:{element_id}"), "fallback_stable_id".to_string())
 }
 
-pub(crate) fn extract_node_identity(n: &p2a_schema::Node) -> (String, String) {
-    let arn = n
-        .aws_ref
-        .as_ref()
+pub(crate) struct SourceIdentity<'a> {
+    pub(crate) identity_key: String,
+    pub(crate) identity_basis: String,
+    pub(crate) arn: Option<&'a str>,
+    pub(crate) terraform_address: Option<String>,
+    pub(crate) cfn_logical_id: Option<&'a str>,
+    pub(crate) cdk_construct_path: Option<&'a str>,
+}
+
+pub(crate) fn extract_source_identity<'a>(
+    element_id: &str,
+    aws_ref: Option<&'a p2a_schema::AwsResourceRef>,
+    iac_resource_type: Option<&str>,
+    iac_resource_name: Option<&str>,
+    metadata: &'a BTreeMap<String, Value>,
+) -> SourceIdentity<'a> {
+    let arn = aws_ref
         .and_then(|r| r.arn.as_deref())
-        .or_else(|| n.metadata.get("arn").and_then(Value::as_str));
-    let tf_addr_owned = n
-        .iac
-        .as_ref()
-        .and_then(|s| match (&s.resource_type, &s.resource_name) {
-            (Some(t), Some(n)) => Some(format!("{t}.{n}")),
-            _ => None,
-        })
-        .or_else(|| {
-            n.metadata
-                .get("terraform_address")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
-    let cfn_logical = n.metadata.get("cfn_logical_id").and_then(Value::as_str);
-    let cdk_path = n.metadata.get("cdk_construct_path").and_then(Value::as_str);
-    extract_identity(&n.id, arn, tf_addr_owned.as_deref(), cfn_logical, cdk_path)
+        .or_else(|| metadata.get("arn").and_then(Value::as_str));
+    let terraform_address = match (iac_resource_type, iac_resource_name) {
+        (Some(t), Some(n)) => Some(format!("{t}.{n}")),
+        _ => None,
+    }
+    .or_else(|| {
+        metadata
+            .get("terraform_address")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let cfn_logical_id = metadata.get("cfn_logical_id").and_then(Value::as_str);
+    let cdk_construct_path = metadata.get("cdk_construct_path").and_then(Value::as_str);
+    let (identity_key, identity_basis) = extract_identity(
+        element_id,
+        arn,
+        terraform_address.as_deref(),
+        cfn_logical_id,
+        cdk_construct_path,
+    );
+    SourceIdentity {
+        identity_key,
+        identity_basis,
+        arn,
+        terraform_address,
+        cfn_logical_id,
+        cdk_construct_path,
+    }
+}
+
+pub(crate) fn extract_node_identity(n: &p2a_schema::Node) -> (String, String) {
+    let id = extract_source_identity(
+        &n.id,
+        n.aws_ref.as_ref(),
+        n.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+        n.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+        &n.metadata,
+    );
+    (id.identity_key, id.identity_basis)
 }
 
 pub(crate) fn filter_semantic_props(meta: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -146,29 +181,14 @@ pub fn normalize_document_to_source_graph(
             if c.id == "aws_cloud" {
                 continue;
             }
-            let arn = c
-                .aws_ref
-                .as_ref()
-                .and_then(|r| r.arn.as_deref())
-                .or_else(|| c.metadata.get("arn").and_then(Value::as_str));
-            let tf_addr_owned = c
-                .iac
-                .as_ref()
-                .and_then(|s| match (&s.resource_type, &s.resource_name) {
-                    (Some(t), Some(n)) => Some(format!("{t}.{n}")),
-                    _ => None,
-                })
-                .or_else(|| {
-                    c.metadata
-                        .get("terraform_address")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
-            let cfn_logical = c.metadata.get("cfn_logical_id").and_then(Value::as_str);
-            let cdk_path = c.metadata.get("cdk_construct_path").and_then(Value::as_str);
-            let (identity_key, identity_basis) =
-                extract_identity(&c.id, arn, tf_addr_owned.as_deref(), cfn_logical, cdk_path);
-            elem_to_identity.insert(c.id.clone(), identity_key.clone());
+            let src_id = extract_source_identity(
+                &c.id,
+                c.aws_ref.as_ref(),
+                c.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+                c.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+                &c.metadata,
+            );
+            elem_to_identity.insert(c.id.clone(), src_id.identity_key.clone());
 
             let resource_type = c
                 .iac
@@ -177,45 +197,30 @@ pub fn normalize_document_to_source_graph(
                 .unwrap_or_else(|| c.kind.as_str().to_string());
 
             resources.push(NormalizedResource {
-                identity_key,
-                identity_basis,
+                identity_key: src_id.identity_key,
+                identity_basis: src_id.identity_basis,
                 element_id: c.id.clone(),
                 is_container: true,
                 resource_type,
                 label: c.label.clone(),
                 parent_identity: c.parent.clone(),
-                arn: arn.map(str::to_string),
-                terraform_address: tf_addr_owned,
-                cfn_logical_id: cfn_logical.map(str::to_string),
-                cdk_construct_path: cdk_path.map(str::to_string),
+                arn: src_id.arn.map(str::to_string),
+                terraform_address: src_id.terraform_address,
+                cfn_logical_id: src_id.cfn_logical_id.map(str::to_string),
+                cdk_construct_path: src_id.cdk_construct_path.map(str::to_string),
                 properties: filter_semantic_props(&c.metadata),
             });
         }
 
         for n in &page.topology.nodes {
-            let arn = n
-                .aws_ref
-                .as_ref()
-                .and_then(|r| r.arn.as_deref())
-                .or_else(|| n.metadata.get("arn").and_then(Value::as_str));
-            let tf_addr_owned = n
-                .iac
-                .as_ref()
-                .and_then(|s| match (&s.resource_type, &s.resource_name) {
-                    (Some(t), Some(n)) => Some(format!("{t}.{n}")),
-                    _ => None,
-                })
-                .or_else(|| {
-                    n.metadata
-                        .get("terraform_address")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
-            let cfn_logical = n.metadata.get("cfn_logical_id").and_then(Value::as_str);
-            let cdk_path = n.metadata.get("cdk_construct_path").and_then(Value::as_str);
-            let (identity_key, identity_basis) =
-                extract_identity(&n.id, arn, tf_addr_owned.as_deref(), cfn_logical, cdk_path);
-            elem_to_identity.insert(n.id.clone(), identity_key.clone());
+            let src_id = extract_source_identity(
+                &n.id,
+                n.aws_ref.as_ref(),
+                n.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+                n.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+                &n.metadata,
+            );
+            elem_to_identity.insert(n.id.clone(), src_id.identity_key.clone());
 
             let resource_type = n
                 .iac
@@ -225,17 +230,17 @@ pub fn normalize_document_to_source_graph(
                 .unwrap_or_else(|| n.kind.as_str().to_string());
 
             resources.push(NormalizedResource {
-                identity_key,
-                identity_basis,
+                identity_key: src_id.identity_key,
+                identity_basis: src_id.identity_basis,
                 element_id: n.id.clone(),
                 is_container: false,
                 resource_type,
                 label: n.label.clone(),
                 parent_identity: n.parent.clone(),
-                arn: arn.map(str::to_string),
-                terraform_address: tf_addr_owned,
-                cfn_logical_id: cfn_logical.map(str::to_string),
-                cdk_construct_path: cdk_path.map(str::to_string),
+                arn: src_id.arn.map(str::to_string),
+                terraform_address: src_id.terraform_address,
+                cfn_logical_id: src_id.cfn_logical_id.map(str::to_string),
+                cdk_construct_path: src_id.cdk_construct_path.map(str::to_string),
                 properties: filter_semantic_props(&n.metadata),
             });
         }

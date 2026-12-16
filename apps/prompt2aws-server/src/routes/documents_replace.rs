@@ -1,7 +1,5 @@
 //! Whole-document replacement preview/commit HTTP handlers & destructive save approval helper.
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -13,17 +11,17 @@ use crate::dto::{
     API_CONTRACT_VERSION,
 };
 use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 /// `POST /api/v1/documents/replace-preview` — Non-mutating validation + destructive diff preview.
 pub async fn replace_preview_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<ReplacePreviewRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let now = unix_now_secs();
     let preview = tokio::task::spawn_blocking(move || {
-        services.preview_replace_document(
+        services.document_commands().preview_replace_document(
             req.expected_document_revision,
             &req.document,
             &ApprovalActor::WebUser,
@@ -43,7 +41,8 @@ pub async fn replace_preview_handler(
 
 /// `POST /api/v1/documents/{id}/replace-commit` — Commits a validated whole-document replacement.
 pub async fn replace_commit_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ReplaceCommitRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -59,7 +58,8 @@ pub async fn replace_commit_handler(
         ));
     }
     save_document_handler(
-        State(state),
+        State(app),
+        State(sse_hub),
         Json(SaveDocumentRequestDto {
             expected_document_revision: req.expected_document_revision,
             summary: req.summary,

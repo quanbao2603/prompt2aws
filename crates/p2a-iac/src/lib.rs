@@ -11,19 +11,29 @@ mod cdk_emit;
 mod cfn_emit;
 pub mod cfn_import;
 mod cycles;
+mod descriptors;
 mod error;
 mod hcl_emit;
 pub mod hcl_validate;
 mod hygiene;
 mod mapping;
+mod model_helpers;
 mod multipage;
 mod network_emit;
+mod node_args;
+pub mod registry;
 mod security_emit;
 pub mod tf_import;
 pub mod tf_json_import;
 mod types;
 
 pub use cfn_import::{import_cloudformation_template, MAX_CFN_RESOURCES};
+pub use descriptors::{
+    by_cfn_type, by_tf_type, descriptor, AwsResourceDescriptor, AwsResourceKey, CatalogMappingMeta,
+    CdkConstructSpec, CdkTemplateKind, CfnResourceTemplate, CfnStaticProp, DefaultResourceProps,
+    HclResourceTemplate, IamDefaultActions, ResourceKindClass, SecurityPattern, SecurityTier,
+    AWS_RESOURCE_DESCRIPTORS,
+};
 pub use error::{iac_error_codes, IacError};
 pub use hcl_validate::{
     parse_hcl_blocks, validate_hcl_files, HclDiagnostic, HclSeverity, HclValidationReport,
@@ -31,9 +41,17 @@ pub use hcl_validate::{
 };
 pub use mapping::infer_terraform_resource_by_slug;
 pub use multipage::{generate_iac_multipage_bundle, generate_terraform_multipage};
+pub use registry::{
+    CdkTypeScriptEmitter, CloudFormationEmitter, CloudFormationImporter, IacEmitContext,
+    IacFormatEmitter, IacFormatImporter, IacImportResult, IacRegistry, TerraformHclEmitter,
+    TerraformHclImporter, TerraformJsonImporter,
+};
 pub use tf_import::{import_terraform_hcl, IacImportPreview, OpaqueIacResource};
 pub use tf_json_import::{import_terraform_json, MAX_TF_JSON_BYTES};
-pub use types::{IacProvenance, IacTargetFormat, IacWarning, TerraformBundle};
+pub use types::{
+    IacBundle, IacProvenance, IacSourceFile, IacSourceKind, IacTargetFormat, IacWarning,
+    TerraformBundle,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,14 +62,12 @@ use p2a_schema::{
 };
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
-use crate::cdk_emit::emit_cdk_typescript_bundle;
-use crate::cfn_emit::emit_cloudformation_yaml;
 use crate::cycles::build_dependency_map;
-use crate::hcl_emit::{build_file_header, emit_providers_tf, emit_variables_tf, MainTfEmitter};
+use crate::hcl_emit::{build_file_header, emit_variables_tf, MainTfEmitter};
 use crate::hygiene::scan_secret_hygiene;
-use crate::mapping::resolve_node_mappings;
+use crate::mapping::{resolve_node_mappings, NodeMappingResult};
 use crate::network_emit::emit_vpc_networking;
-use crate::security_emit::emit_security_and_iam;
+use crate::security_emit::{emit_security_and_iam, SecurityEmitRequest};
 
 pub const IAC_GENERATOR_VERSION: &str = "p2a-iac/1";
 
@@ -63,15 +79,14 @@ pub fn generate_iac_bundle(
     page_id: Option<&str>,
     format: IacTargetFormat,
     validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
-    match format {
-        IacTargetFormat::Terraform => {
-            generate_terraform_bundle(doc, registry, page_id, validator_options)
-        }
-        IacTargetFormat::CloudFormation | IacTargetFormat::CdkTypeScript => {
-            generate_non_tf_bundle(doc, registry, page_id, format, validator_options)
-        }
-    }
+) -> Result<IacBundle, IacError> {
+    let ctx = IacEmitContext {
+        doc,
+        catalog: registry,
+        page_id,
+        validator_options,
+    };
+    IacRegistry::builtin().emit(format, &ctx)
 }
 
 /// Generates a deterministic offline Terraform HCL baseline bundle for a validated page.
@@ -80,62 +95,14 @@ pub fn generate_terraform_bundle(
     registry: &CatalogRegistry,
     page_id: Option<&str>,
     validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
-    let validator = ArchitectureValidator::new(registry);
-    let report = validator.validate(doc, validator_options);
-    if report.has_errors() {
-        return Err(IacError::ValidationBlocked { report });
-    }
-
-    let canonical = canonicalize_document(doc);
-    let page = resolve_page(&canonical, page_id)?;
-    scan_secret_hygiene(&canonical, page)?;
-
-    let topo_fp = fingerprint_topology(&canonical).map_err(|e| IacError::Internal {
-        message: e.to_string(),
-    })?;
-    let full_fp = fingerprint_full(&canonical).map_err(|e| IacError::Internal {
-        message: e.to_string(),
-    })?;
-    let default_region = canonical
-        .meta
-        .default_region
-        .as_deref()
-        .unwrap_or("us-east-1");
-    let provider_ver = canonical
-        .profiles
-        .iac
-        .as_ref()
-        .and_then(|i| i.provider_version.as_deref())
-        .unwrap_or("~> 5.0");
-
-    let resolved_page_id = page.id.clone();
-    let header = build_file_header(&canonical, page, &topo_fp);
-    let mut page_out =
-        generate_terraform_page_files(&canonical, page, registry, &topo_fp, default_region)?;
-    let mut files = BTreeMap::new();
-    files.insert(
-        "providers.tf".to_string(),
-        emit_providers_tf(&header, provider_ver),
-    );
-    files.append(&mut page_out.files);
-
-    Ok(TerraformBundle {
-        provenance: IacProvenance {
-            generator_version: IAC_GENERATOR_VERSION.to_string(),
-            document_id: canonical.meta.id,
-            document_revision: canonical.document_revision,
-            page_id: resolved_page_id,
-            topology_fingerprint: topo_fp,
-            full_fingerprint: full_fp,
-            catalog_content_hash: registry.catalog().content_hash.clone(),
-        },
-        files,
-        mapped_resources: page_out.mapped_resources,
-        unmapped_ids: page_out.unmapped_ids,
-        warnings: page_out.warnings,
-        requires_approval: true,
-    })
+) -> Result<IacBundle, IacError> {
+    generate_iac_bundle(
+        doc,
+        registry,
+        page_id,
+        IacTargetFormat::Terraform,
+        validator_options,
+    )
 }
 
 pub(crate) struct PageTfFiles {
@@ -177,14 +144,14 @@ pub(crate) fn generate_terraform_page_files(
         existing_addrs.insert(addr.clone());
         emitter.mapped_resources.push(addr.clone());
     }
-    let mut sec_out = emit_security_and_iam(
-        &header,
+    let mut sec_out = emit_security_and_iam(&SecurityEmitRequest {
+        header: &header,
         page,
-        &mapping.node_tf_type,
-        &mapping.bedrock_targets,
-        &existing_addrs,
-        &emitter.tf_ref_by_element,
-    );
+        node_tf_type: &mapping.node_tf_type,
+        bedrock_targets: &mapping.bedrock_targets,
+        existing_addrs: &existing_addrs,
+        tf_ref_by_element: &emitter.tf_ref_by_element,
+    });
     for addr in &sec_out.emitted_resources {
         emitter.mapped_resources.push(addr.clone());
     }
@@ -209,22 +176,38 @@ pub(crate) fn generate_terraform_page_files(
     })
 }
 
-fn generate_non_tf_bundle(
-    doc: &ArchitectureDocument,
-    registry: &CatalogRegistry,
-    page_id: Option<&str>,
-    format: IacTargetFormat,
-    validator_options: ValidatorOptions,
-) -> Result<TerraformBundle, IacError> {
-    let validator = ArchitectureValidator::new(registry);
-    let report = validator.validate(doc, validator_options);
+pub(crate) struct PreparedEmitPage {
+    pub(crate) canonical: ArchitectureDocument,
+    pub(crate) page: ArchitecturePage,
+    pub(crate) topo_fp: String,
+    pub(crate) full_fp: String,
+}
+
+impl PreparedEmitPage {
+    pub(crate) fn provenance(&self, catalog: &CatalogRegistry) -> IacProvenance {
+        IacProvenance {
+            generator_version: IAC_GENERATOR_VERSION.to_string(),
+            document_id: self.canonical.meta.id.clone(),
+            document_revision: self.canonical.document_revision,
+            page_id: self.page.id.clone(),
+            topology_fingerprint: self.topo_fp.clone(),
+            full_fingerprint: self.full_fp.clone(),
+            catalog_content_hash: catalog.catalog().content_hash.clone(),
+        }
+    }
+}
+
+pub(crate) fn prepare_validated_page(
+    ctx: &IacEmitContext<'_>,
+) -> Result<PreparedEmitPage, IacError> {
+    let validator = ArchitectureValidator::new(ctx.catalog);
+    let report = validator.validate(ctx.doc, ctx.validator_options);
     if report.has_errors() {
         return Err(IacError::ValidationBlocked { report });
     }
-
-    let canonical = canonicalize_document(doc);
-    let page = resolve_page(&canonical, page_id)?;
-    scan_secret_hygiene(&canonical, page)?;
+    let canonical = canonicalize_document(ctx.doc);
+    let page = resolve_page(&canonical, ctx.page_id)?.clone();
+    scan_secret_hygiene(&canonical, &page)?;
 
     let topo_fp = fingerprint_topology(&canonical).map_err(|e| IacError::Internal {
         message: e.to_string(),
@@ -232,49 +215,25 @@ fn generate_non_tf_bundle(
     let full_fp = fingerprint_full(&canonical).map_err(|e| IacError::Internal {
         message: e.to_string(),
     })?;
-
-    let mut tf_ref_by_element = BTreeMap::new();
-    let mut mapping = resolve_node_mappings(page, registry, &mut tf_ref_by_element);
-    let _deps = build_dependency_map(&page.topology.edges, &tf_ref_by_element)?;
-
-    let (files, mapped_resources) = match format {
-        IacTargetFormat::CloudFormation => {
-            let mut cfn_res = emit_cloudformation_yaml(&canonical, page, &topo_fp, &mapping)?;
-            mapping.warnings.append(&mut cfn_res.warnings);
-            mapping.unmapped_ids.append(&mut cfn_res.extra_unmapped_ids);
-            let mut f = BTreeMap::new();
-            f.insert("template.yaml".to_string(), cfn_res.yaml);
-            (f, cfn_res.mapped_resources)
-        }
-        IacTargetFormat::CdkTypeScript => {
-            let (f, mr, mut cdk_warnings) =
-                emit_cdk_typescript_bundle(&canonical, page, &topo_fp, &mapping);
-            mapping.warnings.append(&mut cdk_warnings);
-            (f, mr)
-        }
-        IacTargetFormat::Terraform => (BTreeMap::new(), Vec::new()),
-    };
-
-    let resolved_page_id = page.id.clone();
-    Ok(TerraformBundle {
-        provenance: IacProvenance {
-            generator_version: IAC_GENERATOR_VERSION.to_string(),
-            document_id: canonical.meta.id,
-            document_revision: canonical.document_revision,
-            page_id: resolved_page_id,
-            topology_fingerprint: topo_fp,
-            full_fingerprint: full_fp,
-            catalog_content_hash: registry.catalog().content_hash.clone(),
-        },
-        files,
-        mapped_resources,
-        unmapped_ids: mapping.unmapped_ids,
-        warnings: mapping.warnings,
-        requires_approval: true,
+    Ok(PreparedEmitPage {
+        canonical,
+        page,
+        topo_fp,
+        full_fp,
     })
 }
 
-fn resolve_page<'a>(
+pub(crate) fn resolve_validated_mapping(
+    ctx: &IacEmitContext<'_>,
+    prepared: &PreparedEmitPage,
+) -> Result<NodeMappingResult, IacError> {
+    let mut tf_ref_by_element = BTreeMap::new();
+    let mapping = resolve_node_mappings(&prepared.page, ctx.catalog, &mut tf_ref_by_element);
+    let _deps = build_dependency_map(&prepared.page.topology.edges, &tf_ref_by_element)?;
+    Ok(mapping)
+}
+
+pub(crate) fn resolve_page<'a>(
     canonical: &'a ArchitectureDocument,
     page_id: Option<&str>,
 ) -> Result<&'a ArchitecturePage, IacError> {

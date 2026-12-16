@@ -15,8 +15,10 @@ use p2a_ports::{
 use p2a_schema::catalog::CapabilityMatrix;
 use p2a_security::{OutboundNetPolicy, Redactor};
 
-use crate::ai::http_transport::{read_bounded_response_bytes, validate_and_build_pinned_client};
 use crate::cloud::capabilities::ministack_capabilities;
+use crate::shared::http_transport::{
+    read_bounded_response_bytes, validate_and_build_pinned_client,
+};
 
 use actions::{mini_err, query_action_json, MiniStackAction};
 use normalizer::extract_ministack_action;

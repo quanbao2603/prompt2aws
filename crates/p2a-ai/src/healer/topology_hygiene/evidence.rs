@@ -110,17 +110,26 @@ pub fn extract_source_boundary_evidence(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct BoundaryEvidenceEnv<'a> {
+    pub(super) base_page: &'a ArchitecturePage,
+    pub(super) catalog: &'a CatalogRegistry,
+    pub(super) ctx: &'a HygieneContext,
+    pub(super) redactor: &'a Redactor,
+}
+
 pub(super) fn create_evidence_backed_boundaries(
-    base_page: &ArchitecturePage,
+    env: &BoundaryEvidenceEnv<'_>,
     patch: &mut TopologyPatch,
-    catalog: &CatalogRegistry,
-    ctx: &HygieneContext,
-    redactor: &Redactor,
     report: &mut NormalizationReport,
     containers: &mut BTreeMap<String, Container>,
     hygiene_created: &mut BTreeSet<String>,
 ) {
+    let BoundaryEvidenceEnv {
+        base_page,
+        catalog,
+        ctx,
+        redactor,
+    } = *env;
     let base_is_empty = base_page.topology.containers.is_empty()
         && base_page.topology.nodes.is_empty()
         && base_page.topology.edges.is_empty()

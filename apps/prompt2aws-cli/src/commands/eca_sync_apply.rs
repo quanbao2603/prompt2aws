@@ -14,9 +14,9 @@ use crate::commands::eca_iac::{
 };
 use crate::commands::eca_sync::{load_diagram_or_doc, DriftPolicyArg, SyncDirectionArg};
 use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse};
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _, CliWorkspaceReadAccess as _};
 
 pub(super) struct SyncProposeArgs {
     pub diagram: Option<PathBuf>,
@@ -37,13 +37,6 @@ pub(super) struct SyncApplyArgs {
     pub expected_revision: Option<u64>,
     pub yes: bool,
     pub json: bool,
-}
-
-fn generate_sync_nonce() -> Result<String, CliFailure> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CliFailure::runtime(format!("OS CSPRNG failed generating nonce: {err}")))?;
-    Ok(hex::encode(bytes))
 }
 
 fn workspace_relative_source_path(
@@ -163,16 +156,21 @@ pub(super) fn run_sync_propose(
             ));
         }
         let now = unix_now_secs();
-        let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+        let runtime = composition::build_writable_runtime(global)?;
         let rel_path = workspace_relative_source_path(
             runtime.workspace_dir(),
             &args.source,
             args.kind,
             global.suppress_stderr_text(),
         )?;
-        let nonce = generate_sync_nonce()?;
+        let nonce = runtime
+            .services()
+            .auth_model()
+            .random_nonce_hex()
+            .map_err(|err| CliFailure::from_application_error(&err))?;
         let outcome = runtime
-            .services
+            .services()
+            .governance_drift()
             .compare_drift_directional_from_workspace_path(&DriftCompareDirectionalRequest {
                 base: DriftComparePathRequest {
                     document_id: doc_id.trim().to_string(),
@@ -225,12 +223,11 @@ pub(super) fn run_sync_propose(
     }
 
     let loaded = load_diagram_or_doc(args.diagram.as_deref(), None, global)?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let (source_id, content) = read_source_concat_bounded(&args.source, args.kind)?;
     let policy_val = parse_guardrail_policy(Some(args.policy.as_str()));
     let bundle = runtime
-        .services
-        .governance
+        .read_services()
         .compare_diagram_against_iac(
             &loaded,
             args.kind.as_str(),
@@ -313,7 +310,7 @@ pub(super) fn run_sync_apply(
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
     let now = unix_now_secs();
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !ro.is_db_ready() {
         return Err(CliFailure::runtime(format!(
             "proposal '{}' not found (workspace database not initialized)",
@@ -321,7 +318,7 @@ pub(super) fn run_sync_apply(
         )));
     }
     let summary = ro
-        .services
+        .workspace_read_services()
         .get_proposal_summary(&args.proposal_id, args.doc.as_deref(), now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if summary.kind != "drift_sync_proposal" {
@@ -331,7 +328,7 @@ pub(super) fn run_sync_apply(
         )));
     }
     let preview = ro
-        .services
+        .workspace_read_services()
         .preview_mcp_proposal_workspace(args.doc.as_deref(), &args.proposal_id, now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if let Some(drift_info) = preview.drift_info.as_ref() {
@@ -369,10 +366,15 @@ pub(super) fn run_sync_apply(
             args.proposal_id, summary.target_document_id
         ),
     )?;
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
-    let fallback_nonce = generate_sync_nonce()?;
+    let runtime = composition::build_writable_runtime(global)?;
+    let fallback_nonce = runtime
+        .services()
+        .auth_model()
+        .random_nonce_hex()
+        .map_err(|err| CliFailure::from_application_error(&err))?;
     let outcome = runtime
-        .services
+        .services()
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: args.proposal_id.clone(),
             document_id: Some(summary.target_document_id.clone()),

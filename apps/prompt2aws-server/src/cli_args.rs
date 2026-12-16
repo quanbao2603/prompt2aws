@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
-use crate::runtime_descriptor::read_runtime_descriptor_bounded;
+use p2a_application::RuntimeHandoffService;
 
 const DEFAULT_BIND_HOST: &str = "127.0.0.1";
 const DEFAULT_SERVER_PORT: u16 = 47831;
@@ -171,9 +171,9 @@ fn encode_fragment_component(raw: &str) -> String {
 }
 
 /// Formats a friendly diagnostic when `TcpListener::bind` hits `AddrInUse` by consulting
-/// `.prompt2aws/server-runtime.json` when available (`W-P1-4`).
-pub fn describe_addr_in_use(workspace_root: &Path, addr: SocketAddr) -> String {
-    match read_runtime_descriptor_bounded(workspace_root) {
+/// `.prompt2aws/server-runtime.json` via [`RuntimeHandoffService`] (`W-P1-4`, `S2-7`).
+pub fn describe_addr_in_use(handoff: &RuntimeHandoffService, addr: SocketAddr) -> String {
+    match handoff.read_verified_descriptor() {
         Ok(Some(desc)) if desc.port == addr.port() => format!(
             "port {} is already in use by running prompt2aws-server (pid={}, workspace_id={}, url=http://{}:{}/); reuse that Web Canvas URL or pass --auto-port / --port 0 for a parallel workspace",
             addr.port(),

@@ -5,10 +5,7 @@ import type { AwsContainerNodeData } from "../../canvas/viewModel";
 import { useAwsIcon } from "../../hooks/useAwsIcon";
 import { IcoCloud, IcoLayers, IcoLock, IcoShield } from "../SvgIcon";
 import {
-  CanvasIconContext,
-  CanvasInlineRenameContext,
-  CanvasResizeContext,
-  CanvasThemeContext,
+  CanvasInteractionContext,
   memoPropsEqual,
   PREVIEW_BADGE_BG,
   PREVIEW_BADGE_LABEL,
@@ -27,12 +24,9 @@ function ContainerFallbackIcon({ kind }: { kind: string }) {
 
 const AwsContainerNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsContainerNodeData;
-  const { resolvedTheme } = useContext(CanvasThemeContext);
+  const { resolvedTheme, iconLoader, onResizeContainer, inlineRename } = useContext(CanvasInteractionContext);
   const isDark = resolvedTheme === "dark";
   const spec = getContainerStyle(d.kind, isDark);
-  const iconLoader = useContext(CanvasIconContext);
-  const onResizeContainer = useContext(CanvasResizeContext);
-  const inlineRename = useContext(CanvasInlineRenameContext);
   const [editing, setEditing] = useState(false);
   const canRename = Boolean(inlineRename && !inlineRename.disabled);
   const groupIconUrl = useAwsIcon(iconLoader, d.iconAsset);

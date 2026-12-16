@@ -85,7 +85,9 @@ impl ApiError {
             }
             ApplicationError::InvalidInput { code, .. } => match *code {
                 "PROPOSAL_EXPIRED" => StatusCode::GONE,
-                "PREVIEW_SIZE_LIMIT_EXCEEDED" => StatusCode::PAYLOAD_TOO_LARGE,
+                "PREVIEW_SIZE_LIMIT_EXCEEDED" | "EXPORT_LIMIT_EXCEEDED" => {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                }
                 "VALIDATOR_INVALID_CONTAINER_HIERARCHY" | "VERSION_SNAPSHOT_UNSUPPORTED" => {
                     StatusCode::UNPROCESSABLE_ENTITY
                 }

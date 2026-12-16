@@ -5,20 +5,20 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
-    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
-    NetworkState, PortError, PortErrorCategory, ReasoningEffort, SecretKey, SecretStore,
-    TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, ReasoningEffort, SecretKey, SecretReader, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::http_transport::{
-    build_http_client, get_secret_nonblocking, post_json_bounded_with_observer,
-    post_json_streaming_lines, with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
-};
+use crate::ai::capabilities::{model_supports_gemini_vision, normalize_request_images};
 use crate::ai::streaming_parsers::GeminiStreamAccumulator;
+use crate::shared::http_transport::{
+    get_secret_nonblocking, post_json_bounded_with_observer, post_json_streaming_lines,
+    with_sse_accept_header, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 pub const GEMINI_INVALID_MODEL_ERROR_CODE: &str = "AI_GEMINI_INVALID_MODEL";
@@ -48,10 +48,9 @@ pub fn validate_gemini_model_id(model: &str) -> Result<&str, PortError> {
 pub struct GeminiAdapter {
     base_url: String,
     default_model: String,
-    secret_store: Arc<dyn SecretStore>,
+    secret_store: Arc<dyn SecretReader>,
     policy: OutboundNetPolicy,
     http_cfg: AiHttpConfig,
-    client: reqwest::Client,
 }
 
 impl std::fmt::Debug for GeminiAdapter {
@@ -65,20 +64,50 @@ impl std::fmt::Debug for GeminiAdapter {
 
 impl GeminiAdapter {
     pub fn new(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
+        Self::new_with_policy(
+            secret_store,
+            None,
+            default_model,
+            http_cfg,
+            OutboundNetPolicy::cloud_ai_default(),
+        )
+    }
+
+    /// Constructs the Gemini adapter with fail-fast base URL and model validation against `policy`.
+    pub fn new_with_policy(
+        secret_store: Arc<dyn SecretReader>,
+        base_url: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+        policy: OutboundNetPolicy,
+    ) -> Result<Self, PortError> {
         let model = default_model.unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string());
         validate_gemini_model_id(&model)?;
-        let client = build_http_client(&http_cfg)?;
+        let resolved_base = base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                "https://generativelanguage.googleapis.com/v1beta/models".to_string()
+            });
+        let probe_url = format!(
+            "{}/{model}:generateContent",
+            resolved_base.trim_end_matches('/')
+        );
+        policy
+            .validate_url(&probe_url)
+            .map_err(|err| PortError::policy_denied(err.to_string()))?;
         Ok(Self {
-            base_url: "https://generativelanguage.googleapis.com/v1beta/models".to_string(),
+            base_url: resolved_base,
             default_model: model,
             secret_store,
-            policy: OutboundNetPolicy::cloud_ai_default(),
+            policy,
             http_cfg,
-            client,
         })
     }
 
@@ -302,8 +331,9 @@ impl AiProviderPort for GeminiAdapter {
             provider_id: "gemini".to_string(),
             model_id: self.default_model.clone(),
             supports_structured_json: true,
-            supports_vision: true,
-            supports_tool_calls: true,
+            supports_vision: model_supports_gemini_vision(&self.default_model),
+            supports_tool_calls: false,
+            supports_streaming: true,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 8192,
             network_state: NetworkState::OnlineRequired,
@@ -311,31 +341,16 @@ impl AiProviderPort for GeminiAdapter {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
-        request: AiCompletionRequest,
+        mut request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_streaming(request, cancel, observer, None)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        let observer = hooks.observer;
+        let delta_sink = hooks.delta_sink;
         Box::pin(async move {
+            normalize_request_images(&mut request)?;
             let model =
                 validate_gemini_model_id(request.model.as_deref().unwrap_or(&self.default_model))?;
             let action = if delta_sink.is_some() {
@@ -348,13 +363,14 @@ impl AiProviderPort for GeminiAdapter {
                 .validate_url(&url)
                 .map_err(|err| PortError::policy_denied(err.to_string()))?;
 
-            let api_key = get_secret_nonblocking(&self.secret_store, SecretKey::gemini_api_key())
-                .await?
-                .ok_or_else(|| {
-                    PortError::not_configured(
-                        "Gemini API key missing; configure P2A_GEMINI_API_KEY or OS keyring",
-                    )
-                })?;
+            let api_key =
+                get_secret_nonblocking(&self.secret_store, SecretKey::provider_api_key("gemini"))
+                    .await?
+                    .ok_or_else(|| {
+                        PortError::not_configured(
+                            "Gemini API key missing; configure P2A_GEMINI_API_KEY or OS keyring",
+                        )
+                    })?;
 
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -373,7 +389,6 @@ impl AiProviderPort for GeminiAdapter {
                 let raw = post_json_bounded_with_observer(
                     BoundedJsonPost {
                         provider_id: "gemini",
-                        client: &self.client,
                         policy: &self.policy,
                         cfg: &self.http_cfg,
                         url: &url,
@@ -391,7 +406,6 @@ impl AiProviderPort for GeminiAdapter {
             post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "gemini",
-                    client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &url,

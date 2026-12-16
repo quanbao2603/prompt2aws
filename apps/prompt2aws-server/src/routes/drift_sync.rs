@@ -3,19 +3,15 @@
 //! Zero business rules or direct FS/SQL in handlers: every call delegates strictly to
 //! `Arc<AppServices>` inside `tokio::task::spawn_blocking`.
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::{DriftComparePathRequest, DriftSyncApplyRequest, DriftSyncDirection};
 use p2a_ports::{ApprovalActor, ApprovalToken};
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
-use crate::middleware::generate_random_nonce;
 use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 #[derive(Debug, Deserialize)]
 pub struct DriftComparePathRequestDto {
@@ -42,13 +38,14 @@ pub struct DriftSyncApplyRequestDto {
 
 /// `GET /api/v1/workspace/iac-files` — Lists allowlisted IaC files inside the workspace root.
 pub async fn list_workspace_iac_files_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let files = tokio::task::spawn_blocking(move || services.list_workspace_iac_files())
-        .await
-        .map_err(server_join_error)?
-        .map_err(ApiError::from_app)?;
+    let services = app.services_arc();
+    let files =
+        tokio::task::spawn_blocking(move || services.governance_drift().list_workspace_iac_files())
+            .await
+            .map_err(server_join_error)?
+            .map_err(ApiError::from_app)?;
 
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
@@ -59,22 +56,19 @@ pub async fn list_workspace_iac_files_handler(
 /// `POST /api/v1/documents/{id}/drift/compare-path` — Reads a bounded workspace IaC file and
 /// creates an approval-gated `drift_sync_proposal` paired with a signed `ApprovalToken`.
 pub async fn drift_compare_path_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<DriftComparePathRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let now = unix_now_secs();
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
+    let nonce = services
+        .auth_model()
+        .random_nonce_hex()
+        .map_err(ApiError::from_app)?;
     let outcome = tokio::task::spawn_blocking(move || {
         services
+            .governance_drift()
             .compare_drift_from_workspace_path(&DriftComparePathRequest {
                 document_id: doc_id,
                 rel_path: req.rel_path,
@@ -107,12 +101,13 @@ pub async fn drift_compare_path_handler(
 /// `POST /api/v1/documents/{id}/drift/sync-apply` — Verifies one-time HMAC `ApprovalToken` + CAS
 /// and applies approved drift sync (`iac_to_diagram` or `diagram_to_iac`).
 pub async fn drift_sync_apply_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<DriftSyncApplyRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let request_id = req
         .request_id
@@ -120,6 +115,7 @@ pub async fn drift_sync_apply_handler(
         .unwrap_or_else(|| format!("srv-drift-{now}"));
     let outcome = tokio::task::spawn_blocking(move || {
         let outcome = services
+            .governance_drift()
             .apply_drift_sync(&DriftSyncApplyRequest {
                 document_id: doc_id,
                 direction: req.direction,
@@ -134,7 +130,7 @@ pub async fn drift_sync_apply_handler(
             })
             .map_err(ApiError::from_app)?;
         if outcome.committed_document.is_some() {
-            state_blocking
+            sse_blocking
                 .record_internal_doc_revision(&outcome.document_id, outcome.document_revision);
         }
         Ok::<_, ApiError>(outcome)
@@ -143,7 +139,7 @@ pub async fn drift_sync_apply_handler(
     .map_err(server_join_error)??;
 
     if outcome.committed_document.is_some() {
-        state.emit_event(
+        sse_hub.emit_event(
             "topology_updated",
             serde_json::json!({
                 "document_id": outcome.document_id,

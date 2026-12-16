@@ -15,7 +15,7 @@ use crate::commands::eca_sync_apply::{
 use crate::commands::input::InputTarget;
 use crate::commands::output::load_document_with_global;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SyncDirectionArg {
@@ -177,12 +177,11 @@ pub fn run_sync(command: SyncCommands, global: &GlobalCliArgs) -> Result<(), Cli
             json,
         } => {
             let loaded = load_diagram_or_doc(diagram.as_deref(), doc.as_deref(), global)?;
-            let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+            let runtime = composition::build_compute_runtime(global)?;
             let (source_id, content) = read_source_concat_bounded(&source, kind)?;
             let policy_val = parse_guardrail_policy(Some(policy.as_str()));
             let bundle = runtime
-                .services
-                .governance
+                .read_services()
                 .compare_diagram_against_iac(
                     &loaded,
                     kind.as_str(),

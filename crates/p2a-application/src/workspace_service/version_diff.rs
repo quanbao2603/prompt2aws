@@ -6,10 +6,10 @@ use p2a_ports::PortErrorCategory;
 use p2a_schema::{canonicalize_document, ArchitectureDocument, ArchitecturePage};
 
 pub use super::version_diff_types::{PageVersionDiff, VersionDiffBundle, VersionDiffSummary};
-use super::WorkspaceDocumentService;
+use super::VersionHistoryService;
 use crate::{ApplicationError, CatalogService, LayoutService, RenderArchitectureRequest};
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> VersionHistoryService<'a> {
     /// Computes a restore-direction diff (`live_doc` -> `snapshot_doc`) and best-effort layouts
     /// for `version_id` without mutating any stored document.
     pub fn diff_version_against_live(
@@ -19,7 +19,8 @@ impl<'a> WorkspaceDocumentService<'a> {
         catalog: &CatalogService,
     ) -> Result<VersionDiffBundle, ApplicationError> {
         let Some(live_raw) = self
-            .docs
+            .lifecycle
+            .doc_reads
             .get_document(document_id)
             .map_err(ApplicationError::Port)?
         else {
@@ -28,7 +29,11 @@ impl<'a> WorkspaceDocumentService<'a> {
                 message: format!("document '{document_id}' not found"),
             });
         };
-        let snapshot = match self.versions.get_version_snapshot(document_id, version_id) {
+        let snapshot = match self
+            .lifecycle
+            .versions
+            .get_version_snapshot(document_id, version_id)
+        {
             Ok(Some(snap)) => snap,
             Ok(None) => {
                 return Err(ApplicationError::NotFound {

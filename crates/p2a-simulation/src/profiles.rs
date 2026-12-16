@@ -1,109 +1,159 @@
-//! Default AWS service-slug latency, cold-start, throughput, and queue profiles (`CORE-P2-3`).
+//! Open/Closed declarative simulation profile registry (`S3-1` + `S3-3`).
+//!
+//! Seeds service simulation defaults from `p2a-catalog::CatalogRegistry` (`AwsServiceDescriptor`)
+//! and supports caller-supplied overrides/custom registrations without hardcoding slug tables.
 
-use p2a_schema::model::{Node, NodeSimProfile};
-use p2a_schema::NodeKind;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-/// Returns deterministic baseline simulation defaults for a node based on its AWS catalog slug
-/// (falling back to `NodeKind` when `catalog_ref` is absent).
-pub(crate) fn default_profile_for_node(node: &Node) -> NodeSimProfile {
-    let slug = node
-        .catalog_ref
-        .as_ref()
-        .map(|c| c.slug.as_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+use p2a_catalog::{CatalogRegistry, SimulationProfileDefaults};
+use p2a_schema::model::NodeSimProfile;
+use p2a_schema::{Node, NodeKind};
 
-    let (lat, cold, conc, cache, qmax, rps) = match slug.as_str() {
-        "aws-lambda" | "lambda" => (
-            Some(35.0),
-            Some(true),
-            Some(1_000),
-            None,
-            None,
-            Some(1_000.0),
-        ),
-        "amazon-api-gateway" | "api-gateway" => (
-            Some(15.0),
-            Some(false),
-            Some(10_000),
-            None,
-            None,
-            Some(10_000.0),
-        ),
-        "elastic-load-balancing" | "alb" | "nlb" => {
-            (Some(4.0), Some(false), None, None, None, Some(25_000.0))
-        }
-        "amazon-cloudfront" | "cloudfront" => (
-            Some(8.0),
-            Some(false),
-            None,
-            Some(60.0),
-            None,
-            Some(50_000.0),
-        ),
-        "amazon-ec2" | "amazon-elastic-container-service" | "amazon-elastic-kubernetes-service" => {
-            (
-                Some(25.0),
-                Some(false),
-                Some(256),
-                None,
-                Some(128),
-                Some(500.0),
-            )
-        }
-        "amazon-rds" | "rds" => (
-            Some(18.0),
-            Some(false),
-            Some(100),
-            None,
-            Some(64),
-            Some(500.0),
-        ),
-        "amazon-dynamodb" | "dynamodb" => (Some(4.0), Some(false), None, None, None, Some(4_000.0)),
-        "amazon-elasticache" | "elasticache" => (
-            Some(1.5),
-            Some(false),
-            None,
-            Some(75.0),
-            None,
-            Some(20_000.0),
-        ),
-        "amazon-simple-storage-service" | "s3" => {
-            (Some(22.0), Some(false), None, None, None, Some(3_500.0))
-        }
-        "amazon-simple-queue-service"
-        | "amazon-simple-notification-service"
-        | "amazon-eventbridge" => (
-            Some(12.0),
-            Some(false),
-            None,
-            None,
-            Some(1_000),
-            Some(3_000.0),
-        ),
-        "amazon-bedrock" | "bedrock" => (
-            Some(320.0),
-            Some(false),
-            Some(50),
-            None,
-            Some(32),
-            Some(50.0),
-        ),
-        "amazon-cloudwatch"
-        | "aws-identity-and-access-management"
-        | "aws-waf"
-        | "aws-systems-manager" => (Some(6.0), Some(false), None, None, None, None),
-        _ => match node.kind {
-            NodeKind::Database => (Some(15.0), Some(false), None, None, None, None),
-            NodeKind::Queue => (Some(10.0), Some(false), None, None, Some(1_000), None),
-            NodeKind::Actor | NodeKind::TrafficSource => {
-                (Some(2.0), Some(false), None, None, None, None)
+use crate::error::SimulationError;
+
+static BASELINE_CATALOG: OnceLock<Result<CatalogRegistry, String>> = OnceLock::new();
+
+pub(crate) fn baseline_catalog() -> Result<&'static CatalogRegistry, SimulationError> {
+    match BASELINE_CATALOG
+        .get_or_init(|| CatalogRegistry::from_embedded().map_err(|e| format!("{}: {e}", e.code())))
+    {
+        Ok(reg) => Ok(reg),
+        Err(reason) => Err(SimulationError::Internal {
+            message: format!("failed to initialize embedded catalog: {reason}"),
+        }),
+    }
+}
+
+/// Extensible Open/Closed registry of baseline service simulation profiles (`S3-3`).
+#[derive(Debug, Clone, Default)]
+pub struct SimulationProfileRegistry {
+    overrides: BTreeMap<String, SimulationProfileDefaults>,
+}
+
+impl SimulationProfileRegistry {
+    /// Creates an empty registry falling back to `CatalogRegistry` descriptors and `NodeKind` defaults.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a [`SimulationProfileRegistry`] pre-seeded from all descriptors in `catalog` (`S3-1`).
+    pub fn from_catalog(catalog: &CatalogRegistry) -> Self {
+        let mut reg = Self::new();
+        for desc in catalog.descriptors() {
+            if let Some(profile) = &desc.default_simulation_profile {
+                reg.index_descriptor_keys(desc, profile.clone());
             }
-            NodeKind::ExternalSystem => (Some(45.0), Some(false), None, None, None, None),
-            _ => (Some(12.0), Some(false), None, None, None, None),
-        },
-    };
+        }
+        reg
+    }
 
+    /// Creates a [`SimulationProfileRegistry`] pre-seeded from the embedded baseline catalog.
+    pub fn from_embedded_catalog() -> Result<Self, SimulationError> {
+        let catalog = baseline_catalog()?;
+        Ok(Self::from_catalog(catalog))
+    }
+
+    fn index_descriptor_keys(
+        &mut self,
+        desc: &p2a_catalog::AwsServiceDescriptor,
+        profile: SimulationProfileDefaults,
+    ) {
+        for raw in std::iter::once(desc.id.as_str())
+            .chain(std::iter::once(desc.slug.as_str()))
+            .chain(desc.entry_id.as_deref())
+            .chain(desc.aliases.iter().map(String::as_str))
+            .chain(desc.iac_types.iter().map(String::as_str))
+        {
+            let norm = raw.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                self.overrides.insert(norm, profile.clone());
+            }
+        }
+    }
+
+    /// Registers or overrides the default simulation profile for a service key (slug, alias, entry_id, or IaC type).
+    pub fn register_profile(
+        &mut self,
+        key: impl Into<String>,
+        defaults: SimulationProfileDefaults,
+    ) {
+        let norm = key.into().trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.overrides.insert(norm, defaults);
+        }
+    }
+
+    /// Builder-style helper to register a simulation profile override and return `self`.
+    pub fn with_profile(
+        mut self,
+        key: impl Into<String>,
+        defaults: SimulationProfileDefaults,
+    ) -> Self {
+        self.register_profile(key, defaults);
+        self
+    }
+
+    /// Resolves a baseline [`NodeSimProfile`] for `node` using overrides -> `CatalogRegistry` -> `NodeKind` fallback.
+    pub fn profile_for_node(
+        &self,
+        node: &Node,
+        catalog: Option<&CatalogRegistry>,
+    ) -> NodeSimProfile {
+        if let Some(defaults) = self.lookup_override(node) {
+            return node_profile_from_defaults(defaults);
+        }
+        if let Some(defaults) = catalog.and_then(|c| c.default_simulation_profile_for_node(node)) {
+            return node_profile_from_defaults(defaults);
+        }
+        fallback_profile_for_kind(&node.kind)
+    }
+
+    fn lookup_override(&self, node: &Node) -> Option<&SimulationProfileDefaults> {
+        if let Some(rt) = node.iac.as_ref().and_then(|i| i.resource_type.as_deref()) {
+            if let Some(hit) = self.overrides.get(&rt.trim().to_ascii_lowercase()) {
+                return Some(hit);
+            }
+        }
+        if let Some(cref) = &node.catalog_ref {
+            if let Some(hit) = self
+                .overrides
+                .get(&cref.entry_id.trim().to_ascii_lowercase())
+            {
+                return Some(hit);
+            }
+            if let Some(hit) = self.overrides.get(&cref.slug.trim().to_ascii_lowercase()) {
+                return Some(hit);
+            }
+        }
+        self.overrides.get(&node.label.trim().to_ascii_lowercase())
+    }
+}
+
+fn node_profile_from_defaults(defaults: &SimulationProfileDefaults) -> NodeSimProfile {
+    NodeSimProfile {
+        enabled: Some(true),
+        latency_ms: defaults.latency_ms,
+        failure_rate_pct: None,
+        concurrency_limit: defaults.concurrency_limit,
+        cache_hit_rate_pct: defaults.cache_hit_rate_pct,
+        queue_max_depth: defaults.queue_max_depth,
+        cold_start_enabled: defaults.cold_start_enabled,
+        requests_per_second: defaults.requests_per_second,
+        endpoints: Vec::new(),
+    }
+}
+
+fn fallback_profile_for_kind(kind: &NodeKind) -> NodeSimProfile {
+    let (lat, cold, conc, cache, qmax, rps) = match kind {
+        NodeKind::Database => (Some(15.0), Some(false), None, None, None, None),
+        NodeKind::Queue => (Some(10.0), Some(false), None, None, Some(1_000), None),
+        NodeKind::Actor | NodeKind::TrafficSource => {
+            (Some(2.0), Some(false), None, None, None, None)
+        }
+        NodeKind::ExternalSystem => (Some(45.0), Some(false), None, None, None, None),
+        _ => (Some(12.0), Some(false), None, None, None, None),
+    };
     NodeSimProfile {
         enabled: Some(true),
         latency_ms: lat,

@@ -26,9 +26,9 @@ use p2a_ai::long_spec::{
 use p2a_ai::{extract_and_parse_wire_patch, NoopProgressSink, SYSTEM_PROMPT_VERSION};
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState,
+    NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::layout::{LayoutOverrides, NodeLayoutOverride};
 use p2a_schema::model::{
@@ -104,6 +104,7 @@ impl AiProviderPort for DeterministicStubProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: self.max_context_bytes,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -111,9 +112,10 @@ impl AiProviderPort for DeterministicStubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {

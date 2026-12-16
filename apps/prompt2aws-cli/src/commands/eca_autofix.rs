@@ -7,9 +7,10 @@ use p2a_schema::{fingerprint_topology, to_canonical_json, to_canonical_yaml};
 
 use crate::commands::eca_review::ReviewArgs;
 use crate::commands::input::{load_document_from_path, InputTarget};
-use crate::commands::output::{confirm_or_require_yes, load_document_with_global};
+use crate::commands::output::load_document_with_global;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _, CliWorkspaceReadAccess as _};
 
 fn is_json_path(path: &Path) -> bool {
     path.extension()
@@ -39,12 +40,17 @@ pub(super) fn run_autofix_flow(
 
     let doc = load_document_with_global(input_target, global)?;
     let now = unix_now_secs();
-    let preview_rt = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let snap = preview_rt.services.catalog.snapshot();
+    let preview_rt = composition::build_compute_runtime(global)?;
     let preview = preview_rt
-        .services
-        .governance
-        .preview_finding_autofix(&doc, &snap, finding_id, args.budget, now, &NeverCancelled)
+        .read_services()
+        .preview_finding_autofix_with_live_catalog(
+            &doc,
+            finding_id,
+            None,
+            args.budget,
+            now,
+            &NeverCancelled,
+        )
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
     if !args.apply {
@@ -62,7 +68,8 @@ pub(super) fn run_autofix_flow(
     }
 
     if let Some(path) = file_target.as_deref() {
-        let approved = preview_rt.prepare_output_file(
+        let writer = composition::build_output_writer(global)?;
+        let approved = writer.prepare_output_file(
             path,
             args.yes,
             false,
@@ -82,7 +89,7 @@ pub(super) fn run_autofix_flow(
             to_canonical_yaml(&preview.proposed_document)
         }
         .map_err(|err| CliFailure::runtime(err.to_string()))?;
-        preview_rt.write_file_atomic(&approved, serialized.as_bytes())?;
+        writer.write_file_atomic(&approved, serialized.as_bytes())?;
         let out = serde_json::to_string_pretty(&serde_json::json!({
             "committed": true,
             "target": "file",
@@ -102,10 +109,9 @@ pub(super) fn run_autofix_flow(
         args.yes,
         &format!("Apply Well-Architected autofix '{finding_id}' to document '{doc_id}'?"),
     )?;
-    let write_rt = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let write_rt = composition::build_writable_runtime(global)?;
     let live_doc = write_rt
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&doc_id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{doc_id}' not found")))?;
@@ -127,7 +133,8 @@ pub(super) fn run_autofix_flow(
     let mut next_doc = preview.proposed_document;
     next_doc.meta.id = doc_id;
     let (summary, version, _) = write_rt
-        .services
+        .services()
+        .document_commands()
         .import_or_replace_document(
             next_doc,
             Some(expected_rev),

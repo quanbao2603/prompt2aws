@@ -1,10 +1,14 @@
 //! Evidence-gated IAM least-privilege rule (`SEC-IAM-WILDCARD-001`) respecting AWS action semantics.
 
+use crate::autofix::{iam_ssm_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
 use crate::rules::helpers::{is_iam, rule_def, SingleElementFinding};
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 pub(crate) use super::iam_policy::{
     collect_statements, evaluate_statement_broadness, extract_iam_narrowing_evidence,
@@ -32,11 +36,27 @@ impl WellArchitectedRule for IamWildcardRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_iam(n))
+        ctx.all_nodes.iter().any(|(_, n)| is_iam(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node
+            .is_some_and(|n| iam_ssm_fixes::can_fix_iam_wildcard(ctx.finding, n))
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(iam_ssm_fixes::fix_iam_wildcard(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_iam(n)) {
+        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_iam(n, ctx.catalog)) {
             let Some(policy_val) = parse_policy_value(n) else {
                 out.push(
                     SingleElementFinding {

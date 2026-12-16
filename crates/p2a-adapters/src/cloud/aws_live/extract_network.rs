@@ -118,21 +118,22 @@ pub(super) fn extract_nat_gateways(acc: &mut ExtractionAccumulator<'_>, val: &Va
         let Some(id) = str_field(nat, &["NatGatewayId", "natGatewayId"]) else {
             continue;
         };
-        acc.push_resource(DiscoveredResource {
-            resource_id: id.to_string(),
-            arn: None,
-            resource_kind: "nat_gateway".to_string(),
-            catalog_entry_id: Some(
-                "resource:networking-content-delivery:vpc-nat-gateway".to_string(),
-            ),
-            name: extract_tag_name(nat).unwrap_or_else(|| id.to_string()),
-            region: acc.region.to_string(),
-            vpc_id: str_field(nat, &["VpcId", "vpcId"]).map(str::to_string),
-            subnet_id: str_field(nat, &["SubnetId", "subnetId"]).map(str::to_string),
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: id.to_string(),
+                arn: None,
+                resource_kind: "nat_gateway".to_string(),
+                catalog_entry_id: None,
+                name: extract_tag_name(nat).unwrap_or_else(|| id.to_string()),
+                region: acc.region.to_string(),
+                vpc_id: str_field(nat, &["VpcId", "vpcId"]).map(str::to_string),
+                subnet_id: str_field(nat, &["SubnetId", "subnetId"]).map(str::to_string),
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("vpc", "nat_gateway"),
+        );
     }
 }
 
@@ -158,21 +159,22 @@ pub(super) fn extract_internet_gateways(acc: &mut ExtractionAccumulator<'_>, val
             .and_then(|arr| arr.first())
             .and_then(|att| str_field(att, &["VpcId", "vpcId"]))
             .map(str::to_string);
-        acc.push_resource(DiscoveredResource {
-            resource_id: id.to_string(),
-            arn: None,
-            resource_kind: "igw".to_string(),
-            catalog_entry_id: Some(
-                "resource:networking-content-delivery:vpc-internet-gateway".to_string(),
-            ),
-            name: extract_tag_name(igw).unwrap_or_else(|| id.to_string()),
-            region: acc.region.to_string(),
-            vpc_id,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: id.to_string(),
+                arn: None,
+                resource_kind: "igw".to_string(),
+                catalog_entry_id: None,
+                name: extract_tag_name(igw).unwrap_or_else(|| id.to_string()),
+                region: acc.region.to_string(),
+                vpc_id,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("vpc", "igw"),
+        );
     }
 }
 
@@ -205,21 +207,27 @@ pub(super) fn extract_load_balancers(acc: &mut ExtractionAccumulator<'_>, val: &
         .and_then(|arr| arr.first())
         .and_then(|az| str_field(az, &["SubnetId"]))
         .map(str::to_string);
-        acc.push_resource(DiscoveredResource {
-            resource_id: id.to_string(),
-            arn: str_field(lb, &["LoadBalancerArn"]).map(str::to_string),
-            resource_kind: "alb".to_string(),
-            catalog_entry_id: Some(
-                "service:networking-content-delivery:elastic-load-balancing".to_string(),
-            ),
-            name,
-            region: acc.region.to_string(),
-            vpc_id: str_field(lb, &["VpcId"]).map(str::to_string),
-            subnet_id,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        let lb_kind = match str_field(lb, &["Type"]) {
+            Some("network") => "nlb",
+            Some("application") => "alb",
+            _ => "alb",
+        };
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: id.to_string(),
+                arn: str_field(lb, &["LoadBalancerArn"]).map(str::to_string),
+                resource_kind: lb_kind.to_string(),
+                catalog_entry_id: None,
+                name,
+                region: acc.region.to_string(),
+                vpc_id: str_field(lb, &["VpcId"]).map(str::to_string),
+                subnet_id,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("elb", lb_kind),
+        );
     }
 }
 
@@ -321,20 +329,21 @@ pub(super) fn extract_cloudfront_distributions(acc: &mut ExtractionAccumulator<'
         let name = str_field(dist, &["DomainName", "domainName"])
             .unwrap_or(id)
             .to_string();
-        acc.push_resource(DiscoveredResource {
-            resource_id: format!("cf:{id}"),
-            arn: str_field(dist, &["ARN", "Arn", "arn"]).map(str::to_string),
-            resource_kind: "cloudfront".to_string(),
-            catalog_entry_id: Some(
-                "service:networking-content-delivery:amazon-cloudfront".to_string(),
-            ),
-            name,
-            region: "global".to_string(),
-            vpc_id: None,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        });
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: format!("cf:{id}"),
+                arn: str_field(dist, &["ARN", "Arn", "arn"]).map(str::to_string),
+                resource_kind: "cloudfront".to_string(),
+                catalog_entry_id: None,
+                name,
+                region: "global".to_string(),
+                vpc_id: None,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes: BTreeMap::new(),
+            }
+            .with_cloud_resource_kind("cloudfront", "distribution"),
+        );
     }
 }

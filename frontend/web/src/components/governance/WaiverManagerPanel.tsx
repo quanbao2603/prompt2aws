@@ -3,15 +3,9 @@ import React, { useState } from "react";
 import type { GovernanceApiPort } from "../../api/client";
 import type { PolicyWaiver, WorkspaceWaiversResponse } from "../../api/types";
 import { IcoCheck, IcoShield, IcoTrash, IcoX } from "../SvgIcon";
+import { WAIVER_DEFAULTS, type WaiverPresetDraft } from "./promptPreset";
 
-export interface WaiverDraft {
-  waiver_id?: string;
-  finding_id: string;
-  reason: string;
-  owner: string;
-  days: number;
-  approved_by: string;
-}
+export type WaiverDraft = WaiverPresetDraft;
 
 export interface WaiverManagerPanelProps {
   api: GovernanceApiPort;
@@ -47,7 +41,7 @@ export const WaiverManagerPanel: React.FC<WaiverManagerPanelProps> = ({
       onError("Finding ID, reason, and owner are required.");
       return;
     }
-    const days = Math.max(1, Math.min(3650, Number(draft.days) || 30));
+    const days = Math.max(WAIVER_DEFAULTS.minDays, Math.min(WAIVER_DEFAULTS.maxDays, Number(draft.days) || WAIVER_DEFAULTS.days));
     const expiresAt = Math.floor(Date.now() / 1000) + days * 86400;
     const payload = {
       ...(draft.waiver_id ? { waiver_id: draft.waiver_id } : {}),
@@ -55,7 +49,7 @@ export const WaiverManagerPanel: React.FC<WaiverManagerPanelProps> = ({
       reason: draft.reason.trim(),
       owner: draft.owner.trim(),
       expires_at_epoch_secs: expiresAt,
-      approved_by: draft.approved_by.trim() || "web_user",
+      approved_by: draft.approved_by.trim() || WAIVER_DEFAULTS.approvedBy,
       source_revision: docRevision,
       document_id: docId,
       confirmed: true
@@ -63,13 +57,11 @@ export const WaiverManagerPanel: React.FC<WaiverManagerPanelProps> = ({
     setBusy(true);
     try {
       const res = draft.waiver_id
-        ? await api.updateWorkspaceWaiver?.(draft.waiver_id, payload)
-        : await api.createWorkspaceWaiver?.(payload);
-      if (res) {
-        onSetDraft(null);
-        setConfirmed(false);
-        onMutated(res);
-      }
+        ? await api.updateWorkspaceWaiver(draft.waiver_id, payload)
+        : await api.createWorkspaceWaiver(payload);
+      onSetDraft(null);
+      setConfirmed(false);
+      onMutated(res);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -80,9 +72,9 @@ export const WaiverManagerPanel: React.FC<WaiverManagerPanelProps> = ({
   const handleDelete = async (wid: string) => {
     setBusy(true);
     try {
-      const res = await api.deleteWorkspaceWaiver?.(wid, true, docId);
+      const res = await api.deleteWorkspaceWaiver(wid, true, docId);
       setConfirmDeleteId(null);
-      if (res) onMutated(res);
+      onMutated(res);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {

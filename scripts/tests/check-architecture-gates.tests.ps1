@@ -82,7 +82,8 @@ Assert-HasViolation -TestName "Gate1-Negative-ExportPngFeature" `
 $compAllowlist = @("apps/prompt2aws-server/src/main.rs")
 $cleanAppSrc = @'
 pub async fn handler(State(state): State<Arc<ServerState>>) {
-    let docs = state.services.workspace().list_documents();
+    let docs = state.services.document_queries().list_documents();
+    let has_pricing = state.services.cloud_pricing().has_cloud_pricing();
 }
 '@
 $cleanAppLines = Get-RustProductionLines (Strip-RustNonCode $cleanAppSrc)
@@ -92,8 +93,9 @@ Assert-ZeroViolations -TestName "Gate2-Positive-NarrowFacade" `
 
 $rawPortSrc = @'
 pub async fn bad_handler(State(state): State<Arc<ServerState>>) {
-    let _ = state.services.docs.get_document("d1");
-    let _ = state.services.secret_store.get_secret("k");
+    let _ = state.services.doc_reads.get_document("d1");
+    let _ = state.services.secret_reader.get_secret("k");
+    let _ = state.services.cloud_pricing.as_ref();
 }
 '@
 $rawPortLines = Get-RustProductionLines (Strip-RustNonCode $rawPortSrc)
@@ -127,7 +129,7 @@ if ($prodAfterJoined -match '\.unwrap\s*\(') {
 # 4. Gate 4: Mutation Limits/Validator, Port Conformance & Entrypoint Safety
 # ---------------------------------------------------------------------------
 $validSaveReplace = @'
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> DocumentLifecycleService<'a> {
     pub(super) fn save_document_validated(&self, doc: &ArchitectureDocument, catalog: &CatalogRegistry) {
         let canonical = canonicalize_document(doc);
         check_document_limits(&canonical, DocumentLimits::default())?;
@@ -139,7 +141,7 @@ Assert-ZeroViolations -TestName "Gate4-Positive-SaveDocumentLimitsAndValidator" 
     -Violations @(Test-RustFunctionRequiredCalls -RelPath "save_replace.rs" -ProdText (Strip-RustNonCode $validSaveReplace) -FnName "save_document_validated" -RequiredPatterns @('\bcheck_document_limits\b', '\bArchitectureValidator\b'))
 
 $missingValidatorSave = @'
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> DocumentLifecycleService<'a> {
     pub(super) fn save_document_validated(&self, doc: &ArchitectureDocument) {
         let canonical = canonicalize_document(doc);
         check_document_limits(&canonical, DocumentLimits::default())?;
@@ -161,8 +163,8 @@ Assert-HasViolation -TestName "Gate4-Negative-SqlitePrepareMissingLimits" `
     -ExpectedPattern 'check_document_limits'
 
 $validPortTrait = @'
-pub trait DocumentRepository: Send + Sync {
-    fn commit_document_change_with_cas_v6(
+pub trait DocumentWritePort: Send + Sync {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         run_cas: Option<RunCasSpec<'_>>,
@@ -176,27 +178,27 @@ pub trait DocumentRepository: Send + Sync {
 }
 '@
 Assert-ZeroViolations -TestName "Gate4-Positive-RequiredPortMethods" `
-    -Violations @(Test-PortMethodsNoDefaultBody -RelPath "persistence.rs" -ProdText (Strip-RustNonCode $validPortTrait) -RequiredMethods @("commit_document_change_with_cas_v6", "delete_document_with_receipt_atomic", "apply_history_cursor_transition_atomic"))
+    -Violations @(Test-PortMethodsNoDefaultBody -RelPath "persistence.rs" -ProdText (Strip-RustNonCode $validPortTrait) -RequiredMethods @("commit_atomic", "delete_document_with_receipt_atomic", "apply_history_cursor_transition_atomic"))
 
 $silentDefaultPortTrait = @'
-pub trait DocumentRepository: Send + Sync {
-    fn commit_document_change_with_cas_v6(
+pub trait DocumentWritePort: Send + Sync {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         run_cas: Option<RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
-        self.commit_document_change_atomic(doc, None, None, None, None)
+        Err(PortError::not_supported("silent default"))
     }
 }
 '@
 Assert-HasViolation -TestName "Gate4-Negative-SilentDefaultInPorts" `
-    -Violations @(Test-PortMethodsNoDefaultBody -RelPath "persistence.rs" -ProdText (Strip-RustNonCode $silentDefaultPortTrait) -RequiredMethods @("commit_document_change_with_cas_v6")) `
-    -ExpectedPattern "commit_document_change_with_cas_v6.*silent-downgrade default body"
+    -Violations @(Test-PortMethodsNoDefaultBody -RelPath "persistence.rs" -ProdText (Strip-RustNonCode $silentDefaultPortTrait) -RequiredMethods @("commit_atomic")) `
+    -ExpectedPattern "commit_atomic.*silent-downgrade default body"
 
 $silentDefaultIacPort = @'
-pub trait WorkspaceIacFilePort: Send + Sync {
+pub trait WorkspaceIacWriter: Send + Sync {
     fn write_iac_files_atomic(&self, files: &[(String, String)]) -> Result<(), PortError> {
-        for (p, c) in files { self.write_bounded_iac_file(p, c)?; }
+        let _ = files;
         Ok(())
     }
 }
@@ -419,6 +421,302 @@ Assert-HasViolation -TestName "Gate11-Negative-DenyTomlStaleSkip" `
 Assert-HasViolation -TestName "Gate11-Negative-DenyTomlSilentIgnore" `
     -Violations @(Test-DependencyRiskRegisterParity -RiskRegisterContent $riskRegOk -DenyTomlContent ($denyOk.Replace("ignore = []", 'ignore = ["RUSTSEC-2026-0206"]')) -CargoLockContent $lockOk) `
     -ExpectedPattern '\[advisories\]\.ignore must be empty'
+
+# ---------------------------------------------------------------------------
+# 6. Architecture Gates 4.0 Regression Suite (Wave S5-1)
+# ---------------------------------------------------------------------------
+
+# 6A. Gate 1: Pure-core Clock ban, PNG embedded font default, adapters DAG, thin infra Cargo.toml, getrandom isolation
+$clockCleanSrc = @'
+pub fn measure(clock: &dyn ClockPort) -> u64 {
+    clock.now_monotonic_ms()
+}
+'@
+$clockCleanLines = Get-RustProductionLines (Strip-RustNonCode $clockCleanSrc)
+Assert-ZeroViolations -TestName "Gate1-Positive-PureCoreClockPort" `
+    -Violations @(Test-PureCoreNoClockLeak -RelPath "crates/p2a-ai/src/healer/mod.rs" -ProdLines $clockCleanLines)
+
+$clockBadSrc = @'
+use std::time::Instant;
+pub fn elapsed() -> u64 {
+    let started = Instant::now();
+    started.elapsed().as_millis() as u64
+}
+'@
+$clockBadLines = Get-RustProductionLines (Strip-RustNonCode $clockBadSrc)
+Assert-HasViolation -TestName "Gate1-Negative-InstantNowInPureCore" `
+    -Violations @(Test-PureCoreNoClockLeak -RelPath "crates/p2a-ai/src/healer/mod.rs" -ProdLines $clockBadLines) `
+    -ExpectedPattern 'forbidden wall/monotonic clock call.*Instant::now'
+
+$pngOkSrc = @'
+const EMBEDDED_FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+fn build_fontdb_with_fallback(load_system: bool) {
+    if load_system {
+        db.load_system_fonts();
+    }
+}
+impl Default for PngExportOptions {
+    fn default() -> Self { Self { allow_system_font_fallback: false } }
+}
+impl Default for PngPreviewOptions {
+    fn default() -> Self { Self { allow_system_font_fallback: false } }
+}
+'@
+Assert-ZeroViolations -TestName "Gate1-Positive-PngDeterministicFontDefault" `
+    -Violations @(Test-PngDeterministicFontDefault -RelPath "crates/p2a-export/src/png.rs" -ProdText (Strip-RustNonCode $pngOkSrc))
+
+$pngBadSrc = @'
+const EMBEDDED_FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+fn build_fontdb_with_fallback(_load_system: bool) {
+    db.load_system_fonts();
+}
+impl Default for PngExportOptions {
+    fn default() -> Self { Self { allow_system_font_fallback: false } }
+}
+impl Default for PngPreviewOptions {
+    fn default() -> Self { Self { allow_system_font_fallback: false } }
+}
+'@
+Assert-HasViolation -TestName "Gate1-Negative-PngUnconditionalLoadSystemFonts" `
+    -Violations @(Test-PngDeterministicFontDefault -RelPath "crates/p2a-export/src/png.rs" -ProdText (Strip-RustNonCode $pngBadSrc)) `
+    -ExpectedPattern 'unconditional load_system_fonts\(\) is forbidden'
+
+$adaptersAiClean = Get-RustProductionLines (Strip-RustNonCode 'use crate::shared::http_transport::HttpClient;')
+Assert-ZeroViolations -TestName "Gate1-Positive-AdaptersInternalDag" `
+    -Violations @(Test-AdaptersInternalDag -RelPath "crates/p2a-adapters/src/ai/bedrock/mod.rs" -ProdLines $adaptersAiClean)
+
+$adaptersAiCycle = Get-RustProductionLines (Strip-RustNonCode 'use crate::cloud::aws_live::transport::sign;')
+Assert-HasViolation -TestName "Gate1-Negative-AdaptersAiToCloudCycle" `
+    -Violations @(Test-AdaptersInternalDag -RelPath "crates/p2a-adapters/src/ai/bedrock/mod.rs" -ProdLines $adaptersAiCycle) `
+    -ExpectedPattern 'forbidden ai -> cloud cycle'
+
+$adaptersCloudCycle = Get-RustProductionLines (Strip-RustNonCode 'use crate::ai::retry_policy::retry;')
+Assert-HasViolation -TestName "Gate1-Negative-AdaptersCloudToAiCycle" `
+    -Violations @(Test-AdaptersInternalDag -RelPath "crates/p2a-adapters/src/cloud/aws_live/transport.rs" -ProdLines $adaptersCloudCycle) `
+    -ExpectedPattern 'forbidden cloud -> ai cycle'
+
+$infraTomlOk = @'
+[dependencies]
+p2a-adapters = { workspace = true, features = ["bedrock"] }
+p2a-application.workspace = true
+p2a-catalog.workspace = true
+p2a-persistence.workspace = true
+'@
+Assert-ZeroViolations -TestName "Gate1-Positive-InfraManifestThin" `
+    -Violations @(Test-InfraManifestThin -CargoTomlContent $infraTomlOk)
+
+$infraTomlBadArchive = $infraTomlOk.Replace('p2a-catalog.workspace = true', 'p2a-catalog = { workspace = true, features = ["archive"] }')
+Assert-HasViolation -TestName "Gate1-Negative-InfraManifestCatalogArchive" `
+    -Violations @(Test-InfraManifestThin -CargoTomlContent $infraTomlBadArchive) `
+    -ExpectedPattern "must not activate p2a-catalog 'archive' feature"
+
+$infraTomlBadUreq = $infraTomlOk + "`nureq.workspace = true"
+Assert-HasViolation -TestName "Gate1-Negative-InfraManifestUreq" `
+    -Violations @(Test-InfraManifestThin -CargoTomlContent $infraTomlBadUreq) `
+    -ExpectedPattern "forbidden HTTP client dependency 'ureq'"
+
+$getrandomSecOk = Get-RustProductionLines (Strip-RustNonCode 'getrandom::fill(dest)?;')
+Assert-ZeroViolations -TestName "Gate1-Positive-GetrandomInSecurity" `
+    -Violations @(Test-GetrandomBoundary -RelPath "crates/p2a-security/src/workspace_key.rs" -ProdLines $getrandomSecOk)
+
+$getrandomServerBad = Get-RustProductionLines (Strip-RustNonCode 'let _ = getrandom::fill(&mut buf);')
+Assert-HasViolation -TestName "Gate1-Negative-GetrandomOutsideSecurity" `
+    -Violations @(Test-GetrandomBoundary -RelPath "apps/prompt2aws-server/src/middleware.rs" -ProdLines $getrandomServerBad) `
+    -ExpectedPattern 'direct getrandom usage is forbidden outside crates/p2a-security/src/'
+
+# 6B. Gate 2 & Gate 4: AppServices facades + non-pub ports, Server 100% zero disk I/O, read-only GET handlers
+$wiringOk = @'
+pub struct AppServices {
+    pub catalog: Arc<CatalogService>,
+    pub(crate) doc_reads: Arc<dyn DocumentReadPort>,
+    pub(crate) doc_writes: Arc<dyn DocumentWritePort>,
+}
+'@
+$facadesModOk = @'
+pub use ai::AiArchitectFacade;
+pub use auth_model::AuthModelFacade;
+pub use cloud_pricing::CloudPricingFacade;
+pub use document_commands::DocumentCommands;
+pub use document_queries::DocumentQueries;
+pub use governance::GovernanceDriftFacade;
+pub use pages::PageCommands;
+pub use proposals::ProposalWorkflowFacade;
+pub use render_export::RenderExportFacade;
+pub use versions::VersionHistoryFacade;
+pub use workspace_policy::WorkspacePolicyFacade;
+'@
+$accessorsOk = @'
+impl AppServices {
+    pub fn document_commands(&self) -> DocumentCommands<'_> { todo!() }
+    pub fn document_queries(&self) -> DocumentQueries<'_> { todo!() }
+    pub fn page_commands(&self) -> PageCommands<'_> { todo!() }
+    pub fn version_history(&self) -> VersionHistoryFacade<'_> { todo!() }
+    pub fn proposal_workflow(&self) -> ProposalWorkflowFacade<'_> { todo!() }
+    pub fn ai_architect(&self) -> AiArchitectFacade<'_> { todo!() }
+    pub fn render_export(&self) -> RenderExportFacade<'_> { todo!() }
+    pub fn governance_drift(&self) -> GovernanceDriftFacade<'_> { todo!() }
+    pub fn cloud_pricing(&self) -> CloudPricingFacade<'_> { todo!() }
+    pub fn auth_model(&self) -> AuthModelFacade<'_> { todo!() }
+    pub fn workspace_policy(&self) -> WorkspacePolicyFacade<'_> { todo!() }
+}
+'@
+Assert-ZeroViolations -TestName "Gate2-Positive-AppServicesFacadesAndNonPubPorts" `
+    -Violations @(Test-AppServicesFacades -WiringRelPath "crates/p2a-application/src/app_services/wiring.rs" -WiringProdText $wiringOk -FacadesModProdText $facadesModOk -FacadeAccessorsProdText $accessorsOk)
+
+$wiringBadPubPort = $wiringOk.Replace('pub(crate) doc_reads:', 'pub doc_reads:')
+Assert-HasViolation -TestName "Gate2-Negative-AppServicesPublicRawPort" `
+    -Violations @(Test-AppServicesFacades -WiringRelPath "crates/p2a-application/src/app_services/wiring.rs" -WiringProdText $wiringBadPubPort -FacadesModProdText $facadesModOk -FacadeAccessorsProdText $accessorsOk) `
+    -ExpectedPattern 'AppServices raw port field MUST be pub\(crate\)'
+
+$accessorsMissingPolicy = $accessorsOk.Replace('pub fn workspace_policy(&self) -> WorkspacePolicyFacade', 'pub fn other(&self) -> OtherFacade')
+Assert-HasViolation -TestName "Gate2-Negative-MissingDomainFacadeAccessor" `
+    -Violations @(Test-AppServicesFacades -WiringRelPath "crates/p2a-application/src/app_services/wiring.rs" -WiringProdText $wiringOk -FacadesModProdText $facadesModOk -FacadeAccessorsProdText $accessorsMissingPolicy) `
+    -ExpectedPattern 'missing AppServices::workspace_policy'
+
+$badServerStateSrc = @'
+pub fn persist_state_leaked() {
+    let _ = std::fs::write("waivers.yaml", b"leak");
+}
+'@
+$badServerStateLines = Get-RustProductionLines (Strip-RustNonCode $badServerStateSrc)
+Assert-HasViolation -TestName "Gate4-Negative-DirectFsWriteInServerState" `
+    -Violations @(Test-InboundMutationEntrypoint -RelPath "apps/prompt2aws-server/src/state.rs" -RawSource $badServerStateSrc -ProdLines $badServerStateLines -ProdText $badServerStateSrc) `
+    -ExpectedPattern 'direct filesystem mutation'
+
+$serverGetRouterOk = @'
+pub fn build_routes() -> Router<ServerState> {
+    Router::new().route("/documents/{id}/review", get(review_document_handler))
+}
+'@
+$serverGetHandlerOk = @'
+fn evaluate_review(app: &AppFacadeState, id: &str) {
+    let _ = app.document_queries().get_document(id);
+}
+pub async fn review_document_handler(State(app): State<AppFacadeState>, Path(id): Path<String>) {
+    evaluate_review(&app, &id);
+}
+'@
+Assert-ZeroViolations -TestName "Gate4-Positive-ServerGetHandlerReadOnly" `
+    -Violations @(Test-ServerGetHandlersReadOnly -ServerProdTextByRel @{
+        "apps/prompt2aws-server/src/routes/mod.rs" = $serverGetRouterOk
+        "apps/prompt2aws-server/src/eca_routes/review.rs" = $serverGetHandlerOk
+    })
+
+$serverGetHandlerMutating = @'
+fn get_latest_review(proposals: &ProposalWorkflowFacade) {
+    let _ = proposals.record_run(&run);
+}
+pub async fn review_document_handler(State(app): State<AppFacadeState>) {
+    get_latest_review(&app.proposal_workflow());
+}
+'@
+Assert-HasViolation -TestName "Gate4-Negative-ServerGetHandlerMutatesViaHelper" `
+    -Violations @(Test-ServerGetHandlersReadOnly -ServerProdTextByRel @{
+        "apps/prompt2aws-server/src/routes/mod.rs" = $serverGetRouterOk
+        "apps/prompt2aws-server/src/eca_routes/review.rs" = $serverGetHandlerMutating
+    }) `
+    -ExpectedPattern "HTTP GET handler 'review_document_handler' invokes mutating method '\.record_run'"
+
+# 6C. Gate 6 & Gate 9: too_many_arguments <= 5 budget & forbidden utils/common/misc names
+$underBudget = Test-TooManyArgumentsBudget -ProdTextByRel @{
+    "a.rs" = "#[allow(clippy::too_many_arguments)]`nfn f() {}"
+    "b.rs" = "#[allow(clippy::too_many_arguments)]`nfn g() {}"
+} -MaxAllowed 5
+if ($underBudget.Passed -and $underBudget.Count -eq 2) {
+    $script:PassedCount++
+    Write-Output "PASS [Gate6-Positive-TooManyArgumentsWithinBudget]"
+} else {
+    $script:FailedCases.Add("FAIL [Gate6-Positive-TooManyArgumentsWithinBudget]: expected Passed=true and Count=2")
+}
+
+$overBudget = Test-TooManyArgumentsBudget -ProdTextByRel @{
+    "a.rs" = ("#[allow(clippy::too_many_arguments)]`n" * 6)
+} -MaxAllowed 5
+if ((-not $overBudget.Passed) -and $overBudget.Count -eq 6) {
+    $script:PassedCount++
+    Write-Output "PASS [Gate6-Negative-TooManyArgumentsOverBudget]"
+} else {
+    $script:FailedCases.Add("FAIL [Gate6-Negative-TooManyArgumentsOverBudget]: expected Passed=false and Count=6, got $($overBudget.Count)")
+}
+
+Assert-HasViolation -TestName "Gate9-Negative-ForbiddenUtilDirectory" `
+    -Violations @(Test-NoForbiddenUtilNames -CandidateRelPaths @("crates/p2a-application/src/utils/helpers.rs")) `
+    -ExpectedPattern "forbidden generic utility name 'utils'"
+
+# 6D. Gate 11: Adapter hardcoded catalog IDs, stale .cargo/audit.toml, CLI HELP_COMMAND_GROUPS parity
+$badAdapterEntry = [PSCustomObject]@{
+    RelPath = "crates/p2a-adapters/src/cloud/mock_cloud.rs"
+    Raw = 'pub fn sample() -> &''static str { "service:s3" }'
+    ProdLines = @(Get-RustProductionLines (Strip-RustNonCode 'pub fn sample() -> &''static str { "service:s3" }'))
+}
+Assert-HasViolation -TestName "Gate11-Negative-HardcodedServiceIdInAdapters" `
+    -Violations @(Test-AdaptersNoHardcodedCatalogIds -AdapterEntries @($badAdapterEntry)) `
+    -ExpectedPattern 'forbidden hardcoded catalog ID literal "service:s3"'
+
+$goodAdapterTestOnlyRaw = @'
+#[cfg(test)]
+mod tests {
+    fn t() { let _ = "service:s3"; }
+}
+'@
+$goodAdapterEntry = [PSCustomObject]@{
+    RelPath = "crates/p2a-adapters/src/cloud/mock_cloud.rs"
+    Raw = $goodAdapterTestOnlyRaw
+    ProdLines = @(Get-RustProductionLines (Strip-RustNonCode $goodAdapterTestOnlyRaw))
+}
+Assert-ZeroViolations -TestName "Gate11-Positive-AdapterCatalogIdOnlyInCfgTest" `
+    -Violations @(Test-AdaptersNoHardcodedCatalogIds -AdapterEntries @($goodAdapterEntry))
+
+$auditTomlOk = @'
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0206", # rustybuzz 0.20.1
+]
+'@
+$auditRiskReg = @'
+| Advisory ID | Crate & Version |
+| `RUSTSEC-2026-0206` | `rustybuzz 0.20.1` |
+'@
+Assert-ZeroViolations -TestName "Gate11-Positive-AuditTomlParity" `
+    -Violations @(Test-CargoAuditTomlParity -AuditTomlContent $auditTomlOk -RiskRegisterContent $auditRiskReg -CargoLockContent $lockOk)
+
+$auditTomlStale = @'
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0206", # rustybuzz 0.20.1
+    "RUSTSEC-2024-0449", # unsafe-libyaml 0.2.11
+]
+'@
+Assert-HasViolation -TestName "Gate11-Negative-StaleAuditTomlAdvisory" `
+    -Violations @(Test-CargoAuditTomlParity -AuditTomlContent $auditTomlStale -RiskRegisterContent $auditRiskReg -CargoLockContent $lockOk) `
+    -ExpectedPattern 'AUDIT TOML STALE.*RUSTSEC-2024-0449'
+
+$cliMissingHelpSrc = @'
+const HELP_COMMAND_GROUPS: &str = "\
+Command Groups:
+  Core  validate";
+
+enum Commands {
+    Validate(ValidateArgs),
+    NewHiddenFeature(NewArgs),
+}
+
+#[cfg(test)]
+mod tests {
+    fn help_command_groups_covers_all_visible_subcommands() {}
+}
+'@
+$ssotCommonArgs = @{
+    AwsCapsSrc = 'pub fn aws_live_capabilities() {} pub fn mock_capabilities() {}'
+    AwsDiscoverySrc = 'fn aws_live_capabilities_and_extractors_have_100_percent_parity() {}'
+    AwsActionsSrc = 'pub(super) struct AwsDiscovererRegistry {}'
+    McpToolsModSrc = 'pub const MCP_TOOL_REGISTRY: &[McpToolEntry] = &[];'
+    McpProfilesSrc = 'crate::tools::MCP_TOOL_REGISTRY.iter()'
+    McpRegistryTestsSrc = 'fn registry_has_unique_names_and_valid_schemas_for_all_tools() {} fn registry_drives_profiles_async_ui_policy_and_scopes_with_full_parity() {}'
+}
+Assert-HasViolation -TestName "Gate11-Negative-CliHelpGroupMissingSubcommand" `
+    -Violations @(Test-SsotRegistryParity @ssotCommonArgs -CliMainSrc $cliMissingHelpSrc) `
+    -ExpectedPattern "visible CLI subcommand 'new-hidden-feature'.*missing from HELP_COMMAND_GROUPS"
 
 if ($script:FailedCases.Count -gt 0) {
     throw ("ARCHITECTURE GATE SELF-TESTS FAILED ($($script:FailedCases.Count) failure(s)):`n" + ($script:FailedCases -join "`n"))

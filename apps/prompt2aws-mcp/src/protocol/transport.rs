@@ -120,9 +120,9 @@ where
         broken: Arc::clone(&broken_pipe),
     };
 
-    shared.subscriptions.rearm();
+    shared.subscriptions().rearm();
     let (legacy_sub_tx, mut legacy_sub_rx) = mpsc::channel::<String>(WRITER_NOTIFY_CAPACITY);
-    shared.set_stdio_notify_sender(legacy_sub_tx);
+    shared.progress().set_stdio_notify_sender(legacy_sub_tx);
     let legacy_writer = writer_handle.clone();
     let legacy_forwarder = tokio::spawn(async move {
         while let Some(msg) = legacy_sub_rx.recv().await {
@@ -174,7 +174,7 @@ where
                 _ = broken_notify.notified() => break,
                 _ = wait_shutdown_signal() => {
                     shared.cancel_all_active();
-                    shared.subscriptions.begin_shutdown();
+                    shared.subscriptions().begin_shutdown();
                     break;
                 }
             }
@@ -208,8 +208,8 @@ where
 
     drop(work_tx);
     sub_stop_notify.notify_waiters();
-    shared.clear_stdio_notify_sender();
-    shared.subscriptions.shutdown_and_await().await;
+    shared.progress().clear_stdio_notify_sender();
+    shared.subscriptions().shutdown_and_await().await;
     let _ = tokio::time::timeout(drain_dur, async {
         for handle in sub_handles {
             let _ = handle.await;

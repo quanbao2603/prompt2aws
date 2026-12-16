@@ -11,6 +11,10 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+benchmark = []
+
 [dependencies]
 p2a-schema.workspace = true
 p2a-catalog.workspace = true
@@ -22,3 +26,11 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true
+
+[[test]]
+name = "vision_benchmark_tests"
+required-features = ["benchmark"]
+
+[[test]]
+name = "vision_benchmark_real_manifest_tests"
+required-features = ["benchmark"]

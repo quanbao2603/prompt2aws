@@ -1,16 +1,17 @@
 //! Read-only fallback repository & catalog/workspace guards for `read-existing` mode (`SPEC.md §3.4`).
 
-mod iac_scanner;
-mod summary;
+mod fallback_core_repos;
+mod readonly_guards;
 
 use p2a_persistence::CURRENT_DB_MIGRATION_VERSION;
 use p2a_ports::{
-    AuditEventRecord, DriftIntentRepository, DriftSyncIntentRecord, PortError, ProposalQueryFilter,
-    ProposalRecord, ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RuntimeRunRecord,
-    RuntimeRunRepository, RuntimeRunSyncSummary,
+    AuditEventRecord, DriftIntentRepository, DriftSyncIntentRecord, PortError,
+    ProposalLifecyclePort, ProposalQueryFilter, ProposalQueryPort, ProposalRecord,
+    ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RuntimeRunRecord, RuntimeRunStore,
+    RuntimeRunSyncSummary,
 };
 
-pub(crate) use iac_scanner::{
+pub(crate) use readonly_guards::{
     MissingWorkspaceIacGuard, ReadOnlyCatalogSyncGuard, ReadOnlyWorkspaceLeaseManager,
 };
 
@@ -51,9 +52,11 @@ impl ReadExistingFallbackRepo {
                     "database schema version {current} requires migration to v{CURRENT_DB_MIGRATION_VERSION}"
                 ),
             )),
-            FallbackMode::FutureMigration { current } => Some(PortError::invalid_input(format!(
-                "PERSISTENCE_FUTURE_MIGRATION: database schema version {current} is newer than v{CURRENT_DB_MIGRATION_VERSION}"
-            ))),
+            FallbackMode::FutureMigration { current } => Some(PortError::migration_required(
+                format!(
+                    "PERSISTENCE_FUTURE_MIGRATION: database schema version {current} is newer than v{CURRENT_DB_MIGRATION_VERSION}"
+                ),
+            )),
         }
     }
 
@@ -64,7 +67,7 @@ impl ReadExistingFallbackRepo {
     }
 }
 
-impl RuntimeRunRepository for ReadExistingFallbackRepo {
+impl RuntimeRunStore for ReadExistingFallbackRepo {
     fn save_run(&self, _run: &RuntimeRunRecord) -> Result<(), PortError> {
         Err(self.write_err())
     }
@@ -102,7 +105,9 @@ impl RuntimeRunRepository for ReadExistingFallbackRepo {
         }
         Ok(Vec::new())
     }
+}
 
+impl ProposalLifecyclePort for ReadExistingFallbackRepo {
     fn save_proposal(&self, _record: &ProposalRecord) -> Result<(), PortError> {
         Err(self.write_err())
     }
@@ -121,6 +126,26 @@ impl RuntimeRunRepository for ReadExistingFallbackRepo {
         Err(self.write_err())
     }
 
+    fn get_terminal_receipt(
+        &self,
+        _run_id: &str,
+    ) -> Result<Option<ProposalTerminalReceipt>, PortError> {
+        if let Some(err) = self.read_err() {
+            return Err(err);
+        }
+        Ok(None)
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        _now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        Err(self.write_err())
+    }
+}
+
+impl ProposalQueryPort for ReadExistingFallbackRepo {
     fn query_proposals_paged(
         &self,
         _filter: &ProposalQueryFilter,
@@ -141,24 +166,6 @@ impl RuntimeRunRepository for ReadExistingFallbackRepo {
             return Err(err);
         }
         Ok((Vec::new(), None))
-    }
-
-    fn get_terminal_receipt(
-        &self,
-        _run_id: &str,
-    ) -> Result<Option<ProposalTerminalReceipt>, PortError> {
-        if let Some(err) = self.read_err() {
-            return Err(err);
-        }
-        Ok(None)
-    }
-
-    fn purge_expired_with_retention(
-        &self,
-        _now_epoch_secs: u64,
-        _retention_secs: u64,
-    ) -> Result<usize, PortError> {
-        Err(self.write_err())
     }
 }
 

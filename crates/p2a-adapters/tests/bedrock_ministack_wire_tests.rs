@@ -18,7 +18,8 @@ use tokio::net::TcpListener;
 use p2a_adapters::{AiHttpConfig, BedrockAdapter};
 #[cfg(feature = "bedrock")]
 use p2a_ports::{
-    AiCompletionRequest, AiImageAttachment, AiProviderPort, SecretKey, SecretStore, SecretString,
+    AiCompletionRequest, AiExecutionHooks, AiImageAttachment, AiProviderPort, SecretKey,
+    SecretReader, SecretString, SecretWriter,
 };
 #[cfg(feature = "bedrock")]
 use p2a_security::InMemorySecretStore;
@@ -134,15 +135,17 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::bedrock_api_key(),
+        &SecretKey::provider_api_key("bedrock"),
         &SecretString::new("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     );
 
     let adapter = BedrockAdapter::new(
         "us-east-1",
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
+    .ok()
+    .unwrap_or_else(|| unreachable!())
     .with_endpoint_override(format!("http://{addr}"))
     .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
     .with_http_config(AiHttpConfig {
@@ -172,7 +175,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
         reasoning_effort: None,
     };
     let resp = adapter
-        .complete_structured(vision_req, &NeverCancelled)
+        .complete(vision_req, AiExecutionHooks::default(), &NeverCancelled)
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -194,7 +197,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
 
     // 2. 403 Forbidden -> Auth error, non-retryable, secret redacted
     let err403 = adapter
-        .complete_structured(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-403".to_string(),
                 model: Some("forbidden-model".to_string()),
@@ -206,6 +209,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
         )
         .await
@@ -217,7 +221,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
 
     // 3. 429 Too Many Requests -> retryable -> second attempt succeeds
     let resp_retry = adapter
-        .complete_structured(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-429".to_string(),
                 model: Some("throttled-model".to_string()),
@@ -229,6 +233,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
         )
         .await
@@ -241,11 +246,13 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
     let ssrf_adapter = BedrockAdapter::new(
         "us-east-1",
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
+    .ok()
+    .unwrap_or_else(|| unreachable!())
     .with_endpoint_override("https://evil.example.com");
     let ssrf_err = ssrf_adapter
-        .complete_structured(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-ssrf".to_string(),
                 model: None,
@@ -257,6 +264,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
         )
         .await
@@ -265,7 +273,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
     assert_eq!(ssrf_err.category, PortErrorCategory::PolicyDenied);
 
     let redir_err = adapter
-        .complete_structured(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-redir".to_string(),
                 model: Some("redirect-model".to_string()),
@@ -277,6 +285,7 @@ async fn bedrock_converse_wire_signs_sigv4_sends_vision_blocks_and_classifies_40
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
         )
         .await
@@ -356,15 +365,17 @@ async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_
 
     let store = Arc::new(InMemorySecretStore::new());
     let _ = store.set_secret(
-        &SecretKey::bedrock_api_key(),
+        &SecretKey::provider_api_key("bedrock"),
         &SecretString::new("AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
     );
 
     let adapter = BedrockAdapter::new(
         "us-east-1",
         None,
-        Arc::clone(&store) as Arc<dyn SecretStore>,
+        Arc::clone(&store) as Arc<dyn SecretReader>,
     )
+    .ok()
+    .unwrap_or_else(|| unreachable!())
     .with_endpoint_override(format!("http://{addr}"))
     .with_net_policy(OutboundNetPolicy::for_loopback_test(addr.port()))
     .with_http_config(AiHttpConfig {
@@ -385,7 +396,11 @@ async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_
     };
 
     let ok_5 = adapter
-        .complete_structured(make_req("recover5-model"), &NeverCancelled)
+        .complete(
+            make_req("recover5-model"),
+            AiExecutionHooks::default(),
+            &NeverCancelled,
+        )
         .await
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -393,7 +408,11 @@ async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_
     assert_eq!(attempts.load(Ordering::SeqCst), 5);
 
     let err_5 = adapter
-        .complete_structured(make_req("exhaust5-model"), &NeverCancelled)
+        .complete(
+            make_req("exhaust5-model"),
+            AiExecutionHooks::default(),
+            &NeverCancelled,
+        )
         .await
         .err()
         .unwrap_or_else(|| unreachable!());
@@ -410,7 +429,11 @@ async fn bedrock_retries_up_to_five_attempts_honors_retry_after_and_cancels_mid_
     });
     let t0 = Instant::now();
     let cancel_err = adapter
-        .complete_structured(make_req("cancelafter-model"), &cancel)
+        .complete(
+            make_req("cancelafter-model"),
+            AiExecutionHooks::default(),
+            &cancel,
+        )
         .await
         .err()
         .unwrap_or_else(|| unreachable!());

@@ -6,17 +6,16 @@
 //! honest `"liveness_unverified"` status and structured `cli_argv` arrays.
 
 use clap::Args;
-use p2a_application::runtime_descriptor::build_web_canvas_handoff_url_with_page;
 use p2a_application::{
-    compute_workspace_id_hash, redact_chat_text, LoopbackRuntimeDescriptor,
-    MAX_RUNTIME_DESCRIPTOR_BYTES, RUNTIME_DESCRIPTOR_LIVENESS_STATUS, RUNTIME_DESCRIPTOR_REL_PATH,
+    compute_workspace_id_hash, redact_chat_text, LoopbackRuntimeDescriptor, RuntimeHandoffService,
+    RUNTIME_DESCRIPTOR_LIVENESS_STATUS, RUNTIME_DESCRIPTOR_REL_PATH,
 };
 use serde_json::Value;
 
 use crate::commands::format_utils::shell_quote_argv;
 use crate::commands::proposals::check_read_existing_db_ready;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess, CliWorkspaceReadAccess as _};
 
 const MAX_HANDOFF_ID_CHARS: usize = 256;
 
@@ -102,19 +101,15 @@ pub fn build_handoff_cli_argv(doc_id: Option<&str>, proposal_id: Option<&str>) -
 /// Reads and validates `.prompt2aws/server-runtime.json` against schema, loopback-only host,
 /// non-zero port, and current workspace identity hash.
 pub fn inspect_runtime_descriptor(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
 ) -> Result<Option<LoopbackRuntimeDescriptor>, CliFailure> {
-    let Some(raw) = runtime.read_workspace_rel_bounded(
-        RUNTIME_DESCRIPTOR_REL_PATH,
-        MAX_RUNTIME_DESCRIPTOR_BYTES,
-        "runtime descriptor",
-    )?
+    let Some(desc) = runtime
+        .read_services()
+        .read_verified_runtime_descriptor()
+        .map_err(|err| CliFailure::from_application_error(&err))?
     else {
         return Ok(None);
     };
-
-    let desc = LoopbackRuntimeDescriptor::parse_json(&raw)
-        .map_err(|err| CliFailure::from_application_error(&err))?;
     let canon_ws = runtime.canonical_workspace_dir()?;
     let expected_ws_id = compute_workspace_id_hash(&canon_ws.to_string_lossy());
     if desc.workspace_id != expected_ws_id {
@@ -157,7 +152,9 @@ pub fn build_proposal_handoff_json(
     let start_server_cmd = shell_quote_argv(&start_server_argv);
     match descriptor_state {
         Ok(Some(desc)) => {
-            match build_web_canvas_handoff_url_with_page(desc, doc_id, None, proposal_id) {
+            match RuntimeHandoffService::target_for_descriptor(desc, doc_id, None, proposal_id)
+                .map(|target| prompt2aws_mcp::format_web_canvas_handoff_url(&target))
+            {
                 Ok(url) => serde_json::json!({
                     "descriptor_present": true,
                     "server_status": "descriptor_present",
@@ -203,7 +200,7 @@ pub fn run_open(args: OpenArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
     let clean_page = validate_optional_handoff_id(args.page.as_deref(), "page_id")?;
     let clean_proposal = validate_optional_handoff_id(args.proposal.as_deref(), "proposal_id")?;
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let db_ready = check_read_existing_db_ready(&runtime)?;
 
     let mut effective_doc = clean_doc.map(str::to_string);
@@ -211,7 +208,7 @@ pub fn run_open(args: OpenArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
     if db_ready {
         if let Some(pid) = clean_proposal {
             let summary = runtime
-                .services
+                .workspace_read_services()
                 .get_proposal_summary(pid, clean_doc, unix_now_secs())
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             if effective_doc.is_none() && !summary.target_document_id.is_empty() {
@@ -222,8 +219,7 @@ pub fn run_open(args: OpenArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
         if let Some(did) = effective_doc.as_deref() {
             if clean_proposal.is_none() || clean_page.is_some() {
                 let found = runtime
-                    .services
-                    .workspace()
+                    .workspace_read_services()
                     .open_document(did)
                     .map_err(|err| CliFailure::from_application_error(&err))?;
                 let doc_record = found.ok_or_else(|| {
@@ -263,13 +259,14 @@ pub fn run_open(args: OpenArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
 
     match descriptor {
         Some(desc) => {
-            let url = build_web_canvas_handoff_url_with_page(
+            let target = RuntimeHandoffService::target_for_descriptor(
                 &desc,
                 effective_doc.as_deref(),
                 clean_page,
                 clean_proposal,
             )
             .map_err(|err| CliFailure::from_application_error(&err))?;
+            let url = prompt2aws_mcp::format_web_canvas_handoff_url(&target);
 
             if args.browser {
                 crate::browser_launch::launch_loopback_browser(&url)?;

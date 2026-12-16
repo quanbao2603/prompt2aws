@@ -1,9 +1,12 @@
-//! Security & atomicity tests for `WorkspaceIacFilePort` (`WL-5` / 5C).
+//! Security & atomicity tests for `WorkspaceIacReader` / `WorkspaceIacWriter` (`WL-5` / 5C, `ADR-023`).
 
 use std::fs;
 
 use p2a_persistence::WorkspaceProjectStore;
-use p2a_ports::{PortErrorCategory, WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES};
+use p2a_ports::{
+    PortErrorCategory, WorkspaceIacReader, WorkspaceIacWriter, MAX_IAC_DIR_DEPTH,
+    MAX_IAC_FILE_BYTES,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -108,7 +111,7 @@ fn workspace_iac_list_read_traversal_extension_size_and_redaction() -> TestResul
 fn write_iac_files_atomic_rolls_back_on_validation_failure() -> TestResult {
     let root = make_temp_dir("atomic");
     let store = WorkspaceProjectStore::new(&root)?;
-    store.write_bounded_iac_file("main.tf", "initial = true\n")?;
+    store.write_iac_files_atomic(&[("main.tf".to_string(), "initial = true\n".to_string())])?;
 
     // Second file fails extension validation -> first file remains untouched.
     let err = store
@@ -132,7 +135,7 @@ fn write_iac_files_atomic_rolls_back_on_validation_failure() -> TestResult {
 fn write_iac_files_atomic_rejects_duplicate_paths_without_modifying_disk() -> TestResult {
     let root = make_temp_dir("dup_paths");
     let store = WorkspaceProjectStore::new(&root)?;
-    store.write_bounded_iac_file("main.tf", "initial = true\n")?;
+    store.write_iac_files_atomic(&[("main.tf".to_string(), "initial = true\n".to_string())])?;
 
     let err = store
         .write_iac_files_atomic(&[

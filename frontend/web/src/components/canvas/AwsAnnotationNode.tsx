@@ -2,13 +2,11 @@ import React, { useContext, useState } from "react";
 import { NodeResizer, type NodeProps } from "@xyflow/react";
 
 import type { AwsAnnotationNodeData } from "../../canvas/viewModel";
-import { CanvasAnnotationResizeContext, CanvasInlineRenameContext, CanvasThemeContext, memoPropsEqual } from "./canvasContext";
+import { CanvasInteractionContext, memoPropsEqual } from "./canvasContext";
 
 const AwsAnnotationNodeInner: React.FC<NodeProps> = ({ id, data, selected }) => {
   const d = data as AwsAnnotationNodeData;
-  const { resolvedTheme } = useContext(CanvasThemeContext);
-  const inlineRename = useContext(CanvasInlineRenameContext);
-  const onResizeAnnotation = useContext(CanvasAnnotationResizeContext);
+  const { resolvedTheme, inlineRename, onResizeAnnotation } = useContext(CanvasInteractionContext);
   const isDark = resolvedTheme === "dark";
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(d.text);

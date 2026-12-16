@@ -1,6 +1,5 @@
-import React, { Suspense, lazy, useRef, useState } from "react";
+import React, { Suspense, useRef, useState } from "react";
 
-import type { DocumentApiPort, GovernanceApiPort, WorkbenchApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   ArchitectureReviewBundle,
@@ -12,18 +11,14 @@ import type {
   TerraformBundle,
   WorkbenchTab
 } from "../api/types";
-
 import type { DriftCanvasPreviewRequest } from "../hooks/usePreviewCoordinator";
-
-const TerraformView = lazy(() => import("./workbench/TerraformView"));
-const PricingView = lazy(() => import("./workbench/PricingView"));
-const SimulationView = lazy(() => import("./workbench/SimulationView"));
-const DiscoveryView = lazy(() => import("./workbench/DiscoveryView"));
-const FindingsView = lazy(() => import("./governance/FindingsView"));
-const DriftView = lazy(() => import("./governance/DriftView"));
+import {
+  getWorkbenchTabEntry,
+  type WorkbenchRouterApi
+} from "./workbench/tabRegistry";
 
 interface WorkbenchRouterProps {
-  api: WorkbenchApiPort & GovernanceApiPort & Partial<Pick<DocumentApiPort, "applyTopologyPatch">>;
+  api: WorkbenchRouterApi;
   activeTab: Exclude<WorkbenchTab, "canvas">;
   activeDocId: string;
   activePageId?: string;
@@ -60,10 +55,16 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
   onSendFindingToAi
 }) => {
   const docRev = document?.document_revision ?? 0;
-  const reviewCache = useRef<{ key: string; bundle: ArchitectureReviewBundle; hclReport: HclValidationReport | null } | null>(null);
+  const reviewCache = useRef<{
+    key: string;
+    bundle: ArchitectureReviewBundle;
+    hclReport: HclValidationReport | null;
+  } | null>(null);
   const tfCache = useRef<{ key: string; bundle: TerraformBundle } | null>(null);
   const priceCache = useRef<{ key: string; report: PricingReport } | null>(null);
   const [simCache, setSimCache] = useState<{ key: string; run: SimulationRun } | null>(null);
+
+  const entry = getWorkbenchTabEntry(activeTab);
 
   return (
     <Suspense
@@ -73,65 +74,31 @@ export const WorkbenchRouter: React.FC<WorkbenchRouterProps> = ({
         </div>
       }
     >
-      {activeTab === "findings" ? (
-        <FindingsView
-          api={api}
-          docId={activeDocId}
-          docRevision={docRev}
-          cachedReview={reviewCache.current}
-          onCacheReview={(entry) => { reviewCache.current = entry; }}
-          onHighlightAffected={onHighlightNodes}
-          onJumpToCanvas={onJumpToCanvas}
-          onPreviewAutofix={onPreviewAutofix}
-          onSendFindingToAi={onSendFindingToAi}
-        />
-      ) : activeTab === "drift" ? (
-        <DriftView
-          api={api}
-          docId={activeDocId}
-          document={document}
-          topologyFingerprint={topologyFingerprint}
-          onDocMutated={onDocMutated}
-          onPreviewOnCanvas={onPreviewDriftToDiagram}
-        />
-      ) : activeTab === "terraform" ? (
-        <TerraformView
-          api={api}
-          docId={activeDocId}
-          docRevision={docRev}
-          cachedBundle={tfCache.current}
-          onCacheBundle={(entry) => { tfCache.current = entry; }}
-        />
-      ) : activeTab === "pricing" ? (
-        <PricingView
-          api={api}
-          docId={activeDocId}
-          activePageId={activePageId}
-          document={document}
-          cachedPricing={priceCache.current}
-          onCachePricing={(entry) => { priceCache.current = entry; }}
-          onSelectPage={onSelectPage}
-          onDocMutated={onDocMutated}
-        />
-      ) : activeTab === "simulation" ? (
-        <SimulationView
-          api={api}
-          docId={activeDocId}
-          docRevision={docRev}
-          cachedRun={simCache}
-          onCacheRun={setSimCache}
-          highlightedBottlenecks={bottleneckNodeIds}
-          onHighlightBottlenecks={onHighlightNodes}
-          onJumpToCanvas={onJumpToCanvas}
-        />
-      ) : (
-        <DiscoveryView
-          api={api}
-          activeDocId={activeDocId}
-          onApproveDiscoveredDoc={onApproveDiscoveredDoc}
-          onPreviewOnCanvas={onPreviewDiscovery}
-        />
-      )}
+      {entry?.renderView
+        ? entry.renderView({
+            api,
+            activeDocId,
+            activePageId,
+            document,
+            docRevision: docRev,
+            topologyFingerprint,
+            bottleneckNodeIds,
+            reviewCache,
+            tfCache,
+            priceCache,
+            simCache,
+            setSimCache,
+            onHighlightNodes,
+            onJumpToCanvas,
+            onSelectPage,
+            onDocMutated,
+            onApproveDiscoveredDoc,
+            onPreviewDiscovery,
+            onPreviewAutofix,
+            onPreviewDriftToDiagram,
+            onSendFindingToAi
+          })
+        : null}
     </Suspense>
   );
 };

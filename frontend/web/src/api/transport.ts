@@ -1,5 +1,6 @@
 /**
- * Pure HTTP transport abstraction (`TransportPort`) plus shared error/timeout primitives.
+ * Segregated transport capability ports (`JsonTransportPort`, `BinaryTransportPort`,
+ * `EventStreamPort`, `IconTransportPort`, `SseSessionBridge`) plus shared error/timeout primitives.
  */
 
 import type { AiDeltaEvent, AiProgressEvent, SseEnvelope } from "./types";
@@ -65,15 +66,59 @@ export interface SseSubscriptionOptions {
   onSessionExpired?: () => void;
 }
 
-export interface TransportPort {
+export interface JsonTransportPort {
   requestJson<T>(path: string, init?: TransportRequestInit): Promise<T>;
-  requestArrayBuffer?(path: string, init?: TransportRequestInit): Promise<ArrayBuffer>;
-  fetchIconDataUrl(assetPath: string): Promise<string | null>;
-  invalidateIcons?(): void;
-  subscribeEvents?(
+  getSessionToken?(): string;
+  tryRefreshSession?(signal?: AbortSignal): Promise<boolean>;
+}
+
+export interface BinaryTransportPort {
+  requestArrayBuffer(path: string, init?: TransportRequestInit): Promise<ArrayBuffer>;
+}
+
+export interface EventStreamPort {
+  subscribeEvents(
     onEvent: (envelope: SseEnvelope) => void,
     options?: SseSubscriptionOptions
   ): () => void;
+}
+
+export interface IconTransportPort {
+  fetchIconDataUrl(assetPath: string): Promise<string | null>;
+  invalidateIcons?(): void;
+}
+
+/**
+ * Explicit narrow HTTP SSE session contract implemented by `HttpTransport` and consumed by
+ * `sseClient.ts` without runtime duck-typing. Intentionally omits `dispose()` so SSE cleanup
+ * can never terminate the shared transport's proactive session-refresh lifecycle (`S0-7`).
+ */
+export interface SseSessionBridge {
+  readonly baseUrl: string;
+  getSseHeaders(): Record<string, string>;
+  getSessionToken(): string;
+  updateSessionToken(token: string): void;
+  tryRefreshSession(signal?: AbortSignal): Promise<boolean>;
+}
+
+export type TransportPort = JsonTransportPort &
+  Partial<BinaryTransportPort> &
+  Partial<IconTransportPort> &
+  Partial<EventStreamPort>;
+
+export function requireBinaryTransport(
+  transport: JsonTransportPort & Partial<BinaryTransportPort>,
+  binary?: BinaryTransportPort,
+  message = "Binary transport is unsupported"
+): BinaryTransportPort {
+  if (binary) return binary;
+  const requestArrayBuffer = transport.requestArrayBuffer;
+  if (typeof requestArrayBuffer === "function") {
+    return {
+      requestArrayBuffer: (path, init) => requestArrayBuffer.call(transport, path, init)
+    };
+  }
+  throw new ApiClientError(501, "TRANSPORT_BINARY_UNSUPPORTED", message);
 }
 
 export const docUrl = (docId: string, sub = "") =>
@@ -110,7 +155,7 @@ export function createIconCache(loader: (cleanedPath: string) => Promise<string 
 }
 
 export const postJson = <T>(
-  transport: TransportPort,
+  transport: JsonTransportPort,
   path: string,
   body?: unknown,
   init?: TransportRequestInit

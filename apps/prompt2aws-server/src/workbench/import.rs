@@ -1,7 +1,5 @@
 //! YAML/JSON document import and Draw.io XML preview import routes.
 
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::Json;
 use p2a_application::{DrawioImportOptions, ImportYamlOrJsonRequest};
@@ -9,20 +7,19 @@ use p2a_ports::ApprovalActor;
 
 use crate::dto::{ApiError, ImportDrawioRequestDto, ImportYamlRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 /// `POST /api/v1/documents/import-yaml` — Parses, validates (with live catalog), and optionally saves a `.p2a.yaml`/`.p2a.json` payload.
 pub async fn import_yaml_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     Json(req): Json<ImportYamlRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let outcome = tokio::task::spawn_blocking(move || {
-        let ws = services.workspace();
-        let outcome = services.samples.import_yaml_or_json(
-            Some(&ws),
+        let outcome = services.document_commands().import_yaml_or_json(
             ImportYamlOrJsonRequest {
                 content: req.content,
                 format: req.format,
@@ -33,7 +30,7 @@ pub async fn import_yaml_handler(
             now,
         )?;
         if let Some(ref sum) = outcome.summary {
-            state_blocking.record_internal_doc_revision(&sum.id, sum.document_revision);
+            sse_blocking.record_internal_doc_revision(&sum.id, sum.document_revision);
         }
         Ok::<_, p2a_application::ApplicationError>(outcome)
     })
@@ -42,7 +39,7 @@ pub async fn import_yaml_handler(
     .map_err(ApiError::from_app)?;
 
     if let Some(ref sum) = outcome.summary {
-        state.emit_event(
+        sse_hub.emit_event(
             "document_imported",
             serde_json::json!({ "document_id": sum.id, "revision": sum.document_revision }),
         );
@@ -61,12 +58,12 @@ pub async fn import_yaml_handler(
 
 /// `POST /api/v1/import/drawio` — Parses a Draw.io `mxfile` XML payload into a preview document with fidelity/opaque warnings.
 pub async fn import_drawio_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<ImportDrawioRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let imported = tokio::task::spawn_blocking(move || {
-        services.import_drawio_preview(
+        services.render_export().import_drawio_preview(
             req.xml.as_bytes(),
             &DrawioImportOptions {
                 document_id: req

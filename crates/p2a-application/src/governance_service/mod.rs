@@ -6,42 +6,33 @@
 
 mod preview;
 
-use std::collections::BTreeMap;
-
 use p2a_catalog::CatalogRegistry;
 use p2a_drift::{
     compare_diagram_with_source, normalize_document_to_source_graph, propose_diagram_to_iac_patch,
     propose_source_to_diagram_patch, ArchitectureSourceKind, DiagramToIacProposal, DriftReport,
     SourceOfTruthPolicy, SourceToDiagramProposal,
 };
-use p2a_iac::{
-    import_cloudformation_template, import_terraform_hcl, import_terraform_json,
-    validate_hcl_files, HclValidationReport, IacImportPreview,
-};
-use p2a_layout::LayoutResult;
-use p2a_ports::{
-    CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
-    NeverCancelled,
-};
-use p2a_schema::patch::TopologyPatch;
-use p2a_schema::{ArchitectureDocument, ValidationReport};
-use p2a_validator::{ArchitectureValidator, ValidatorOptions};
+use p2a_iac::IacImportPreview;
+use p2a_ports::CancellationCheck;
+use p2a_schema::patch::{PatchActor, TopologyPatch};
+use p2a_schema::ArchitectureDocument;
 use p2a_well_architected::{
-    evaluate_guardrails, render_review_markdown, review_architecture, ArchitectureReviewReport,
-    AutoFixPlan, PolicyWaiver,
+    evaluate_guardrails, evaluate_guardrails_with_catalog, render_review_markdown,
+    review_architecture, review_architecture_with_catalog, ArchitectureReviewReport, AutoFixPlan,
+    PolicyWaiver,
 };
 use serde::{Deserialize, Serialize};
 
 use self::preview::{
     preview_finding_autofix_impl, preview_patch_guardrails_impl, review_opts_from_eval,
 };
+use crate::iac_service::parse_iac_preview;
+pub use crate::iac_service::{IacImportPreviewBundle, MAX_IAC_PREVIEW_BYTES};
 use crate::pricing_service::{
     estimate_architecture_cost_offline, evaluate_budget_against_pricing, BudgetEstimateEvaluation,
     CostDeltaReport, PricingReport,
 };
-use crate::render_export_service::{
-    LayoutService, RenderArchitectureRequest, RenderArchitectureResult,
-};
+use crate::render_export::RenderArchitectureResult;
 use crate::workspace_policy::resolve_effective_monthly_budget_usd;
 use crate::ApplicationError;
 
@@ -102,16 +93,59 @@ pub struct SourceComparisonBundle {
     pub diagram_to_iac_proposal: DiagramToIacProposal,
 }
 
-/// Maximum IaC preview input or serialized preview payload size (2 MiB, `WLP-4`).
-pub const MAX_IAC_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+/// Request bundle for [`ArchitectureGovernanceService::review_document_with_budget_policy`].
+#[derive(Debug, Clone)]
+pub struct ReviewDocumentRequest<'a> {
+    pub doc: &'a ArchitectureDocument,
+    pub policy_budget_usd: Option<f64>,
+    pub request_budget_usd: Option<f64>,
+    pub waivers: Vec<PolicyWaiver>,
+    pub now_epoch_secs: u64,
+    pub strict_guardrails: bool,
+    pub include_not_applicable: bool,
+}
 
-/// Best-effort IaC import preview bundled with validation and optional page layouts (`WLP-4`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IacImportPreviewBundle {
-    pub preview: IacImportPreview,
-    pub validation: ValidationReport,
-    pub page_layouts: Vec<LayoutResult>,
-    pub layout_unavailable_reason: Option<String>,
+/// Request bundle for [`ArchitectureGovernanceService::preview_patch_guardrails_with_catalog`].
+#[derive(Debug, Clone)]
+pub struct PreviewPatchGuardrailsRequest<'a> {
+    pub current_doc: &'a ArchitectureDocument,
+    pub patch: &'a TopologyPatch,
+    pub policy_budget_usd: Option<f64>,
+    pub request_budget_usd: Option<f64>,
+    pub waivers: Vec<PolicyWaiver>,
+    pub now_epoch_secs: u64,
+}
+
+/// Request bundle for [`ArchitectureGovernanceService::preview_finding_autofix_with_budget_policy`].
+pub struct FindingAutoFixRequest<'a> {
+    pub doc: &'a ArchitectureDocument,
+    pub registry: &'a CatalogRegistry,
+    pub finding_id: &'a str,
+    pub policy_budget_usd: Option<f64>,
+    pub request_budget_usd: Option<f64>,
+    pub now_epoch_secs: u64,
+    pub cancel: &'a dyn CancellationCheck,
+}
+
+impl std::fmt::Debug for FindingAutoFixRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FindingAutoFixRequest")
+            .field("finding_id", &self.finding_id)
+            .field("now_epoch_secs", &self.now_epoch_secs)
+            .finish()
+    }
+}
+
+/// Request bundle for [`ArchitectureGovernanceService::compare_diagram_against_iac_with_actor`].
+#[derive(Debug, Clone)]
+pub struct CompareDiagramIacRequest<'a> {
+    pub diagram_doc: &'a ArchitectureDocument,
+    pub source_kind: &'a str,
+    pub source_id: &'a str,
+    pub content: &'a str,
+    pub policy: SourceOfTruthPolicy,
+    pub observed_at: &'a str,
+    pub actor: PatchActor,
 }
 
 /// Stateless pure-core application service orchestrating Well-Architected, IaC, and Drift use cases.
@@ -133,47 +167,58 @@ impl ArchitectureGovernanceService {
         strict_guardrails: bool,
         include_not_applicable: bool,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
-        self.review_document_with_budget_policy(
+        self.review_document_with_budget_policy(ReviewDocumentRequest {
             doc,
-            None,
-            monthly_budget_usd,
+            policy_budget_usd: None,
+            request_budget_usd: monthly_budget_usd,
             waivers,
             now_epoch_secs,
             strict_guardrails,
             include_not_applicable,
-        )
+        })
     }
 
     /// Runs offline pricing + 6-pillar Well-Architected & Guardrails review tightening `request_budget_usd`
     /// against `policy_budget_usd` via the shared `CORE-P1-5` monthly estimate ceiling contract.
-    #[allow(clippy::too_many_arguments)]
     pub fn review_document_with_budget_policy(
         &self,
-        doc: &ArchitectureDocument,
-        policy_budget_usd: Option<f64>,
-        request_budget_usd: Option<f64>,
-        waivers: Vec<PolicyWaiver>,
-        now_epoch_secs: u64,
-        strict_guardrails: bool,
-        include_not_applicable: bool,
+        req: ReviewDocumentRequest<'_>,
+    ) -> Result<ArchitectureReviewBundle, ApplicationError> {
+        self.review_document_inner(None, req)
+    }
+
+    /// Runs offline pricing + 6-pillar review using an injected [`CatalogRegistry`] snapshot (`S3-1`).
+    pub fn review_document_with_catalog(
+        &self,
+        registry: &CatalogRegistry,
+        req: ReviewDocumentRequest<'_>,
+    ) -> Result<ArchitectureReviewBundle, ApplicationError> {
+        self.review_document_inner(Some(registry), req)
+    }
+
+    fn review_document_inner(
+        &self,
+        registry: Option<&CatalogRegistry>,
+        req: ReviewDocumentRequest<'_>,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
         let eff_budget =
-            resolve_effective_monthly_budget_usd(policy_budget_usd, request_budget_usd)?;
-        let pricing = estimate_architecture_cost_offline(doc, None)?;
+            resolve_effective_monthly_budget_usd(req.policy_budget_usd, req.request_budget_usd)?;
+        let pricing = estimate_architecture_cost_offline(req.doc, None)?;
         let budget_evaluation = evaluate_budget_against_pricing(&pricing, eff_budget);
         let opts = review_opts_from_eval(
-            now_epoch_secs,
+            req.now_epoch_secs,
             eff_budget,
             &pricing,
             &budget_evaluation,
-            waivers,
-            include_not_applicable,
-            strict_guardrails,
+            req.waivers,
+            req.include_not_applicable,
+            req.strict_guardrails,
         );
-        let review = if strict_guardrails {
-            evaluate_guardrails(doc, opts)?
-        } else {
-            review_architecture(doc, &opts)?
+        let review = match (req.strict_guardrails, registry) {
+            (true, Some(reg)) => evaluate_guardrails_with_catalog(req.doc, opts, reg)?,
+            (true, None) => evaluate_guardrails(req.doc, opts)?,
+            (false, Some(reg)) => review_architecture_with_catalog(req.doc, &opts, reg)?,
+            (false, None) => review_architecture(req.doc, &opts)?,
         };
         let markdown_report = render_review_markdown(&review);
         Ok(ArchitectureReviewBundle {
@@ -220,6 +265,24 @@ impl ArchitectureGovernanceService {
             request_budget_usd,
             waivers,
             now_epoch_secs,
+            None,
+        )
+    }
+
+    /// Patch guardrail preview using an injected [`CatalogRegistry`] snapshot (`S3-1`).
+    pub fn preview_patch_guardrails_with_catalog(
+        &self,
+        registry: &CatalogRegistry,
+        req: PreviewPatchGuardrailsRequest<'_>,
+    ) -> Result<PatchGuardrailPreview, ApplicationError> {
+        preview_patch_guardrails_impl(
+            req.current_doc,
+            req.patch,
+            req.policy_budget_usd,
+            req.request_budget_usd,
+            req.waivers,
+            req.now_epoch_secs,
+            Some(registry),
         )
     }
 
@@ -233,162 +296,31 @@ impl ArchitectureGovernanceService {
         now_epoch_secs: u64,
         cancel: &dyn CancellationCheck,
     ) -> Result<FindingAutoFixPreview, ApplicationError> {
-        self.preview_finding_autofix_with_budget_policy(
+        self.preview_finding_autofix_with_budget_policy(FindingAutoFixRequest {
             doc,
             registry,
             finding_id,
-            None,
-            monthly_budget_usd,
+            policy_budget_usd: None,
+            request_budget_usd: monthly_budget_usd,
             now_epoch_secs,
             cancel,
-        )
+        })
     }
 
     /// 1-click Auto-Fix preview tightening `request_budget_usd` against `policy_budget_usd` (`CORE-P1-5`).
-    #[allow(clippy::too_many_arguments)]
     pub fn preview_finding_autofix_with_budget_policy(
         &self,
-        doc: &ArchitectureDocument,
-        registry: &CatalogRegistry,
-        finding_id: &str,
-        policy_budget_usd: Option<f64>,
-        request_budget_usd: Option<f64>,
-        now_epoch_secs: u64,
-        cancel: &dyn CancellationCheck,
+        req: FindingAutoFixRequest<'_>,
     ) -> Result<FindingAutoFixPreview, ApplicationError> {
         preview_finding_autofix_impl(
-            doc,
-            registry,
-            finding_id,
-            policy_budget_usd,
-            request_budget_usd,
-            now_epoch_secs,
-            cancel,
+            req.doc,
+            req.registry,
+            req.finding_id,
+            req.policy_budget_usd,
+            req.request_budget_usd,
+            req.now_epoch_secs,
+            req.cancel,
         )
-    }
-
-    /// Validates Terraform `.tf` files offline using pure HCL parser & static security checks.
-    pub fn validate_iac_offline(&self, files: &BTreeMap<String, String>) -> HclValidationReport {
-        validate_hcl_files(files)
-    }
-
-    /// Runs offline validation followed by an optional sandboxed external CLI validator port.
-    pub fn validate_iac_with_cli(
-        &self,
-        files: &BTreeMap<String, String>,
-        cli_validator: &dyn IacCliValidatorPort,
-    ) -> Result<(HclValidationReport, IacCliValidationOutcome), ApplicationError> {
-        self.validate_iac_with_cli_cancellable(files, cli_validator, &NeverCancelled)
-    }
-
-    /// Cancellable variant running mandatory offline static HCL security validation BEFORE
-    /// invoking the sandboxed external CLI validator port (`P1-2`).
-    pub fn validate_iac_with_cli_cancellable(
-        &self,
-        files: &BTreeMap<String, String>,
-        cli_validator: &dyn IacCliValidatorPort,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<(HclValidationReport, IacCliValidationOutcome), ApplicationError> {
-        let offline = validate_hcl_files(files);
-        if !offline.valid {
-            return Err(ApplicationError::InvalidInput {
-                code: "IAC_OFFLINE_VALIDATION_FAILED",
-                message: format!(
-                    "offline HCL validation failed with {} error(s); CLI skipped",
-                    offline.error_count()
-                ),
-            });
-        }
-        let outcome = cli_validator.validate_hcl(
-            &IacCliValidationRequest {
-                files: files.clone(),
-                ..Default::default()
-            },
-            cancel,
-        )?;
-        Ok((offline, outcome))
-    }
-
-    /// Imports Terraform HCL, Terraform JSON (`show -json`), or CloudFormation/CDK template as preview.
-    pub fn import_iac_preview(
-        &self,
-        source_kind: &str,
-        source_id: &str,
-        content: &str,
-    ) -> Result<IacImportPreview, ApplicationError> {
-        match source_kind.trim().to_ascii_lowercase().as_str() {
-            "terraform" | "terraform_hcl" | "terraform_source" | "hcl" => {
-                let mut files = BTreeMap::new();
-                files.insert(format!("{source_id}.tf"), content.to_string());
-                Ok(import_terraform_hcl(source_id, &files))
-            }
-            "terraform_json" | "tfjson" | "terraform_state" | "terraform_plan" => {
-                Ok(import_terraform_json(source_id, content)?)
-            }
-            "cloudformation" | "cfn" | "cdk" | "cdk_cloudformation" => {
-                Ok(import_cloudformation_template(source_id, content)?)
-            }
-            other => Err(ApplicationError::InvalidInput {
-                code: "IAC_UNSUPPORTED_SOURCE_KIND",
-                message: format!(
-                    "unsupported IaC source kind '{other}' (expected terraform|tfjson|cloudformation)"
-                ),
-            }),
-        }
-    }
-
-    /// Imports an IaC payload as a non-mutating preview and computes best-effort `page_layouts` (`WLP-4`).
-    pub fn import_iac_preview_with_layout(
-        &self,
-        catalog: &CatalogRegistry,
-        source_kind: &str,
-        source_id: &str,
-        content: &str,
-        cancel: &dyn CancellationCheck,
-    ) -> Result<IacImportPreviewBundle, ApplicationError> {
-        if content.len() > MAX_IAC_PREVIEW_BYTES {
-            return Err(ApplicationError::InvalidInput {
-                code: "PREVIEW_SIZE_LIMIT_EXCEEDED",
-                message: format!(
-                    "IaC preview input exceeds {} byte limit",
-                    MAX_IAC_PREVIEW_BYTES
-                ),
-            });
-        }
-        let preview = self.import_iac_preview(source_kind, source_id, content)?;
-        let render = LayoutService::new(catalog).render_architecture_cancellable(
-            &preview.document,
-            &RenderArchitectureRequest::default(),
-            cancel,
-        );
-        let (validation, page_layouts, layout_unavailable_reason) = match render {
-            Ok(res) => (res.validation, res.layouts, None),
-            Err(ApplicationError::ValidationBlocked { report }) => {
-                let err_count = report.errors().count();
-                (
-                    report,
-                    Vec::new(),
-                    Some(format!(
-                        "VALIDATION_BLOCKED: {err_count} blocking validation error(s)"
-                    )),
-                )
-            }
-            Err(err) => {
-                let validation = ArchitectureValidator::new(catalog)
-                    .validate(&preview.document, ValidatorOptions::default());
-                (
-                    validation,
-                    Vec::new(),
-                    Some(format!("{}: {err}", err.error_code())),
-                )
-            }
-        };
-        Ok(IacImportPreviewBundle {
-            preview,
-            validation,
-            page_layouts,
-            layout_unavailable_reason,
-        })
     }
 
     /// Compares a canonical diagram against an external IaC source and returns DriftReport + bidirectional sync proposals.
@@ -401,7 +333,23 @@ impl ArchitectureGovernanceService {
         policy: SourceOfTruthPolicy,
         observed_at: &str,
     ) -> Result<SourceComparisonBundle, ApplicationError> {
-        let import_preview = self.import_iac_preview(source_kind, source_id, content)?;
+        self.compare_diagram_against_iac_with_actor(CompareDiagramIacRequest {
+            diagram_doc,
+            source_kind,
+            source_id,
+            content,
+            policy,
+            observed_at,
+            actor: PatchActor::Cli,
+        })
+    }
+
+    /// Compares a canonical diagram against an external IaC source using explicit `PatchActor` provenance.
+    pub fn compare_diagram_against_iac_with_actor(
+        &self,
+        req: CompareDiagramIacRequest<'_>,
+    ) -> Result<SourceComparisonBundle, ApplicationError> {
+        let import_preview = parse_iac_preview(req.source_kind, req.source_id, req.content)?;
         let kind_enum = match import_preview.source_kind.as_str() {
             "terraform_state_plan_json" => ArchitectureSourceKind::TerraformState,
             "cdk_cloudformation" => ArchitectureSourceKind::CdkCloudFormation,
@@ -411,14 +359,18 @@ impl ArchitectureGovernanceService {
         let src_graph = normalize_document_to_source_graph(
             &import_preview.document,
             kind_enum,
-            source_id,
-            observed_at,
+            req.source_id,
+            req.observed_at,
         )?;
-        let drift = compare_diagram_with_source(diagram_doc, &src_graph, policy)?;
-        let source_to_diagram_proposal =
-            propose_source_to_diagram_patch(diagram_doc, &import_preview.document, &drift)?;
+        let drift = compare_diagram_with_source(req.diagram_doc, &src_graph, req.policy)?;
+        let source_to_diagram_proposal = propose_source_to_diagram_patch(
+            req.diagram_doc,
+            &import_preview.document,
+            &drift,
+            req.actor,
+        )?;
         let diagram_to_iac_proposal =
-            propose_diagram_to_iac_patch(&import_preview.document, diagram_doc)?;
+            propose_diagram_to_iac_patch(&import_preview.document, req.diagram_doc)?;
         Ok(SourceComparisonBundle {
             import_preview,
             drift,

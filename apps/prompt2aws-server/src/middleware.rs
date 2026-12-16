@@ -1,6 +1,5 @@
 //! Security middleware enforcing `Host`, `Origin`, and constant-time `X-P2A-Token` (`AGENTS.md` §15.2).
 
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
@@ -8,40 +7,55 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use p2a_application::AuthModelFacade;
+use p2a_ports::EntropySourcePort;
+use zeroize::Zeroize;
+
 use crate::dto::ApiError;
-use crate::state::{ServerState, SessionTokenCheck};
+use crate::state::{SessionAuthState, SessionTokenCheck};
 
 pub const TOKEN_HEADER_NAME: &str = "x-p2a-token";
 pub const MCP_TOKEN_HEADER_NAME: &str = "x-p2a-mcp-token";
 pub const ROTATED_TOKEN_HEADER_NAME: &str = "x-p2a-session-rotated";
 pub const ROTATED_TOKEN_WIRE_NAME: &str = "X-P2A-Session-Rotated";
 
-/// Generates a 256-bit cryptographically random session token encoded as lowercase hex.
-///
-/// Hard-fails if the OS CSPRNG is unavailable — zero predictable fallback (`P0-1`, `P0-4`).
-pub fn generate_session_token() -> Result<String, String> {
+fn generate_256bit_hex_with(
+    entropy: &dyn EntropySourcePort,
+    label: &str,
+) -> Result<String, String> {
+    let mut hi = entropy
+        .random_nonce_128()
+        .map_err(|err| format!("CSPRNG failed while generating {label}: {err}"))?;
+    let mut lo = entropy
+        .random_nonce_128()
+        .map_err(|err| format!("CSPRNG failed while generating {label}: {err}"))?;
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| format!("OS CSPRNG failed while generating local session token: {err}"))?;
-    Ok(hex::encode(bytes))
+    bytes[..16].copy_from_slice(&hi);
+    bytes[16..].copy_from_slice(&lo);
+    hi.zeroize();
+    lo.zeroize();
+    let encoded = hex::encode(bytes);
+    bytes.zeroize();
+    Ok(encoded)
 }
 
-/// Generates a dedicated 256-bit cryptographically random `mcp_http_token` encoded as lowercase hex.
+/// Generates a 256-bit cryptographically random session token via injected [`EntropySourcePort`].
 ///
-/// Strictly isolated from `WebUser` `session_token`; hard-fails on OS CSPRNG unavailability (`ADR-020`).
-pub fn generate_mcp_http_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| format!("OS CSPRNG failed while generating MCP HTTP token: {err}"))?;
-    Ok(hex::encode(bytes))
+/// Hard-fails if the OS CSPRNG is unavailable — zero predictable fallback (`P0-1`, `P0-4`, `S2-5`).
+pub fn generate_session_token_with(entropy: &dyn EntropySourcePort) -> Result<String, String> {
+    generate_256bit_hex_with(entropy, "local session token")
 }
 
-/// Generates a 128-bit cryptographically random nonce encoded as lowercase hex.
-pub fn generate_random_nonce() -> Result<String, String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| format!("OS CSPRNG failed while generating approval nonce: {err}"))?;
-    Ok(hex::encode(bytes))
+/// Generates a dedicated 256-bit cryptographically random `mcp_http_token` via injected [`EntropySourcePort`].
+pub fn generate_mcp_http_token_with(entropy: &dyn EntropySourcePort) -> Result<String, String> {
+    generate_256bit_hex_with(entropy, "MCP HTTP token")
+}
+
+/// Generates a 256-bit random token via [`AuthModelFacade::random_nonce_hex`].
+pub fn generate_token_256_from_auth(auth: &AuthModelFacade<'_>) -> Result<String, String> {
+    let a = auth.random_nonce_hex().map_err(|err| err.to_string())?;
+    let b = auth.random_nonce_hex().map_err(|err| err.to_string())?;
+    Ok(format!("{a}{b}"))
 }
 
 /// Constant-time byte comparison to prevent timing side-channels on `X-P2A-Token`.
@@ -198,7 +212,7 @@ pub async fn host_guard(req: Request, next: Next) -> Response {
 
 /// Axum middleware applied to all `/api/v1/*` routes.
 pub async fn security_guard(
-    State(state): State<Arc<ServerState>>,
+    State(session_auth): State<SessionAuthState>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -257,7 +271,7 @@ pub async fn security_guard(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let rotated_token = match state.verify_session_token_with_kind(provided, now) {
+    let rotated_token = match session_auth.verify_session_token_with_kind(provided, now) {
         SessionTokenCheck::Invalid => {
             return ApiError::new(
                 StatusCode::UNAUTHORIZED,
@@ -269,7 +283,7 @@ pub async fn security_guard(
         }
         SessionTokenCheck::Active { near_expiry: false } => None,
         SessionTokenCheck::Active { near_expiry: true } => {
-            match state.maybe_rotate_near_expiry(provided, now) {
+            match session_auth.maybe_rotate_near_expiry(provided, now) {
                 Ok(tok) => tok,
                 Err(err) => {
                     return ApiError::new(

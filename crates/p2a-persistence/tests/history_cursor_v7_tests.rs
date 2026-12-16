@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use p2a_persistence::{SqliteRepository, CURRENT_DB_MIGRATION_VERSION};
 use p2a_ports::{
-    AuditEventRecord, DocumentHistoryCursor, DocumentRepository, DocumentVersionRecord,
-    PortErrorCategory, VersionRepository, MAX_REDO_STACK,
+    AuditEventRecord, DocumentHistoryCursor, DocumentVersionRecord, DocumentWritePort,
+    HistoryCursorPort, PortErrorCategory, MAX_REDO_STACK,
 };
 use p2a_schema::{canonicalize_document, parse_yaml};
 
@@ -117,7 +117,7 @@ fn history_cursor_clamps_redo_stack_at_max_and_enforces_cas() {
     doc.meta.id = "doc_cursor_cap".to_string();
 
     assert!(repo
-        .commit_document_change_atomic(
+        .commit_atomic(
             &doc,
             None,
             Some(&DocumentVersionRecord {

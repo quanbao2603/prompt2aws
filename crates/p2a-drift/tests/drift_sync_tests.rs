@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 
 use p2a_drift::{
     compare_diagram_with_source, normalize_document_to_source_graph, propose_diagram_to_iac_patch,
-    propose_source_to_diagram_patch, ArchitectureSourceKind, DriftKind, SourceOfTruthPolicy,
+    propose_source_to_diagram_patch, ArchitectureSourceKind, DriftKind, IacPatchOperation,
+    PatchActor, SourceOfTruthPolicy,
 };
 use p2a_iac::import_terraform_hcl;
 use p2a_schema::layout::NodeLayoutOverride;
+use p2a_schema::model::{CatalogEntryKind, CatalogRef, Node, NodeKind};
 use p2a_schema::parse_yaml;
 use serde_json::json;
 
@@ -124,9 +126,11 @@ resource "aws_lambda_function" "worker" {
     assert_eq!(drift.stale_candidates, vec!["tf_aws_s3_bucket_logs"]);
 
     // Source -> Diagram proposal MUST NOT delete stale candidates and MUST preserve layout pins!
-    let sync_prop = propose_source_to_diagram_patch(&diagram, &source_doc, &drift)
-        .ok()
-        .unwrap_or_else(|| unreachable!());
+    let sync_prop =
+        propose_source_to_diagram_patch(&diagram, &source_doc, &drift, PatchActor::Canvas)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(sync_prop.topology_patch.source.actor, PatchActor::Canvas);
     assert!(sync_prop.requires_approval);
     assert!(sync_prop.layout_pins_preserved);
     assert_eq!(
@@ -187,4 +191,110 @@ fn drift_error_exposes_stable_codes_and_non_retryable_classification() {
         assert!(!err.is_retryable());
         assert!(err.to_string().contains(expected_code));
     }
+}
+
+#[test]
+fn diagram_to_iac_infers_amazon_s3_via_p2a_iac_handles_unmapped_and_preserves_patch_actor() {
+    let base = parse_yaml(GOLDEN_SHORTHAND)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let mut with_s3_and_unmapped = base.clone();
+
+    with_s3_and_unmapped.pages[0].topology.nodes.push(Node {
+        id: "bucket_raw_slug".to_string(),
+        kind: NodeKind::Service,
+        label: "Assets S3".to_string(),
+        subtitle: None,
+        parent: None,
+        catalog_ref: Some(CatalogRef {
+            catalog_id: "aws-icons".to_string(),
+            entry_id: "service:storage:amazon-simple-storage-service".to_string(),
+            kind: CatalogEntryKind::Service,
+            category: Some("storage".to_string()),
+            slug: "amazon-s3".to_string(),
+            asset: None,
+            service_entry_id: None,
+            aliases: Vec::new(),
+            catalog_content_hash: None,
+        }),
+        icon_ref: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        pricing: None,
+        simulation: None,
+        aws_ref: None,
+        custom_data: BTreeMap::new(),
+    });
+    with_s3_and_unmapped.pages[0].topology.nodes.push(Node {
+        id: "mystery_node".to_string(),
+        kind: NodeKind::Service,
+        label: "Custom Widget".to_string(),
+        subtitle: None,
+        parent: None,
+        catalog_ref: Some(CatalogRef {
+            catalog_id: "aws-icons".to_string(),
+            entry_id: "service:other:custom-widget".to_string(),
+            kind: CatalogEntryKind::Service,
+            category: Some("other".to_string()),
+            slug: "custom-widget".to_string(),
+            asset: None,
+            service_entry_id: None,
+            aliases: Vec::new(),
+            catalog_content_hash: None,
+        }),
+        icon_ref: None,
+        metadata: BTreeMap::new(),
+        iac: None,
+        pricing: None,
+        simulation: None,
+        aws_ref: None,
+        custom_data: BTreeMap::new(),
+    });
+
+    let prop = propose_diagram_to_iac_patch(&base, &with_s3_and_unmapped)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    assert!(
+        prop.operations.iter().any(|op| matches!(
+            op,
+            IacPatchOperation::AddResource { resource_type, element_id, .. }
+                if element_id == "bucket_raw_slug" && resource_type == "aws_s3_bucket"
+        )),
+        "expected amazon-s3 to infer aws_s3_bucket, ops={:?}",
+        prop.operations
+    );
+    assert!(
+        !prop
+            .proposed_hcl_preview
+            .contains("aws_simple_storage_service")
+            && !prop.proposed_hcl_preview.contains("aws_custom_widget"),
+        "unexpected naive TF guess in HCL preview: {}",
+        prop.proposed_hcl_preview
+    );
+    assert!(
+        prop.proposed_hcl_preview
+            .contains("# UNMAPPED (mystery_node)"),
+        "expected unmapped note for mystery_node: {}",
+        prop.proposed_hcl_preview
+    );
+
+    // Explicit PatchActor preservation (McpAgent / User).
+    let src_graph = normalize_document_to_source_graph(
+        &with_s3_and_unmapped,
+        ArchitectureSourceKind::TerraformSource,
+        "repo-s3",
+        "2026-12-16T00:00:00Z",
+    )
+    .ok()
+    .unwrap_or_else(|| unreachable!());
+    let drift =
+        compare_diagram_with_source(&base, &src_graph, SourceOfTruthPolicy::ManualApprovalMerge)
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    let mcp_actor = PatchActor::McpAgent("claude-desktop".to_string());
+    let mcp_prop =
+        propose_source_to_diagram_patch(&base, &with_s3_and_unmapped, &drift, mcp_actor.clone())
+            .ok()
+            .unwrap_or_else(|| unreachable!());
+    assert_eq!(mcp_prop.topology_patch.source.actor, mcp_actor);
 }

@@ -123,6 +123,7 @@ fn cli0_global_flags_work_before_and_after_subcommands_and_respect_precedence() 
     .unwrap_or_else(|| unreachable!());
     let events = container
         .services
+        .workspace_policy()
         .list_audit_events(None, 10)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -560,6 +561,7 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     assert!(!empty_ws.join(".prompt2aws").exists());
     let empty_docs = ro_empty
         .services()
+        .document_queries()
         .list_documents()
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -585,6 +587,7 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     doc.meta.id = "wal-visible-doc".to_string();
     assert!(writer
         .services
+        .document_commands()
         .save_document(
             None,
             &doc,
@@ -610,6 +613,7 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     assert!(ro_live.is_db_ready());
     let listed = ro_live
         .services()
+        .document_queries()
         .list_documents()
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -617,6 +621,7 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
     // Attempting a write via ReadExisting fails cleanly.
     assert!(ro_live
         .services()
+        .document_commands()
         .save_document(
             None,
             &doc,

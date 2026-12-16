@@ -1,16 +1,16 @@
 //! `docs show`, `docs reset-sample`, `docs list` (paged), and `docs audit` (filtered) helpers (`C-P1-3`).
 
 use clap::{Args, ValueEnum};
-use p2a_application::SampleDocumentService;
+use p2a_application::{SampleDocumentService, SaveDocumentWithApprovalRequest};
 use p2a_ports::ApprovalActor;
 use p2a_schema::ArchitecturePage;
 
 use crate::commands::cli_config::SampleKeyArg;
 use crate::commands::docs_history::check_db_ready;
 use crate::commands::format_utils::format_utc_iso;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliWorkspaceReadAccess};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum DocSectionArg {
@@ -85,7 +85,7 @@ fn select_page<'a>(
 }
 
 pub fn run_docs_show(args: DocsShowArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!(
             "document '{}' not found",
@@ -93,8 +93,7 @@ pub fn run_docs_show(args: DocsShowArgs, global: &GlobalCliArgs) -> Result<(), C
         )));
     }
     let doc = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&args.id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{}' not found", args.id)))?;
@@ -202,7 +201,7 @@ pub fn run_docs_reset_sample(
     args: DocsResetSampleArgs,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!(
             "document '{}' not found",
@@ -210,8 +209,7 @@ pub fn run_docs_reset_sample(
         )));
     }
     let existing = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&args.id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{}' not found", args.id)))?;
@@ -236,18 +234,19 @@ pub fn run_docs_reset_sample(
     fresh.document_revision = args.expected_revision.saturating_add(1);
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let (summary, version) = runtime
-        .services
-        .save_document_with_approval(
-            Some(args.expected_revision),
-            &fresh,
-            &ApprovalActor::CliUser,
-            &format!("Reset document to sample ({})", args.sample.as_str()),
-            true,
-            None,
-            now,
-        )
+        .services()
+        .document_commands()
+        .save_document_with_approval(SaveDocumentWithApprovalRequest {
+            expected_revision: Some(args.expected_revision),
+            doc: &fresh,
+            actor: &ApprovalActor::CliUser,
+            summary: &format!("Reset document to sample ({})", args.sample.as_str()),
+            approve_destructive: true,
+            approval_token: None,
+            now_epoch_secs: now,
+        })
         .map_err(|err| CliFailure::from_application_error(&err))?;
 
     if args.json {
@@ -280,10 +279,9 @@ pub fn run_docs_list_paged(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     let all_docs = if check_db_ready(&ro)? {
-        ro.services
-            .workspace()
+        ro.workspace_read_services()
             .list_documents()
             .map_err(|err| CliFailure::from_application_error(&err))?
     } else {
@@ -321,7 +319,7 @@ pub fn run_docs_list_paged(
 }
 
 pub fn print_filtered_audit_events(
-    ro: &composition::CliRuntime,
+    ro: &dyn CliWorkspaceReadAccess,
     doc: Option<String>,
     actor: Option<String>,
     action: Option<String>,
@@ -329,7 +327,7 @@ pub fn print_filtered_audit_events(
     json: bool,
 ) -> Result<(), CliFailure> {
     let events = if check_db_ready(ro)? {
-        ro.services
+        ro.workspace_read_services()
             .list_audit_events(doc.as_deref(), 500)
             .map_err(|err| CliFailure::from_application_error(&err))?
     } else {

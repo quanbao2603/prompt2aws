@@ -20,8 +20,8 @@ use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
 use super::duplicate_plan::{apply_duplicate_plan, extract_duplicate_source};
-use super::{AtomicCommitSpec, WorkspaceDocumentService};
-use crate::render_export_service::{LayoutService, RenderArchitectureRequest};
+use super::{AtomicCommitSpec, CanvasEditService};
+use crate::render_export::{LayoutService, RenderArchitectureRequest};
 use crate::ApplicationError;
 
 fn default_offset() -> f64 {
@@ -111,7 +111,7 @@ pub struct DuplicateElementsResult {
     pub fidelity_warnings: Vec<String>,
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> CanvasEditService<'a> {
     /// Atomically duplicates selected elements (or pastes a canonical clipboard snapshot)
     /// onto `target_page_id`, preserving 100% of canonical fields and pinned coordinates in
     /// ONE single revision, version snapshot, and audit event (`F-R17-05`).
@@ -124,7 +124,9 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
         cancel: &dyn CancellationCheck,
     ) -> Result<DuplicateElementsResult, ApplicationError> {
-        let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
+        let _lease = self
+            .lifecycle
+            .acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
         if !req.offset_x.is_finite() || !req.offset_y.is_finite() {
             return Err(ApplicationError::InvalidInput {
                 code: "APP_INVALID_PIN_POSITION",
@@ -132,7 +134,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             });
         }
 
-        let (current, target_page_idx, target_page_id) = self.load_for_cas(
+        let (current, target_page_idx, target_page_id) = self.lifecycle.load_for_cas(
             document_id,
             req.expected_document_revision,
             req.target_page_id.as_deref(),
@@ -182,27 +184,29 @@ impl<'a> WorkspaceDocumentService<'a> {
         } else {
             format!("Duplicate {} element(s)", outcome.duplicated_ids.len())
         };
-        let parent_ver = self.latest_version_id(&next_doc.meta.id);
-        let (summary, version) = self.commit_document_atomic_with_audit(AtomicCommitSpec {
-            expected_revision: Some(req.expected_document_revision),
-            document: &next_doc,
-            actor,
-            summary: &summary_text,
-            parent_version_id: parent_ver,
-            audit_action: "duplicate_elements",
-            audit_details: serde_json::json!({
-                "request_id": req.request_id,
-                "source_page_id": req.source_page_id,
-                "target_page_id": target_page_id,
-                "duplicated_ids": outcome.duplicated_ids,
-                "duplicated_edge_ids": outcome.duplicated_edge_ids,
-                "fidelity_warnings_count": outcome.fidelity_warnings.len(),
-                "document_revision": next_doc.document_revision,
-                "topology_fingerprint": topology_fingerprint
-            }),
-            run_cas: None,
-            now_epoch_secs,
-        })?;
+        let parent_ver = self.lifecycle.latest_version_id(&next_doc.meta.id);
+        let (summary, version) =
+            self.lifecycle
+                .commit_document_atomic_with_audit(AtomicCommitSpec {
+                    expected_revision: Some(req.expected_document_revision),
+                    document: &next_doc,
+                    actor,
+                    summary: &summary_text,
+                    parent_version_id: parent_ver,
+                    audit_action: "duplicate_elements",
+                    audit_details: serde_json::json!({
+                        "request_id": req.request_id,
+                        "source_page_id": req.source_page_id,
+                        "target_page_id": target_page_id,
+                        "duplicated_ids": outcome.duplicated_ids,
+                        "duplicated_edge_ids": outcome.duplicated_edge_ids,
+                        "fidelity_warnings_count": outcome.fidelity_warnings.len(),
+                        "document_revision": next_doc.document_revision,
+                        "topology_fingerprint": topology_fingerprint
+                    }),
+                    run_cas: None,
+                    now_epoch_secs,
+                })?;
 
         Ok(DuplicateElementsResult {
             document: next_doc,

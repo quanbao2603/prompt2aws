@@ -10,8 +10,9 @@ use p2a_application::MCP_PROPOSAL_RUN_KIND;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::{ApprovalActor, RuntimeRunRecord};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
+use p2a_security::OsEntropySource;
 use prompt2aws_server::workbench::wal_watcher::{poll_wal_once, WalWatcherState};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -28,7 +29,7 @@ fn setup_server(tag: &str) -> (axum::Router, Arc<ServerState>, String, std::path
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let token = generate_session_token()
+    let token = generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let state = ServerState::new(container.services(), token.clone(), None);
@@ -91,8 +92,9 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
 
     // 1. Save pending proposal (with binding), rejectable proposal, expired proposal, and no-binding proposal.
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "mcp_p_valid".to_string(),
             document_id: doc.meta.id.clone(),
@@ -113,8 +115,9 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
         .is_ok());
 
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .records()
         .save_run(&RuntimeRunRecord {
             run_id: "mcp_p_reject".to_string(),
             document_id: doc.meta.id.clone(),
@@ -133,8 +136,9 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
         .is_ok());
 
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .records()
         .save_run(&RuntimeRunRecord {
             run_id: "mcp_p_expired".to_string(),
             document_id: doc.meta.id.clone(),
@@ -364,8 +368,8 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
     );
 
     let audit_events = state
-        .services
-        .workspace()
+        .app
+        .workspace_policy()
         .list_audit_events(Some("mcp_inbox_doc"), 20)
         .ok()
         .unwrap_or_default();
@@ -379,13 +383,16 @@ async fn mcp_inbox_preview_two_step_approve_reject_and_expired_flow() {
 #[tokio::test]
 async fn wal_watcher_captures_baseline_without_false_positives_and_emits_external_changes() {
     let (app, state, token, dir) = setup_server("wal");
-    let mut rx = state.events_tx.subscribe();
+    let mut rx = state.sse_hub.subscribe();
     let mut doc = create_sample_doc(&app, &token, "wal_doc_1", "WAL Base").await;
     while rx.try_recv().is_ok() {}
 
     // 1. Initial baseline poll MUST NOT emit any SSE events.
     let mut watcher = WalWatcherState::default();
-    let baseline_emitted = poll_wal_once(&state, &mut watcher).await.ok().unwrap_or(99);
+    let baseline_emitted = poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+        .await
+        .ok()
+        .unwrap_or(99);
     assert_eq!(baseline_emitted, 0);
     assert!(rx.try_recv().is_err(), "baseline poll must not emit events");
 
@@ -394,7 +401,8 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
     doc.document_revision = 1;
     doc.meta.title = "WAL External Edit".to_string();
     assert!(state
-        .services
+        .app
+        .document_commands()
         .save_document(
             Some(0),
             &doc,
@@ -407,8 +415,9 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
 
     let fp = fingerprint_topology(&doc).ok().unwrap_or_default();
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "mcp_wal_1".to_string(),
             document_id: doc.meta.id.clone(),
@@ -428,7 +437,10 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
         })
         .is_ok());
 
-    let emitted = poll_wal_once(&state, &mut watcher).await.ok().unwrap_or(0);
+    let emitted = poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+        .await
+        .ok()
+        .unwrap_or(0);
     assert_eq!(emitted, 2);
 
     let mut seen_doc = false;
@@ -458,7 +470,8 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
     // 3. Self-echo suppression: internal HTTP revision recorded -> wal_watcher skips emitting external_doc_updated.
     doc.document_revision = 2;
     assert!(state
-        .services
+        .app
+        .document_commands()
         .save_document(
             Some(1),
             &doc,
@@ -468,8 +481,11 @@ async fn wal_watcher_captures_baseline_without_false_positives_and_emits_externa
             now + 1,
         )
         .is_ok());
-    state.record_internal_doc_revision("wal_doc_1", 2);
-    let self_echo = poll_wal_once(&state, &mut watcher).await.ok().unwrap_or(99);
+    state.sse_hub.record_internal_doc_revision("wal_doc_1", 2);
+    let self_echo = poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+        .await
+        .ok()
+        .unwrap_or(99);
     assert_eq!(self_echo, 0);
     assert!(
         rx.try_recv().is_err(),
@@ -494,7 +510,7 @@ impl FailingDocRepo {
     }
 }
 
-impl p2a_ports::DocumentRepository for FailingDocRepo {
+impl p2a_ports::DocumentReadPort for FailingDocRepo {
     fn get_document(
         &self,
         _id: &str,
@@ -502,68 +518,7 @@ impl p2a_ports::DocumentRepository for FailingDocRepo {
         Err(self.simulated_err())
     }
 
-    fn save_document(
-        &self,
-        _expected_revision: Option<u64>,
-        _doc: &ArchitectureDocument,
-        _updated_at_epoch_secs: u64,
-    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
-    fn commit_document_change_atomic(
-        &self,
-        _doc: &ArchitectureDocument,
-        _expected_rev: Option<u64>,
-        _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
-        _audit_event: Option<&p2a_ports::AuditEventRecord>,
-        _run_cas: Option<(&str, &str, &str, u64)>,
-    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
     fn list_documents(&self) -> Result<Vec<p2a_ports::DocumentSummary>, p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
-    fn delete_document(
-        &self,
-        _expected_revision: u64,
-        _id: &str,
-    ) -> Result<(), p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        _doc: &ArchitectureDocument,
-        _expected_rev: Option<u64>,
-        _version_snapshot: Option<&p2a_ports::DocumentVersionRecord>,
-        _audit_event: Option<&p2a_ports::AuditEventRecord>,
-        _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
-    fn delete_document_with_receipt_atomic(
-        &self,
-        _expected_revision: u64,
-        _id: &str,
-        _audit_event: &p2a_ports::AuditEventRecord,
-        _run_cas: Option<p2a_ports::RunCasSpec<'_>>,
-        _receipt: &p2a_ports::ProposalTerminalReceipt,
-    ) -> Result<(), p2a_ports::PortError> {
-        Err(self.simulated_err())
-    }
-
-    fn apply_history_cursor_transition_atomic(
-        &self,
-        _doc: &ArchitectureDocument,
-        _expected_rev: u64,
-        _next_cursor: &p2a_ports::DocumentHistoryCursor,
-        _audit_event: &p2a_ports::AuditEventRecord,
-        _now_epoch_secs: u64,
-    ) -> Result<p2a_ports::DocumentSummary, p2a_ports::PortError> {
         Err(self.simulated_err())
     }
 }
@@ -571,13 +526,18 @@ impl p2a_ports::DocumentRepository for FailingDocRepo {
 #[tokio::test]
 async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_errors() {
     let (app, state, token, dir) = setup_server("wal_overflow");
-    let mut rx = state.events_tx.subscribe();
+    let mut rx = state.sse_hub.subscribe();
     let template_doc = create_sample_doc(&app, &token, "wal_tpl", "Template").await;
     while rx.try_recv().is_ok() {}
 
     // 1. Baseline poll with 1 doc -> 0 events.
     let mut watcher = WalWatcherState::default();
-    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(0));
+    assert_eq!(
+        poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+            .await
+            .ok(),
+        Some(0)
+    );
 
     // 2. Exactly 32 external doc creations -> emits 32 individual `external_doc_updated` events.
     let now = now_secs();
@@ -586,11 +546,17 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
         d.meta.id = format!("wal_batch_32_{idx:02}");
         d.meta.title = format!("Batch {idx}");
         assert!(state
-            .services
+            .app
+            .document_commands()
             .save_document(None, &d, &ApprovalActor::CliUser, "ext 32", None, now)
             .is_ok());
     }
-    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(32));
+    assert_eq!(
+        poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+            .await
+            .ok(),
+        Some(32)
+    );
     let mut count_32 = 0;
     while let Ok(raw) = rx.try_recv() {
         let ev: Value = serde_json::from_str(&raw).ok().unwrap_or(Value::Null);
@@ -605,11 +571,17 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
         d.meta.id = format!("wal_batch_33_{idx:02}");
         d.meta.title = format!("Overflow {idx}");
         assert!(state
-            .services
+            .app
+            .document_commands()
             .save_document(None, &d, &ApprovalActor::CliUser, "ext 33", None, now + 1,)
             .is_ok());
     }
-    assert_eq!(poll_wal_once(&state, &mut watcher).await.ok(), Some(1));
+    assert_eq!(
+        poll_wal_once(&state.app, &state.sse_hub, &mut watcher)
+            .await
+            .ok(),
+        Some(1)
+    );
     let raw = rx.try_recv().ok().unwrap_or_default();
     let overflow_ev: Value = serde_json::from_str(&raw).ok().unwrap_or(Value::Null);
     assert_eq!(overflow_ev["schema_version"], 1);
@@ -619,19 +591,19 @@ async fn wal_watcher_coalesces_over_32_events_and_propagates_retryable_backoff_e
     assert!(rx.try_recv().is_err());
 
     // 4. Retryable error propagation (e.g. SQLite LOCK_BUSY) vs non-retryable error for spawn_wal_watcher backoff.
-    let base = Arc::clone(&state.services);
+    let base = state.app.services_arc();
     for retryable in [true, false] {
-        let failing_docs: Arc<dyn p2a_ports::DocumentRepository> =
+        let failing_docs: Arc<dyn p2a_ports::DocumentReadPort> =
             Arc::new(FailingDocRepo { retryable });
         let failing_services = Arc::new(base.with_port_overrides(
             p2a_application::AppServicePortOverrides {
-                docs: Some(failing_docs),
+                doc_reads: Some(failing_docs),
                 ..Default::default()
             },
         ));
         let fail_state = ServerState::new(failing_services, token.clone(), None);
         let mut fail_watcher = WalWatcherState::default();
-        let err = poll_wal_once(&fail_state, &mut fail_watcher)
+        let err = poll_wal_once(&fail_state.app, &fail_state.sse_hub, &mut fail_watcher)
             .await
             .err()
             .unwrap_or_else(|| unreachable!());
@@ -652,8 +624,10 @@ async fn workspace_v6_five_kind_inbox_cas_delete_wal_and_unique_waf_runs(
     let mut draft_doc = doc.clone();
     draft_doc.meta.id = "pre_doc_v6".to_string();
     draft_doc.meta.title = "Pre Doc Draft".to_string();
-    state.services.runtime_runs.create_typed_mcp_proposal(
-        p2a_application::CreateTypedMcpProposalRequest {
+    state
+        .app
+        .proposal_workflow()
+        .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "prop_predoc_1".to_string(),
             document_id: "pre_doc_v6".to_string(),
             subtype: p2a_application::ProposalSubtype::GeneratePreview,
@@ -669,50 +643,60 @@ async fn workspace_v6_five_kind_inbox_cas_delete_wal_and_unique_waf_runs(
             engine_version: "mcp/1".to_string(),
             created_at_epoch_secs: now,
             ttl_secs: 600,
-        },
-    )?;
-
-    // 2. Restore request & Delete request on doc_v6_inbox.
-    let versions = state.services.list_versions("doc_v6_inbox")?;
-    let ver_id = versions[0].version_id.clone();
-    state
-        .services
-        .runtime_runs
-        .create_restore_request_proposal(p2a_application::CreateRestoreRequestProposal {
-            proposal_id: "prop_restore_1".to_string(),
-            document_id: "doc_v6_inbox".to_string(),
-            version_id: ver_id,
-            expected_revision: doc.document_revision,
-            proposer_actor: ApprovalActor::McpAgent {
-                client: "claude".to_string(),
-            },
-            approval_binding: None,
-            created_at_epoch_secs: now,
-            ttl_secs: 600,
         })?;
 
-    state.services.runtime_runs.create_delete_request_proposal(
-        p2a_application::CreateDeleteRequestProposal {
-            proposal_id: "prop_delete_1".to_string(),
-            document_id: "doc_v6_inbox".to_string(),
-            expected_revision: doc.document_revision,
-            proposer_actor: ApprovalActor::McpAgent {
-                client: "claude".to_string(),
+    // 2. Restore request & Delete request on doc_v6_inbox.
+    let versions = state.app.version_history().list_versions("doc_v6_inbox")?;
+    let ver_id = versions[0].version_id.clone();
+    let doc_fp = fingerprint_topology(&doc)?;
+    state
+        .app
+        .proposal_workflow()
+        .create_signed_restore_request_proposal(
+            p2a_application::CreateRestoreRequestProposal {
+                proposal_id: "prop_restore_1".to_string(),
+                document_id: "doc_v6_inbox".to_string(),
+                version_id: ver_id,
+                expected_revision: doc.document_revision,
+                proposer_actor: ApprovalActor::McpAgent {
+                    client: "claude".to_string(),
+                },
+                approval_binding: None,
+                created_at_epoch_secs: now,
+                ttl_secs: 600,
             },
-            approval_binding: None,
-            created_at_epoch_secs: now,
-            ttl_secs: 600,
-        },
-    )?;
+            &doc_fp,
+        )?;
 
-    // 3. Repeated same-second GET /review produces unique waf_* run_ids without PK collision.
-    for _ in 0..2 {
+    state
+        .app
+        .proposal_workflow()
+        .create_signed_delete_request_proposal(
+            p2a_application::CreateDeleteRequestProposal {
+                proposal_id: "prop_delete_1".to_string(),
+                document_id: "doc_v6_inbox".to_string(),
+                expected_revision: doc.document_revision,
+                proposer_actor: ApprovalActor::McpAgent {
+                    client: "claude".to_string(),
+                },
+                approval_binding: None,
+                created_at_epoch_secs: now,
+                ttl_secs: 600,
+            },
+            &doc_fp,
+        )?;
+
+    // 3. Repeated same-second POST /review/runs produces unique waf_* run_ids without PK collision.
+    for uri in [
+        "/api/v1/documents/doc_v6_inbox/review/runs?budget=500",
+        "/api/v1/documents/doc_v6_inbox/review/runs?budget=750",
+    ] {
         let rev_resp = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .method("GET")
-                    .uri("/api/v1/documents/doc_v6_inbox/review")
+                    .method("POST")
+                    .uri(uri)
                     .header("host", "127.0.0.1:47831")
                     .header("x-p2a-token", &token)
                     .body(Body::empty())?,
@@ -779,8 +763,8 @@ async fn workspace_v6_five_kind_inbox_cas_delete_wal_and_unique_waf_runs(
 
     // 6. Seed WAL watcher baseline then test CAS conflict & delete event.
     let mut watcher = WalWatcherState::default();
-    let mut rx = state.events_tx.subscribe();
-    let _ = poll_wal_once(&state, &mut watcher).await?;
+    let mut rx = state.sse_hub.subscribe();
+    let _ = poll_wal_once(&state.app, &state.sse_hub, &mut watcher).await?;
     while rx.try_recv().is_ok() {}
 
     // Two-step mark_approved (state_revision 0 -> 1) -> stale CAS (99) rejected -> valid approve (state_revision 1) deletes doc.
@@ -852,7 +836,7 @@ async fn workspace_v6_five_kind_inbox_cas_delete_wal_and_unique_waf_runs(
     assert_eq!(approve_json["status"], "deleted");
     assert_eq!(approve_json["deleted"], true);
 
-    let emitted = poll_wal_once(&state, &mut watcher).await?;
+    let emitted = poll_wal_once(&state.app, &state.sse_hub, &mut watcher).await?;
     assert!(emitted >= 1);
     let mut saw_doc_deleted = false;
     while let Ok(raw) = rx.try_recv() {

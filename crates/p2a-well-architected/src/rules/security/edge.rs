@@ -2,16 +2,23 @@
 
 use std::collections::BTreeMap;
 
-use p2a_schema::{ArchitecturePage, EdgeDirection, EdgeRelation, Node};
+use p2a_catalog::CatalogRegistry;
+use p2a_schema::{ArchitecturePage, EdgeDirection, Node};
 
+use crate::autofix::{edge_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_apigw_node, is_cloudfront_node, is_cognito_or_authorizer_node, is_iam, is_lambda,
-    is_real_identifier, is_s3, is_waf_node, meta_bool, meta_str, rule_def, SingleElementFinding,
+    is_cloudfront_node, is_real_identifier, is_s3, is_waf_node, meta_bool, meta_str, rule_def,
+    SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
+
+pub use super::apigw::ApiGatewayAuthRule;
 
 fn nodes_by_id_map(page: &ArchitecturePage) -> BTreeMap<&str, &Node> {
     page.topology
@@ -21,143 +28,11 @@ fn nodes_by_id_map(page: &ArchitecturePage) -> BTreeMap<&str, &Node> {
         .collect()
 }
 
-fn is_valid_apigw_authorizer_type(norm_upper: &str) -> bool {
-    matches!(
-        norm_upper,
-        "JWT"
-            | "IAM"
-            | "AWS_IAM"
-            | "COGNITO"
-            | "COGNITO_USER_POOLS"
-            | "LAMBDA"
-            | "REQUEST"
-            | "CUSTOM"
-    )
-}
-
-fn is_disabled_apigw_authorizer(norm_upper: &str) -> bool {
-    norm_upper.is_empty() || matches!(norm_upper, "NONE" | "OPEN" | "PUBLIC" | "DISABLED")
-}
-
-fn apigw_has_auth_edge(
-    node: &Node,
-    page: &ArchitecturePage,
-    by_id: &BTreeMap<&str, &Node>,
-) -> bool {
-    page.topology.edges.iter().any(|e| {
-        if e.relation != Some(EdgeRelation::Auth) {
-            return false;
-        }
-        let peer_id = if e.from == node.id {
-            e.to.as_str()
-        } else if e.to == node.id {
-            e.from.as_str()
-        } else {
-            return false;
-        };
-        by_id
-            .get(peer_id)
-            .copied()
-            .is_some_and(|p| is_cognito_or_authorizer_node(p) || is_iam(p) || is_lambda(p))
-    })
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ApiGatewayAuthRule;
-
-impl WellArchitectedRule for ApiGatewayAuthRule {
-    fn id(&self) -> &'static str {
-        "SEC-APIGW-AUTH-001"
-    }
-    fn pillar(&self) -> Pillar {
-        WellArchitectedPillar::Security
-    }
-    fn definition(&self) -> RuleDefinition {
-        rule_def(
-            self.id(),
-            self.pillar(),
-            FindingSeverity::Critical,
-            "API Gateway endpoints must enforce a non-NONE authorizer",
-            "Amazon API Gateway APIs must configure JWT, IAM, Cognito, or Lambda authorizers (or an Auth edge to Cognito/Authorizer); authorizer_type = NONE is a critical guardrail violation.",
-            true,
-        )
-    }
-    fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_apigw_node(n))
-    }
-
-    fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for page in &ctx.canonical.pages {
-            let by_id = nodes_by_id_map(page);
-            for n in page.topology.nodes.iter().filter(|n| is_apigw_node(n)) {
-                let auth_enabled =
-                    meta_bool(&n.metadata, &["auth_enabled", "authorization_enabled"]);
-                let raw_type = meta_str(
-                    &n.metadata,
-                    &["authorizer_type", "authorization_type", "auth_type"],
-                )
-                .map(|s| s.trim().to_ascii_uppercase());
-                let has_auth_edge = apigw_has_auth_edge(n, page, &by_id);
-
-                if auth_enabled == Some(false)
-                    || raw_type
-                        .as_deref()
-                        .is_some_and(is_disabled_apigw_authorizer)
-                {
-                    let observed = raw_type.unwrap_or_else(|| "auth_enabled=false".to_string());
-                    out.push(
-                        SingleElementFinding {
-                            rule_id: self.id(),
-                            pillar: self.pillar(),
-                            severity: FindingSeverity::Critical,
-                            status: FindingStatus::Open,
-                            confidence: Confidence::High,
-                            element_id: &n.id,
-                            title: format!("API Gateway '{}' has unauthenticated (NONE) access", n.label),
-                            rationale: "Unauthenticated API Gateway endpoints expose backend compute and data directly to public callers.",
-                            field: "metadata.authorizer_type",
-                            observed,
-                            expected: "JWT, IAM, COGNITO, or LAMBDA",
-                            remediation_step: "Configure an explicit API Gateway authorizer (JWT, IAM, Cognito, or Lambda).",
-                            iac_hint: Some("aws_apigatewayv2_authorizer"),
-                        }
-                        .build(ctx.topology_fingerprint),
-                    );
-                } else if raw_type
-                    .as_deref()
-                    .is_some_and(is_valid_apigw_authorizer_type)
-                    || (raw_type.is_none() && has_auth_edge)
-                {
-                    // Authenticated API Gateway
-                } else {
-                    out.push(
-                        SingleElementFinding {
-                            rule_id: self.id(),
-                            pillar: self.pillar(),
-                            severity: FindingSeverity::Unknown,
-                            status: FindingStatus::Unknown,
-                            confidence: Confidence::Low,
-                            element_id: &n.id,
-                            title: format!("API Gateway '{}' authorization mode is unknown", n.label),
-                            rationale: "Missing authorizer_type metadata or Cognito/Authorizer auth edge cannot be treated as authenticated.",
-                            field: "metadata.authorizer_type",
-                            observed: raw_type.unwrap_or_else(|| "<missing>".to_string()),
-                            expected: "JWT | IAM | COGNITO | LAMBDA (or Auth edge to Cognito/Authorizer)",
-                            remediation_step: "Specify metadata.authorizer_type or attach an Auth edge to Cognito/Authorizer.",
-                            iac_hint: Some("aws_apigatewayv2_authorizer"),
-                        }
-                        .build(ctx.topology_fingerprint),
-                    );
-                }
-            }
-        }
-    }
-}
-
 pub(crate) fn cloudfront_s3_targets<'a>(
     page: &'a ArchitecturePage,
     cf: &Node,
     by_id: &BTreeMap<&'a str, &'a Node>,
+    catalog: &CatalogRegistry,
 ) -> Vec<&'a Node> {
     let mut out = Vec::new();
     for edge in &page.topology.edges {
@@ -169,7 +44,7 @@ pub(crate) fn cloudfront_s3_targets<'a>(
             continue;
         };
         if let Some(target) = by_id.get(target_id).copied() {
-            if is_s3(target) && !out.iter().any(|n: &&Node| n.id == target.id) {
+            if is_s3(target, catalog) && !out.iter().any(|n: &&Node| n.id == target.id) {
                 out.push(target);
             }
         }
@@ -222,16 +97,39 @@ impl WellArchitectedRule for CloudFrontOacRule {
         ctx.canonical.pages.iter().any(|page| {
             let by_id = nodes_by_id_map(page);
             page.topology.nodes.iter().any(|n| {
-                is_cloudfront_node(n) && !cloudfront_s3_targets(page, n, &by_id).is_empty()
+                is_cloudfront_node(n, ctx.catalog)
+                    && !cloudfront_s3_targets(page, n, &by_id, ctx.catalog).is_empty()
             })
         })
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node.is_some_and(|n| {
+            edge_fixes::can_fix_cloudfront_oac(ctx.doc, ctx.finding, n, ctx.catalog)
+        })
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(edge_fixes::fix_cloudfront_oac(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
             let by_id = nodes_by_id_map(page);
-            for cf in page.topology.nodes.iter().filter(|n| is_cloudfront_node(n)) {
-                let s3_targets = cloudfront_s3_targets(page, cf, &by_id);
+            for cf in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_cloudfront_node(n, ctx.catalog))
+            {
+                let s3_targets = cloudfront_s3_targets(page, cf, &by_id, ctx.catalog);
                 if s3_targets.is_empty() {
                     continue;
                 }
@@ -312,6 +210,7 @@ pub(crate) fn connected_waf_nodes<'a>(
     page: &'a ArchitecturePage,
     cf: &Node,
     by_id: &BTreeMap<&'a str, &'a Node>,
+    catalog: &CatalogRegistry,
 ) -> Vec<&'a Node> {
     let mut out = Vec::new();
     for e in &page.topology.edges {
@@ -323,7 +222,7 @@ pub(crate) fn connected_waf_nodes<'a>(
             continue;
         };
         if let Some(peer) = by_id.get(peer_id).copied() {
-            if is_waf_node(peer) && !out.iter().any(|n: &&Node| n.id == peer.id) {
+            if is_waf_node(peer, catalog) && !out.iter().any(|n: &&Node| n.id == peer.id) {
                 out.push(peer);
             }
         }
@@ -352,18 +251,42 @@ impl WellArchitectedRule for CloudFrontWafRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_cloudfront_node(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_cloudfront_node(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node.is_some_and(|n| {
+            edge_fixes::can_fix_cloudfront_waf(ctx.doc, ctx.finding, n, ctx.catalog)
+        })
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(edge_fixes::fix_cloudfront_waf(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
             let by_id = nodes_by_id_map(page);
-            for cf in page.topology.nodes.iter().filter(|n| is_cloudfront_node(n)) {
+            for cf in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_cloudfront_node(n, ctx.catalog))
+            {
                 let waf_enabled = meta_bool(&cf.metadata, &["waf_enabled"]);
                 let raw_acl =
                     meta_str(&cf.metadata, &["waf_web_acl_id", "web_acl_id"]).map(str::trim);
                 let valid_acl = raw_acl.filter(|s| is_real_identifier(s));
-                let has_waf_edge = !connected_waf_nodes(page, cf, &by_id).is_empty();
+                let has_waf_edge = !connected_waf_nodes(page, cf, &by_id, ctx.catalog).is_empty();
 
                 if waf_enabled == Some(false) {
                     out.push(

@@ -12,10 +12,10 @@ use p2a_schema::{fingerprint_full, fingerprint_topology, ArchitectureDocument};
 use sha2::{Digest, Sha256};
 
 use super::{CliExportFormat, EdgeRoutingArg, RenderArgs};
-use crate::commands::output::write_output_artifact;
+use crate::commands::output::emit_output_stdout;
 use crate::commands::zip_bundle::{export_all_pages_dir, export_zip_bundle, MultiPageBundleParams};
 use crate::commands::CliFailure;
-use crate::composition::CliRuntime;
+use crate::composition::{CliOutputWriter, CliReadAccess};
 
 #[derive(Debug)]
 pub(super) struct RenderedArtifactMeta {
@@ -31,7 +31,7 @@ fn sha256_prefixed(bytes: &[u8]) -> String {
 }
 
 pub(super) fn write_render_manifest(
-    runtime: &CliRuntime,
+    writer: &CliOutputWriter,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
     meta: &RenderedArtifactMeta,
@@ -59,7 +59,7 @@ pub(super) fn write_render_manifest(
     let mut bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|err| CliFailure::runtime(format!("failed serializing render manifest: {err}")))?;
     bytes.push(b'\n');
-    runtime.write_file_atomic(manifest_path, &bytes)?;
+    writer.write_file_atomic(manifest_path, &bytes)?;
     Ok(())
 }
 
@@ -143,7 +143,8 @@ pub(super) fn print_validation_warnings(warnings: &[p2a_schema::ValidationIssue]
 }
 
 pub(super) fn run_all_pages_export(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
+    writer: &CliOutputWriter,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
     format: CliExportFormat,
@@ -162,13 +163,13 @@ pub(super) fn run_all_pages_export(
         bundle_format,
         page_format: page_fmt,
         ext,
-        theme: args.theme.into(),
-        edge_routing: args.edge_routing.into(),
+        theme: args.theme.parse_with_facade()?,
+        edge_routing: args.edge_routing.parse_with_facade()?,
         explicit_scale: args.scale,
         scale: args.scale.unwrap_or(1.0),
         strict_aws: args.strict_aws,
     };
-    let summary = export_all_pages_dir(runtime, doc, &params, dir)?;
+    let summary = export_all_pages_dir(runtime, writer, doc, &params, dir)?;
     if args.json_report {
         let payload = serde_json::json!({
             "format": bundle_format,
@@ -187,21 +188,15 @@ pub(super) fn run_all_pages_export(
         page_id: "*".to_string(),
         artifact_sha256: summary.sha256,
         artifact_bytes: summary.byte_len,
-        catalog_content_hash: runtime
-            .services
-            .catalog
-            .snapshot()
-            .catalog()
-            .content_hash
-            .clone(),
+        catalog_content_hash: runtime.read_services().catalog_summary().content_hash,
     })
 }
 
 pub(super) fn run_zip_bundle_export(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
-    approved_out: Option<&Path>,
+    approved_out: Option<(&CliOutputWriter, &Path)>,
     bundle_format: &'static str,
     page_format: ExportFormat,
     ext: &'static str,
@@ -215,18 +210,18 @@ pub(super) fn run_zip_bundle_export(
         bundle_format,
         page_format,
         ext,
-        theme: args.theme.into(),
-        edge_routing: args.edge_routing.into(),
+        theme: args.theme.parse_with_facade()?,
+        edge_routing: args.edge_routing.parse_with_facade()?,
         explicit_scale: args.scale,
         scale: args.scale.unwrap_or(1.0),
         strict_aws: args.strict_aws,
     };
-    let target = approved_out.ok_or_else(|| {
+    let (output_writer, target) = approved_out.ok_or_else(|| {
         CliFailure::runtime(format!(
             "{bundle_format} output is binary ZIP; pass --out <path>"
         ))
     })?;
-    let summary = export_zip_bundle(runtime, doc, &params, target)?;
+    let summary = export_zip_bundle(runtime, output_writer, doc, &params, target)?;
     if args.json_report {
         let payload = serde_json::json!({
             "format": bundle_format,
@@ -244,22 +239,16 @@ pub(super) fn run_zip_bundle_export(
         page_id: "*".to_string(),
         artifact_sha256: summary.sha256,
         artifact_bytes: summary.byte_len,
-        catalog_content_hash: runtime
-            .services
-            .catalog
-            .snapshot()
-            .catalog()
-            .content_hash
-            .clone(),
+        catalog_content_hash: runtime.read_services().catalog_summary().content_hash,
     })
 }
 
 pub(super) fn run_canonical_doc_export(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
     format: CliExportFormat,
-    approved_out: Option<&Path>,
+    approved_out: Option<(&CliOutputWriter, &Path)>,
     canonical_fmt: CanonicalExportFormat,
     suppress_stderr: bool,
 ) -> Result<RenderedArtifactMeta, CliFailure> {
@@ -277,12 +266,12 @@ pub(super) fn run_canonical_doc_export(
     }
     let req = DocumentExportRequest {
         format: canonical_fmt,
-        theme: args.theme.into(),
+        theme: args.theme.parse_with_facade()?,
         strict_aws: args.strict_aws,
         block_on_errors: true,
     };
     let rendered = runtime
-        .services
+        .read_services()
         .export_document_with_scale(doc, &req, args.scale.unwrap_or(1.0), &NeverCancelled)
         .map_err(|err| map_layout_app_error(err, suppress_stderr))?;
     print_validation_warnings(
@@ -294,10 +283,10 @@ pub(super) fn run_canonical_doc_export(
             eprintln!("WARNING [{}]: {}", warning.code, warning.message);
         }
     }
-    if let Some(target) = approved_out {
-        runtime.write_file_atomic(target, &rendered.output.bytes)?;
+    if let Some((writer, target)) = approved_out {
+        writer.write_file_atomic(target, &rendered.output.bytes)?;
     } else {
-        write_output_artifact(runtime, &rendered.output, None, args.yes)?;
+        emit_output_stdout(&rendered.output)?;
     }
     if args.json_report {
         let payload = serde_json::json!({
@@ -318,15 +307,7 @@ pub(super) fn run_canonical_doc_export(
         .provenance
         .catalog_content_hash
         .clone()
-        .unwrap_or_else(|| {
-            runtime
-                .services
-                .catalog
-                .snapshot()
-                .catalog()
-                .content_hash
-                .clone()
-        });
+        .unwrap_or_else(|| runtime.read_services().catalog_summary().content_hash);
     Ok(RenderedArtifactMeta {
         format: format.as_str(),
         page_id: rendered.output.provenance.page_id.clone(),
@@ -337,11 +318,11 @@ pub(super) fn run_canonical_doc_export(
 }
 
 pub(super) fn run_single_page_export(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     doc: &ArchitectureDocument,
     args: &RenderArgs,
     format: CliExportFormat,
-    approved_out: Option<&Path>,
+    approved_out: Option<(&CliOutputWriter, &Path)>,
     suppress_stderr: bool,
 ) -> Result<RenderedArtifactMeta, CliFailure> {
     let single_fmt = format
@@ -351,8 +332,8 @@ pub(super) fn run_single_page_export(
         format: single_fmt,
         page_id: args.page.clone(),
         layout_options: LayoutOptions::default(),
-        theme: args.theme.into(),
-        edge_routing: args.edge_routing.into(),
+        theme: args.theme.parse_with_facade()?,
+        edge_routing: args.edge_routing.parse_with_facade()?,
         png_scale: args.scale.unwrap_or(1.0),
         ..Default::default()
     };
@@ -364,7 +345,7 @@ pub(super) fn run_single_page_export(
             && (!explicit_scale.is_finite() || (explicit_scale - 1.0).abs() > f32::EPSILON)
         {
             runtime
-                .services
+                .read_services()
                 .export_architecture_with_scale(
                     doc,
                     &request,
@@ -376,7 +357,7 @@ pub(super) fn run_single_page_export(
     }
 
     let rendered = runtime
-        .services
+        .read_services()
         .export_architecture(doc, &request, &NeverCancelled)
         .map_err(|err| map_layout_app_error(err, suppress_stderr))?;
 
@@ -390,10 +371,10 @@ pub(super) fn run_single_page_export(
         }
     }
 
-    if let Some(target) = approved_out {
-        runtime.write_file_atomic(target, &rendered.output.bytes)?;
+    if let Some((writer, target)) = approved_out {
+        writer.write_file_atomic(target, &rendered.output.bytes)?;
     } else {
-        write_output_artifact(runtime, &rendered.output, None, args.yes)?;
+        emit_output_stdout(&rendered.output)?;
     }
 
     if args.json_report {
@@ -420,15 +401,7 @@ pub(super) fn run_single_page_export(
         .provenance
         .catalog_content_hash
         .clone()
-        .unwrap_or_else(|| {
-            runtime
-                .services
-                .catalog
-                .snapshot()
-                .catalog()
-                .content_hash
-                .clone()
-        });
+        .unwrap_or_else(|| runtime.read_services().catalog_summary().content_hash);
     Ok(RenderedArtifactMeta {
         format: format.as_str(),
         page_id: rendered.layout.page_id,

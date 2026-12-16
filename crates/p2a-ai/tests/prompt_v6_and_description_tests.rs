@@ -29,9 +29,9 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiImageAttachment,
-    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState,
-    NeverCancelled, PortError, PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiImageAttachment, AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck,
+    NetworkState, NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
@@ -162,6 +162,7 @@ impl AiProviderPort for StubProvider {
             supports_structured_json: true,
             supports_vision: self.supports_vision,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -169,9 +170,10 @@ impl AiProviderPort for StubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -247,12 +249,12 @@ fn prompt_v7_version_directives_few_shots_and_recovery_note_are_aligned(
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Metric Filter"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("IAM Roles"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("No auto-merge"));
-    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read incident logs"));
-    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read allowlist"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("telemetry/log-read"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("repo-read"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("aws_account"));
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("OUTSIDE `aws_cloud`"));
-    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Read token / GetParameter"));
-    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("Branch + commit + PR"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("secret/token-fetch"));
+    assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("source-read + write/change"));
 
     let empty = empty_doc("page_main");
     let (gen_req, _) = build_completion_request(PromptBuildInput {
@@ -872,6 +874,7 @@ fn prompt_context_bytes_before_after_stay_bounded_across_standard_long_ultra_lon
         supports_structured_json: true,
         supports_vision: false,
         supports_tool_calls: false,
+        supports_streaming: false,
         max_context_bytes: 256 * 1024,
         max_output_tokens: 16_384,
         network_state: NetworkState::LocalOnly,
@@ -1344,6 +1347,7 @@ impl AiProviderPort for OutcomeStubProvider {
             supports_structured_json: true,
             supports_vision: self.supports_vision,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -1351,9 +1355,10 @@ impl AiProviderPort for OutcomeStubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -1548,8 +1553,8 @@ fn u7_prompt_v8_byte_budget_and_evidence_read_rules_across_all_branches(
         );
         assert!(req.system_prompt.contains("outside `aws_cloud`"));
         assert!(req.system_prompt.contains("aws_account"));
-        assert!(req.system_prompt.contains("Read token / GetParameter"));
-        assert!(req.system_prompt.contains("Branch + commit + PR"));
+        assert!(req.system_prompt.contains("secret/token"));
+        assert!(req.system_prompt.contains("source-read + write/change"));
     }
     for text in [
         empty_req.system_prompt.as_str(),
@@ -1557,10 +1562,10 @@ fn u7_prompt_v8_byte_budget_and_evidence_read_rules_across_all_branches(
         SCOPED_PAGE_SYNTHESIS_NOTE,
     ] {
         assert!(text.contains("Orchestrator"));
-        assert!(text.contains("Read incident logs"));
-        assert!(text.contains("Audit logs"));
-        assert!(text.contains("Read allowlist"));
-        assert!(text.contains("Branch + PR"));
+        assert!(text.contains("telemetry"));
+        assert!(text.contains("audit-write"));
+        assert!(text.contains("repo-read"));
+        assert!(text.contains("write/change"));
     }
     assert!(SCOPED_PAGE_SYNTHESIS_NOTE.contains("NEVER draw edges from IAM directly"));
     assert!(empty_req.system_prompt.contains("NEVER IAM->service edges"));

@@ -117,9 +117,11 @@ describe("M3B-WEB-P2 features", () => {
       listWorkspaceIacFiles: vi.fn(async () => []),
       compareDriftPath: vi.fn(),
       applyDriftSync: vi.fn(),
+      previewDriftToDiagram: vi.fn(),
       importIacPreview: vi.fn(),
       listWorkspaceWaivers: vi.fn(async () => currentWaivers),
       createWorkspaceWaiver,
+      updateWorkspaceWaiver: vi.fn(),
       deleteWorkspaceWaiver
     };
 
@@ -290,7 +292,11 @@ describe("M3B-WEB-P2 features", () => {
       compareDriftPath: vi.fn(),
       applyDriftSync: vi.fn(),
       importIacPreview: vi.fn(),
-      previewDriftToDiagram: vi.fn()
+      previewDriftToDiagram: vi.fn(),
+      listWorkspaceWaivers: vi.fn(),
+      createWorkspaceWaiver: vi.fn(),
+      updateWorkspaceWaiver: vi.fn(),
+      deleteWorkspaceWaiver: vi.fn()
     };
     const doc: ArchitectureDocument = {
       schema_version: 1,

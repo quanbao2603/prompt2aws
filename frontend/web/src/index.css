@@ -219,6 +219,10 @@
 .p2a-cbtn { border: 1px solid var(--p2a-border); display: inline-flex; align-items: center; gap: 0.25rem; border-radius: 0.25rem; padding: 0.25rem 0.5rem; font-size: 11px; font-weight: 500; }
 .p2a-cbtn:hover { border-color: #ff9900; }
 .p2a-cbtn:disabled { opacity: 0.4; }
+.p2a-dock-item { position: relative; display: flex; align-items: center; }
+.p2a-dock-item[data-tooltip]::after { content: attr(data-tooltip); pointer-events: none; position: absolute; top: 50%; left: calc(100% + 14px); z-index: 50; display: inline-flex; align-items: center; height: 2.25rem; padding: 0 0.875rem; border-radius: 0.625rem; background: light-dark(rgba(255,255,255,.97), rgba(10,18,34,.96)); border: 1px solid light-dark(#cbd5e1, rgba(148,163,184,.28)); color: light-dark(#0f172a, #f8fafc); font-size: 13px; font-weight: 600; letter-spacing: -0.01em; line-height: 1; white-space: nowrap; backdrop-filter: blur(8px); box-shadow: 0 8px 24px light-dark(rgba(15,23,42,.12), rgba(0,0,0,.42)); opacity: 0; transform: translateY(-50%) translateX(-4px); transition: opacity .12s ease, transform .12s ease; }
+.p2a-dock-item[data-tooltip]:hover::after,
+.p2a-dock-item[data-tooltip]:focus-within::after { opacity: 1; transform: translateY(-50%) translateX(0); }
 .p2a-dock-btn { display: flex; width: 2.25rem; height: 2.25rem; align-items: center; justify-content: center; border-radius: 0.75rem; transition: all .15s; }
 .p2a-dock-btn:disabled { cursor: not-allowed; opacity: 0.35; }
 .p2a-sh { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); }

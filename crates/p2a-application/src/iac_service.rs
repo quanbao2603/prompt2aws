@@ -13,16 +13,30 @@ use p2a_iac::{
     import_terraform_hcl, import_terraform_json, validate_hcl_files, HclValidationReport, IacError,
     IacImportPreview, TerraformBundle,
 };
+use p2a_layout::LayoutResult;
 use p2a_ports::{
     CancellationCheck, IacCliValidationOutcome, IacCliValidationRequest, IacCliValidatorPort,
     PortError,
 };
-use p2a_schema::ArchitectureDocument;
+use p2a_schema::{ArchitectureDocument, ValidationReport};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog_service::CatalogService;
+use crate::render_export::{LayoutService, LruLayoutCache, RenderArchitectureRequest};
 use crate::ApplicationError;
+
+/// Maximum IaC preview input or serialized preview payload size (`2 MiB`, `WLP-4`).
+pub const MAX_IAC_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
+/// Best-effort IaC import preview bundled with validation and optional page layouts (`WLP-4`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IacImportPreviewBundle {
+    pub preview: IacImportPreview,
+    pub validation: ValidationReport,
+    pub page_layouts: Vec<LayoutResult>,
+    pub layout_unavailable_reason: Option<String>,
+}
 
 /// Combined result of offline static HCL pre-flight plus sandboxed external CLI validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +205,112 @@ impl IacService {
         template_content: &str,
     ) -> Result<IacImportPreview, ApplicationError> {
         import_cloudformation_template(source_id, template_content).map_err(map_iac_error)
+    }
+
+    /// Imports Terraform HCL, Terraform JSON (`show -json`), or CloudFormation/CDK template as preview.
+    pub fn import_iac_preview(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+    ) -> Result<IacImportPreview, ApplicationError> {
+        parse_iac_preview(source_kind, source_id, content)
+    }
+
+    /// Imports an IaC payload as a non-mutating preview and computes best-effort `page_layouts` (`WLP-4`).
+    pub fn import_iac_preview_with_layout(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<IacImportPreviewBundle, ApplicationError> {
+        self.import_iac_preview_with_layout_cached(source_kind, source_id, content, None, cancel)
+    }
+
+    /// Imports an IaC payload as a preview using an injected container [`LruLayoutCache`] when available.
+    pub fn import_iac_preview_with_layout_cached(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+        content: &str,
+        cache: Option<Arc<LruLayoutCache>>,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<IacImportPreviewBundle, ApplicationError> {
+        if content.len() > MAX_IAC_PREVIEW_BYTES {
+            return Err(ApplicationError::InvalidInput {
+                code: "PREVIEW_SIZE_LIMIT_EXCEEDED",
+                message: format!(
+                    "IaC preview input exceeds {} byte limit",
+                    MAX_IAC_PREVIEW_BYTES
+                ),
+            });
+        }
+        let snap = self.catalog.snapshot();
+        let preview = parse_iac_preview(source_kind, source_id, content)?;
+        let layout_svc = match cache {
+            Some(c) => LayoutService::with_cache(&snap, c),
+            None => LayoutService::new(&snap),
+        };
+        let render = layout_svc.render_architecture_cancellable(
+            &preview.document,
+            &RenderArchitectureRequest::default(),
+            cancel,
+        );
+        let (validation, page_layouts, layout_unavailable_reason) = match render {
+            Ok(res) => (res.validation, res.layouts, None),
+            Err(ApplicationError::ValidationBlocked { report }) => {
+                let err_count = report.errors().count();
+                (
+                    report,
+                    Vec::new(),
+                    Some(format!(
+                        "VALIDATION_BLOCKED: {err_count} blocking validation error(s)"
+                    )),
+                )
+            }
+            Err(err) => {
+                let validation = ArchitectureValidator::new(&snap)
+                    .validate(&preview.document, ValidatorOptions::default());
+                (
+                    validation,
+                    Vec::new(),
+                    Some(format!("{}: {err}", err.error_code())),
+                )
+            }
+        };
+        Ok(IacImportPreviewBundle {
+            preview,
+            validation,
+            page_layouts,
+            layout_unavailable_reason,
+        })
+    }
+}
+
+pub(crate) fn parse_iac_preview(
+    source_kind: &str,
+    source_id: &str,
+    content: &str,
+) -> Result<IacImportPreview, ApplicationError> {
+    match source_kind.trim().to_ascii_lowercase().as_str() {
+        "terraform" | "terraform_hcl" | "terraform_source" | "hcl" => {
+            let mut files = BTreeMap::new();
+            files.insert(format!("{source_id}.tf"), content.to_string());
+            Ok(import_terraform_hcl(source_id, &files))
+        }
+        "terraform_json" | "tfjson" | "terraform_state" | "terraform_plan" => {
+            import_terraform_json(source_id, content).map_err(map_iac_error)
+        }
+        "cloudformation" | "cfn" | "cdk" | "cdk_cloudformation" => {
+            import_cloudformation_template(source_id, content).map_err(map_iac_error)
+        }
+        other => Err(ApplicationError::InvalidInput {
+            code: "IAC_UNSUPPORTED_SOURCE_KIND",
+            message: format!(
+                "unsupported IaC source kind '{other}' (expected terraform|tfjson|cloudformation)"
+            ),
+        }),
     }
 }
 

@@ -76,7 +76,8 @@ impl From<PersistenceError> for PortError {
         match err.code() {
             persistence_error_codes::CONFLICT => PortError::conflict(err.to_string()),
             persistence_error_codes::NOT_FOUND => PortError::not_found(err.to_string()),
-            persistence_error_codes::MIGRATION_REQUIRED => {
+            persistence_error_codes::MIGRATION_REQUIRED
+            | persistence_error_codes::FUTURE_MIGRATION => {
                 PortError::migration_required(err.to_string())
             }
             persistence_error_codes::PATH_TRAVERSAL => PortError::policy_denied(err.to_string()),

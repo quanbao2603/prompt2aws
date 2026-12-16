@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::model::{Container, Node, NodeKind};
+use p2a_schema::model::{Container, Node};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
 use super::builder::ParsedTfResource;
 use super::edge::{extract_hcl_nested_str, extract_hcl_nested_u64, find_ref_addr};
-use crate::hcl_emit::is_placeholder_value;
-use crate::mapping::{build_imported_node, ImportedNodeSpec};
+use crate::descriptors::{
+    addr_is_resource, by_tf_type, descriptor, imported_node_spec, AwsResourceKey,
+};
+use crate::model_helpers::{build_imported_node, is_placeholder_value, ImportedElementInput};
 
 pub(super) fn apply_genai_containers_companion_wiring(
     parsed_resources: &[ParsedTfResource],
@@ -19,17 +21,17 @@ pub(super) fn apply_genai_containers_companion_wiring(
     resolve_container_subnets_and_azs(parsed_resources, addr_to_id, containers, nodes);
 
     for res in parsed_resources {
-        match res.rtype.as_str() {
-            "aws_ecs_service" => {
+        match by_tf_type(res.rtype.as_str()).map(|d| d.key) {
+            Some(AwsResourceKey::EcsService) => {
                 sync_ecs_service_to_cluster(res, addr_to_id, containers, nodes);
             }
-            "aws_eks_node_group" => {
+            Some(AwsResourceKey::EksNodeGroup) => {
                 sync_eks_nodegroup_to_cluster(res, addr_to_id, containers, nodes);
             }
-            "aws_bedrock_guardrail" => {
+            Some(AwsResourceKey::BedrockGuardrail) => {
                 apply_bedrock_guardrail(res, addr_to_id, nodes, redactor);
             }
-            "aws_bedrock_model_invocation_logging_configuration" => {
+            Some(AwsResourceKey::BedrockLoggingConfig) => {
                 apply_bedrock_logging(res, addr_to_id, nodes, redactor);
             }
             _ => {}
@@ -45,8 +47,12 @@ fn resolve_container_subnets_and_azs(
 ) {
     for res in parsed_resources {
         if !matches!(
-            res.rtype.as_str(),
-            "aws_eks_cluster" | "aws_ecs_cluster" | "aws_ecs_service"
+            by_tf_type(res.rtype.as_str()).map(|d| d.key),
+            Some(
+                AwsResourceKey::EksCluster
+                    | AwsResourceKey::EcsCluster
+                    | AwsResourceKey::EcsService
+            )
         ) {
             continue;
         }
@@ -73,7 +79,8 @@ fn sync_ecs_service_to_cluster(
     containers: &[Container],
     nodes: &mut [Node],
 ) {
-    let Some((_, cluster_id)) = find_ref_addr(&res.body, addr_to_id, "aws_ecs_cluster.") else {
+    let Some((_, cluster_id)) = find_ref_addr(&res.body, addr_to_id, AwsResourceKey::EcsCluster)
+    else {
         return;
     };
     let svc_id = addr_to_id.get(&res.addr).cloned();
@@ -111,7 +118,8 @@ fn sync_eks_nodegroup_to_cluster(
     containers: &[Container],
     nodes: &mut [Node],
 ) {
-    let Some((_, cluster_id)) = find_ref_addr(&res.body, addr_to_id, "aws_eks_cluster.") else {
+    let Some((_, cluster_id)) = find_ref_addr(&res.body, addr_to_id, AwsResourceKey::EksCluster)
+    else {
         return;
     };
     let dc = extract_hcl_nested_u64(&res.body, "desired_size");
@@ -144,7 +152,7 @@ fn collect_subnet_refs(
     let mut sub_ids = Vec::new();
     let mut azs = BTreeSet::new();
     for (addr, cid) in addr_to_id {
-        if addr.starts_with("aws_subnet.") && body.contains(addr.as_str()) {
+        if addr_is_resource(addr, AwsResourceKey::Subnet) && body.contains(addr.as_str()) {
             sub_ids.push(cid.clone());
             if let Some(az) = containers
                 .iter()
@@ -160,9 +168,10 @@ fn collect_subnet_refs(
 }
 
 fn is_bedrock_node(node: &Node) -> bool {
+    let bedrock_slug = descriptor(AwsResourceKey::BedrockCustomModel).catalog_slug;
     node.catalog_ref
         .as_ref()
-        .is_some_and(|c| c.slug == "amazon-bedrock")
+        .is_some_and(|c| c.slug == bedrock_slug)
 }
 
 fn apply_bedrock_guardrail(
@@ -180,26 +189,25 @@ fn apply_bedrock_guardrail(
     let mut targets: Vec<&mut Node> = nodes.iter_mut().filter(|n| is_bedrock_node(n)).collect();
     if targets.is_empty() {
         if let Some(stable_id) = addr_to_id.get(&res.addr).cloned() {
-            let mut meta = BTreeMap::new();
-            meta.insert("terraform_address".to_string(), json!(res.addr));
-            meta.insert("terraform_guardrail_type".to_string(), json!(res.rtype));
-            meta.insert("guardrails_enabled".to_string(), json!(true));
-            meta.insert("guardrail_id".to_string(), json!(gr_name));
-            let mut node = build_imported_node(
-                stable_id,
-                ImportedNodeSpec {
-                    slug: "amazon-bedrock",
-                    entry_id: "service:artificial-intelligence:amazon-bedrock",
-                    category: "artificial-intelligence",
-                    kind: NodeKind::Service,
-                },
-                &res.rname,
-                &res.rtype,
-                meta,
-                None,
-            );
-            node.iac = None;
-            nodes.push(node);
+            if let Some(spec) = imported_node_spec(descriptor(AwsResourceKey::BedrockCustomModel)) {
+                let mut meta = BTreeMap::new();
+                meta.insert("terraform_address".to_string(), json!(res.addr));
+                meta.insert("terraform_guardrail_type".to_string(), json!(res.rtype));
+                meta.insert("guardrails_enabled".to_string(), json!(true));
+                meta.insert("guardrail_id".to_string(), json!(gr_name));
+                let mut node = build_imported_node(
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: &res.rname,
+                        resource_type: &res.rtype,
+                        metadata: meta,
+                        aws_ref: None,
+                    },
+                );
+                node.iac = None;
+                nodes.push(node);
+            }
         }
         return;
     }
@@ -223,28 +231,27 @@ fn apply_bedrock_logging(
     let mut targets: Vec<&mut Node> = nodes.iter_mut().filter(|n| is_bedrock_node(n)).collect();
     if targets.is_empty() {
         if let Some(stable_id) = addr_to_id.get(&res.addr).cloned() {
-            let mut meta = BTreeMap::new();
-            meta.insert("terraform_address".to_string(), json!(res.addr));
-            meta.insert("terraform_logging_type".to_string(), json!(res.rtype));
-            meta.insert("invocation_logging_enabled".to_string(), json!(true));
-            if let Some(d) = dest {
-                meta.insert("logging_destination".to_string(), json!(d));
+            if let Some(spec) = imported_node_spec(descriptor(AwsResourceKey::BedrockCustomModel)) {
+                let mut meta = BTreeMap::new();
+                meta.insert("terraform_address".to_string(), json!(res.addr));
+                meta.insert("terraform_logging_type".to_string(), json!(res.rtype));
+                meta.insert("invocation_logging_enabled".to_string(), json!(true));
+                if let Some(d) = dest {
+                    meta.insert("logging_destination".to_string(), json!(d));
+                }
+                let mut node = build_imported_node(
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: &res.rname,
+                        resource_type: &res.rtype,
+                        metadata: meta,
+                        aws_ref: None,
+                    },
+                );
+                node.iac = None;
+                nodes.push(node);
             }
-            let mut node = build_imported_node(
-                stable_id,
-                ImportedNodeSpec {
-                    slug: "amazon-bedrock",
-                    entry_id: "service:artificial-intelligence:amazon-bedrock",
-                    category: "artificial-intelligence",
-                    kind: NodeKind::Service,
-                },
-                &res.rname,
-                &res.rtype,
-                meta,
-                None,
-            );
-            node.iac = None;
-            nodes.push(node);
         }
         return;
     }

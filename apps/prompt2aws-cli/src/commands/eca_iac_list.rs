@@ -4,19 +4,19 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use p2a_application::ExportArchitectureRequest;
+use p2a_application::{ExportArchitectureRequest, IacTargetFormat};
 use p2a_ports::NeverCancelled;
 
 use super::eca_iac::load_hcl_files_bounded;
 use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse, InputTarget};
 use crate::commands::output::load_document_with_global;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess, CliWorkspaceReadAccess as _};
 
 pub(super) fn run_iac_list(json: bool, global: &GlobalCliArgs) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let runtime = composition::build_read_only_runtime(global)?;
     let files = runtime
-        .services
+        .workspace_read_services()
         .list_workspace_iac_files()
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if json {
@@ -75,7 +75,7 @@ fn is_p2a_document_path(path: &Path) -> bool {
 }
 
 fn load_hcl_for_validate_target(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     path: Option<&Path>,
     doc_id: Option<&str>,
     global: &GlobalCliArgs,
@@ -92,9 +92,8 @@ fn load_hcl_for_validate_target(
             let mut val_opts = ExportArchitectureRequest::default().validator_options;
             val_opts.include_best_practices = true;
             let bundle = runtime
-                .services
-                .iac
-                .generate_terraform_bundle(&doc, None, val_opts)
+                .read_services()
+                .generate_iac_bundle(&doc, None, IacTargetFormat::Terraform, val_opts)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             Ok(bundle.files)
         }
@@ -103,9 +102,8 @@ fn load_hcl_for_validate_target(
             let mut val_opts = ExportArchitectureRequest::default().validator_options;
             val_opts.include_best_practices = true;
             let bundle = runtime
-                .services
-                .iac
-                .generate_terraform_bundle(&doc, None, val_opts)
+                .read_services()
+                .generate_iac_bundle(&doc, None, IacTargetFormat::Terraform, val_opts)
                 .map_err(|err| CliFailure::from_application_error(&err))?;
             Ok(bundle.files)
         }
@@ -114,7 +112,7 @@ fn load_hcl_for_validate_target(
 }
 
 pub(super) fn run_iac_validate(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     path: Option<&Path>,
     doc_id: Option<&str>,
     terraform_cli: Option<&PathBuf>,
@@ -131,8 +129,7 @@ pub(super) fn run_iac_validate(
     let files = load_hcl_for_validate_target(runtime, path, doc_id, global)?;
     if terraform_cli.is_some() {
         let res = runtime
-            .services
-            .iac
+            .read_services()
             .validate_hcl_with_sandbox_with_plugin_dir(
                 &files,
                 clean_plugin_dir.as_deref(),
@@ -166,7 +163,7 @@ pub(super) fn run_iac_validate(
         }
         Ok(())
     } else {
-        let rep = runtime.services.iac.validate_hcl_offline(&files);
+        let rep = runtime.read_services().validate_hcl_offline(&files);
         if json {
             println!(
                 "{}",

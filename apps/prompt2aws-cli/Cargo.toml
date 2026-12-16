@@ -33,12 +33,11 @@ aws-live = ["p2a-infrastructure/aws-live"]
 base64.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-getrandom.workspace = true
 hex.workspace = true
 notify = { version = "8.0", default-features = false, features = ["macos_fsevent"] }
-p2a-ai.workspace = true
+p2a-ai = { workspace = true, features = ["benchmark"] }
 p2a-application = { workspace = true, features = ["png"] }
-p2a-catalog = { workspace = true, features = ["archive"] }
+p2a-catalog.workspace = true
 p2a-infrastructure.workspace = true
 p2a-layout = { workspace = true, features = ["debug-svg", "json-schema"] }
 p2a-ports.workspace = true

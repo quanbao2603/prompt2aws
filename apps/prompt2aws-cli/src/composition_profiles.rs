@@ -6,15 +6,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use p2a_catalog::{
-    compute_uncovered_services, parse_aws_icon_zip, ArchiveParseOptions, ArchiveProvenance,
-    CatalogRegistry, SyncedCatalogOutput, OFFICIAL_AWS_ICONS_PAGE_URL,
-};
-use p2a_schema::catalog::CatalogCounts;
+use p2a_catalog::OFFICIAL_AWS_ICONS_PAGE_URL;
 
 use crate::commands::input::is_reparse_or_symlink;
 use crate::commands::CliFailure;
-use crate::composition_ws_fs::{read_regular_file_bounded, read_regular_file_bytes_no_symlink};
+use crate::composition_ws_fs::read_regular_file_bounded;
 
 pub const GLOBAL_PROFILES_REL: &str = "profiles.json";
 pub const MAX_GLOBAL_PROFILES_BYTES: usize = 128 * 1024;
@@ -97,52 +93,11 @@ pub(crate) fn ensure_global_profiles_path() -> Result<PathBuf, CliFailure> {
     Ok(target)
 }
 
-#[derive(Debug, Clone)]
-pub struct LocalArchiveSyncSummary {
-    pub target_dir: PathBuf,
-    pub archive_sha256: String,
-    pub content_hash: String,
-    pub release_date: Option<String>,
-    pub counts: CatalogCounts,
-    pub svg_assets_count: usize,
-    pub uncovered_services: Vec<String>,
-    pub unchanged: bool,
-}
-
 pub const fn official_aws_icons_page_url() -> &'static str {
     OFFICIAL_AWS_ICONS_PAGE_URL
 }
 
-pub(crate) fn sync_icons_with_writer<F>(
-    archive_path: &Path,
-    target_dir: &Path,
-    write_staged: F,
-) -> Result<LocalArchiveSyncSummary, String>
-where
-    F: FnOnce(&Path, &SyncedCatalogOutput) -> Result<bool, String>,
-{
-    let cwd = std::env::current_dir()
-        .map_err(|err| format!("failed resolving working directory: {err}"))?;
-    let bytes = read_regular_file_bytes_no_symlink(&cwd, archive_path, "local archive")?;
-    let provenance = ArchiveProvenance {
-        page_url: Some(OFFICIAL_AWS_ICONS_PAGE_URL.to_string()),
-        archive_url: None,
-        retrieved_at: None,
-    };
-    let output = parse_aws_icon_zip(&bytes, provenance, ArchiveParseOptions::default())
-        .map_err(|err| format!("archive sync failed: {err}"))?;
-    let unchanged = write_staged(target_dir, &output)?;
-    let embedded = CatalogRegistry::from_embedded()
-        .map_err(|err| format!("failed loading curated rules: {err}"))?;
-    let uncovered_services = compute_uncovered_services(&output.catalog, embedded.rules());
-    Ok(LocalArchiveSyncSummary {
-        target_dir: target_dir.to_path_buf(),
-        archive_sha256: output.catalog.source.archive_sha256,
-        content_hash: output.catalog.content_hash,
-        release_date: output.catalog.source.release_date,
-        counts: output.catalog.counts,
-        svg_assets_count: output.assets.len(),
-        uncovered_services,
-        unchanged,
-    })
+pub fn resolve_default_icon_cache_dir() -> Result<PathBuf, String> {
+    crate::composition::default_icon_cache_dir()
+        .ok_or_else(|| "cannot resolve home directory (USERPROFILE/HOME unset)".to_string())
 }

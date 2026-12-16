@@ -1,86 +1,93 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use p2a_ports::{AiProviderPort, PortError, SecretKey};
-use p2a_security::OutboundNetPolicy;
+use p2a_ports::{PortError, SecretKey};
 use reqwest::header::HeaderMap;
 
-use crate::ai::anthropic_compatible::AnthropicCompatibleAdapter;
-use crate::ai::gemini::GeminiAdapter;
-use crate::ai::http_transport::{
-    build_http_client, get_bounded, validate_url_with_dns_async, AiHttpConfig,
-};
-use crate::ai::openai::{OpenAiAdapter, DEFAULT_OPENAI_ENDPOINT};
-use crate::ai::openai_compatible::OpenAiCompatibleAdapter;
+use crate::ai::registry::{AiFactoryBuildArgs, AiProviderDescriptor};
+use crate::shared::http_transport::{get_bounded, validate_url_with_dns_async, AiHttpConfig};
 
 use super::classify::{
-    cloud_probe_http_cfg, derive_ollama_tags_url, redact_message, CompatibleProbeSpec,
-    ProbeContext, OLLAMA_PROBE_TIMEOUT_SECS, PROBE_MAX_RESPONSE_BYTES,
+    cloud_probe_http_cfg, derive_ollama_tags_url, redact_message, ProbeContext,
+    OLLAMA_PROBE_TIMEOUT_SECS, PROBE_MAX_RESPONSE_BYTES,
 };
-use super::AiProbeResult;
+use super::{AiProbeOptions, AiProbeResult};
 
-pub(super) async fn probe_compatible_provider(
+pub(crate) async fn probe_mock_descriptor(
     ctx: &ProbeContext<'_>,
-    spec: CompatibleProbeSpec<'_>,
+    desc: &AiProviderDescriptor,
 ) -> Result<AiProbeResult, PortError> {
-    let candidate_url = match spec.raw_base_url.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => (spec.normalize_fn)(raw),
-        None => spec.default_endpoint.to_string(),
+    Ok(ctx.result(
+        desc.id,
+        true,
+        "connected",
+        "Offline deterministic mock provider is ready.",
+    ))
+}
+
+pub(crate) async fn probe_compatible_descriptor(
+    ctx: &ProbeContext<'_>,
+    opts: &AiProbeOptions<'_>,
+    desc: &AiProviderDescriptor,
+) -> Result<AiProbeResult, PortError> {
+    let raw_base_url = opts
+        .openai_compatible_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let candidate_url = match (raw_base_url, desc.normalize_endpoint) {
+        (Some(raw), Some(norm_fn)) => norm_fn(raw),
+        (Some(raw), None) => raw.to_string(),
+        (None, _) => desc.default_endpoint.unwrap_or_default().to_string(),
     };
     let policy = ctx
         .policy_override
         .clone()
-        .unwrap_or_else(OutboundNetPolicy::for_openai_compatible);
+        .unwrap_or_else(desc.default_net_policy);
     if let Err(err) = policy.validate_url(&candidate_url) {
         return Ok(ctx.result(
-            spec.provider,
+            desc.id,
             false,
             "invalid_url",
             redact_message(&err.to_string()),
         ));
     }
-    if let Some(missing) = ctx
-        .check_key(spec.secret_key, spec.provider, spec.missing_key_message)
-        .await?
-    {
-        return Ok(missing);
+    if let Some(secret_name) = desc.api_key_secret_name {
+        let missing_msg = format!("{} API key is not configured.", desc.display_name);
+        if let Some(missing) = ctx
+            .check_key(
+                SecretKey::provider_api_key(secret_name),
+                desc.id,
+                &missing_msg,
+            )
+            .await?
+        {
+            return Ok(missing);
+        }
     }
     if let Err(err) = validate_url_with_dns_async(&policy, &candidate_url).await {
-        return Ok(ctx.classify_error(spec.provider, &err));
+        return Ok(ctx.classify_error(desc.id, &err));
     }
 
-    let cfg = cloud_probe_http_cfg();
-    let store = Arc::clone(&ctx.secret_store);
-    let built: Result<Box<dyn AiProviderPort>, PortError> =
-        if spec.provider == "anthropic_compatible" {
-            AnthropicCompatibleAdapter::new_with_policy(
-                store,
-                Some(candidate_url),
-                ctx.model.clone(),
-                cfg,
-                policy,
-            )
-            .map(|a| Box::new(a) as Box<dyn AiProviderPort>)
-        } else {
-            OpenAiCompatibleAdapter::new_with_policy(
-                store,
-                Some(candidate_url),
-                ctx.model.clone(),
-                cfg,
-                policy,
-            )
-            .map(|a| Box::new(a) as Box<dyn AiProviderPort>)
-        };
+    let built = (desc.factory)(&AiFactoryBuildArgs {
+        model: ctx.model.clone(),
+        endpoint_override: Some(candidate_url),
+        aws_region: opts.aws_region.clone(),
+        secret_store: Arc::clone(&ctx.secret_store),
+        http_cfg: cloud_probe_http_cfg(),
+        policy_override: Some(policy),
+    });
     let adapter = match built {
         Ok(a) => a,
-        Err(err) => return Ok(ctx.classify_error(spec.provider, &err)),
+        Err(err) => return Ok(ctx.classify_error(desc.id, &err)),
     };
+    let connected_prefix = format!("Connected to {} endpoint", desc.display_name);
     Ok(ctx
-        .run_adapter(spec.provider, spec.connected_prefix, adapter.as_ref())
+        .run_adapter(desc.id, &connected_prefix, adapter.as_ref())
         .await)
 }
 
-pub(super) async fn probe_ollama(
+pub(crate) async fn probe_ollama_descriptor(
     ctx: &ProbeContext<'_>,
     ollama_endpoint: Option<&str>,
 ) -> Result<AiProbeResult, PortError> {
@@ -88,7 +95,7 @@ pub(super) async fn probe_ollama(
     let policy = ctx
         .policy_override
         .clone()
-        .unwrap_or_else(OutboundNetPolicy::for_local_ollama);
+        .unwrap_or_else(p2a_security::OutboundNetPolicy::for_local_ollama);
     if let Err(err) = validate_url_with_dns_async(&policy, &tags_url).await {
         return Ok(ctx.classify_error("ollama", &err));
     }
@@ -99,10 +106,8 @@ pub(super) async fn probe_ollama(
         max_response_bytes: PROBE_MAX_RESPONSE_BYTES,
         ..AiHttpConfig::default()
     };
-    let client = build_http_client(&cfg)?;
     match get_bounded(
         "ollama",
-        &client,
         &policy,
         &cfg,
         &tags_url,
@@ -125,93 +130,73 @@ pub(super) async fn probe_ollama(
     }
 }
 
-pub(super) async fn probe_openai(ctx: &ProbeContext<'_>) -> Result<AiProbeResult, PortError> {
-    let policy = ctx
-        .policy_override
-        .clone()
-        .unwrap_or_else(OutboundNetPolicy::cloud_ai_default);
-    if let Err(err) = policy.validate_url(DEFAULT_OPENAI_ENDPOINT) {
-        return Ok(ctx.result(
-            "openai",
-            false,
-            "invalid_url",
-            redact_message(&err.to_string()),
-        ));
-    }
-    if let Some(missing) = ctx
-        .check_key(
-            SecretKey::openai_api_key(),
-            "openai",
-            "OpenAI API key is not configured.",
-        )
-        .await?
-    {
-        return Ok(missing);
-    }
-    let adapter = OpenAiAdapter::new(
-        Arc::clone(&ctx.secret_store),
-        ctx.model.clone(),
-        cloud_probe_http_cfg(),
-    )?
-    .with_policy(policy);
-    Ok(ctx
-        .run_adapter("openai", "Connected to OpenAI", &adapter)
-        .await)
-}
-
-pub(super) async fn probe_gemini(ctx: &ProbeContext<'_>) -> Result<AiProbeResult, PortError> {
-    let policy = ctx
-        .policy_override
-        .clone()
-        .unwrap_or_else(OutboundNetPolicy::cloud_ai_default);
-    let probe_url =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
-    if let Err(err) = policy.validate_url(probe_url) {
-        return Ok(ctx.result(
-            "gemini",
-            false,
-            "invalid_url",
-            redact_message(&err.to_string()),
-        ));
-    }
-    if let Some(missing) = ctx
-        .check_key(
-            SecretKey::gemini_api_key(),
-            "gemini",
-            "Gemini API key is not configured.",
-        )
-        .await?
-    {
-        return Ok(missing);
-    }
-    let adapter = match GeminiAdapter::new(
-        Arc::clone(&ctx.secret_store),
-        ctx.model.clone(),
-        cloud_probe_http_cfg(),
-    ) {
-        Ok(a) => a.with_policy(policy),
-        Err(err) => return Ok(ctx.classify_error("gemini", &err)),
-    };
-    Ok(ctx
-        .run_adapter("gemini", "Connected to Gemini", &adapter)
-        .await)
-}
-
-pub(super) async fn probe_bedrock(
+pub(crate) async fn probe_cloud_api_descriptor(
     ctx: &ProbeContext<'_>,
+    opts: &AiProbeOptions<'_>,
+    desc: &AiProviderDescriptor,
+) -> Result<AiProbeResult, PortError> {
+    let policy = ctx
+        .policy_override
+        .clone()
+        .unwrap_or_else(desc.default_net_policy);
+    if let Some(endpoint) = desc.default_endpoint {
+        if let Err(err) = policy.validate_url(endpoint) {
+            return Ok(ctx.result(
+                desc.id,
+                false,
+                "invalid_url",
+                redact_message(&err.to_string()),
+            ));
+        }
+    }
+    if let Some(secret_name) = desc.api_key_secret_name {
+        let missing_msg = format!("{} API key is not configured.", desc.display_name);
+        if let Some(missing) = ctx
+            .check_key(
+                SecretKey::provider_api_key(secret_name),
+                desc.id,
+                &missing_msg,
+            )
+            .await?
+        {
+            return Ok(missing);
+        }
+    }
+    let built = (desc.factory)(&AiFactoryBuildArgs {
+        model: ctx.model.clone(),
+        endpoint_override: None,
+        aws_region: opts.aws_region.clone(),
+        secret_store: Arc::clone(&ctx.secret_store),
+        http_cfg: cloud_probe_http_cfg(),
+        policy_override: Some(policy),
+    });
+    let adapter = match built {
+        Ok(a) => a,
+        Err(err) => return Ok(ctx.classify_error(desc.id, &err)),
+    };
+    let connected_prefix = format!("Connected to {}", desc.display_name);
+    Ok(ctx
+        .run_adapter(desc.id, &connected_prefix, adapter.as_ref())
+        .await)
+}
+
+pub(crate) async fn probe_bedrock_descriptor(
+    ctx: &ProbeContext<'_>,
+    desc: &AiProviderDescriptor,
     aws_region: Option<String>,
 ) -> Result<AiProbeResult, PortError> {
     let region = aws_region
+        .clone()
         .or_else(|| std::env::var("AWS_REGION").ok())
         .unwrap_or_else(|| "us-east-1".to_string());
     let policy = ctx
         .policy_override
         .clone()
-        .unwrap_or_else(OutboundNetPolicy::for_aws_live);
+        .unwrap_or_else(desc.default_net_policy);
     let probe_url = format!("https://bedrock-runtime.{region}.amazonaws.com/");
     if let Err(err) = policy.validate_url(&probe_url) {
         return Ok(ctx.result(
-            "bedrock",
+            desc.id,
             false,
             "invalid_url",
             redact_message(&err.to_string()),
@@ -219,21 +204,26 @@ pub(super) async fn probe_bedrock(
     }
     #[cfg(feature = "bedrock")]
     {
-        let adapter = crate::ai::BedrockAdapter::new(
-            region,
-            ctx.model.clone(),
-            Arc::clone(&ctx.secret_store),
-        )
-        .with_net_policy(policy)
-        .with_http_config(cloud_probe_http_cfg());
+        let built = (desc.factory)(&AiFactoryBuildArgs {
+            model: ctx.model.clone(),
+            endpoint_override: None,
+            aws_region: Some(region),
+            secret_store: Arc::clone(&ctx.secret_store),
+            http_cfg: cloud_probe_http_cfg(),
+            policy_override: Some(policy),
+        });
+        let adapter = match built {
+            Ok(a) => a,
+            Err(err) => return Ok(ctx.classify_error(desc.id, &err)),
+        };
         Ok(ctx
-            .run_adapter("bedrock", "Connected to AWS Bedrock", &adapter)
+            .run_adapter(desc.id, "Connected to AWS Bedrock", adapter.as_ref())
             .await)
     }
     #[cfg(not(feature = "bedrock"))]
     {
         Ok(ctx.result(
-            "bedrock",
+            desc.id,
             false,
             "unreachable",
             "AWS Bedrock adapter feature is disabled in this build.",

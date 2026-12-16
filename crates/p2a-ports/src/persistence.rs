@@ -8,13 +8,17 @@ use serde_json::Value;
 use crate::error::PortError;
 
 pub use crate::persistence_iac::{
-    WorkspaceIacFileEntry, WorkspaceIacFilePort, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES,
-    MAX_IAC_LIST_FILES,
+    WorkspaceIacFileEntry, WorkspaceIacReader, WorkspaceIacWriter, MAX_IAC_DIR_DEPTH,
+    MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
 };
 pub use crate::persistence_runs::{
-    DriftIntentRepository, DriftSyncIntentRecord, ProposalQueryFilter, ProposalRecord,
-    ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
-    RuntimeRunRepository, RuntimeRunSyncSummary,
+    DriftIntentRepository, DriftSyncIntentRecord, ProposalLifecyclePort, ProposalQueryFilter,
+    ProposalQueryPort, ProposalRecord, ProposalSyncSummary, ProposalTerminalReceipt, RunCasSpec,
+    RunStateCasUpdate, RuntimeRunRecord, RuntimeRunStore, RuntimeRunSyncSummary,
+};
+pub use crate::persistence_workspace::{
+    WorkspaceFileReadPort, WorkspaceRuntimeDescriptor, WorkspaceRuntimeDescriptorPort,
+    WorkspaceWaiverPort, WorkspaceWaiverRecord,
 };
 
 /// Lightweight catalog entry for a stored architecture document.
@@ -120,43 +124,20 @@ pub struct ChatMessageRecord {
     pub created_at: u64,
 }
 
-/// Optimistic-concurrency document repository (`AGENTS.md` §16.0).
-pub trait DocumentRepository: Send + Sync {
+/// Read-only document repository (`ADR-023`).
+pub trait DocumentReadPort: Send + Sync {
+    /// Loads a canonical document by ID if present.
     fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError>;
 
-    /// Saves `doc` using compare-and-swap on `expected_revision`:
-    /// - `None` creates a new document (conflicts if `doc.meta.id` already exists).
-    /// - `Some(rev)` requires the stored revision to equal `rev`, otherwise returns `PortErrorCategory::Conflict`.
-    fn save_document(
-        &self,
-        expected_revision: Option<u64>,
-        doc: &ArchitectureDocument,
-        updated_at_epoch_secs: u64,
-    ) -> Result<DocumentSummary, PortError>;
-
-    /// Atomically commits a document mutation together with an optional immutable version snapshot,
-    /// optional redacted audit event, and optional `runtime_runs` status CAS transition inside ONE
-    /// atomic persistence transaction (`P0-3`, `P1-5`, `AGENTS.md` §16.0).
-    ///
-    /// `run_cas`, when provided as `(run_id, expected_status, new_status, updated_at_epoch_secs)`,
-    /// atomically transitions `runtime_runs` only when its current status equals `expected_status`,
-    /// rolling back the entire commit on any CAS conflict.
-    fn commit_document_change_atomic(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<(&str, &str, &str, u64)>,
-    ) -> Result<DocumentSummary, PortError>;
-
+    /// Lists lightweight summaries of all persisted documents.
     fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError>;
+}
 
-    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError>;
-
-    /// DB v6 atomic document commit supporting pre-document draft linking (`expected_rev == None`),
-    /// `state_revision` CAS on `runtime_runs`, and durable `proposal_terminal_receipts` (`ADR-013`).
-    fn commit_document_change_with_cas_v6(
+/// Optimistic-concurrency document write & atomic proposal commit port (`AGENTS.md` §16.0, `ADR-023`).
+pub trait DocumentWritePort: Send + Sync {
+    /// Atomically commits a document mutation with CAS on `expected_rev`, optional immutable version
+    /// snapshot, optional redacted audit event, and optional DB v6 `RunCasSpec` transition (`ADR-013`, `ADR-023`).
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
@@ -164,6 +145,9 @@ pub trait DocumentRepository: Send + Sync {
         audit_event: Option<&AuditEventRecord>,
         run_cas: Option<RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError>;
+
+    /// Atomically deletes a document at `expected_revision`.
+    fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError>;
 
     /// Atomically verifies `expected_revision`, persists durable `proposal_terminal_receipts` and
     /// `audit_events` BEFORE cascade, optionally CAS-checks `runtime_runs`, and deletes `documents`
@@ -176,6 +160,15 @@ pub trait DocumentRepository: Send + Sync {
         run_cas: Option<RunCasSpec<'_>>,
         receipt: &ProposalTerminalReceipt,
     ) -> Result<(), PortError>;
+}
+
+/// Persisted logical undo/redo cursor repository (`F-R17-06`, DB v7, `ADR-023`).
+pub trait HistoryCursorPort: Send + Sync {
+    /// Reads the persisted logical undo/redo cursor (`document_history_cursor`, DB v7) for `document_id`.
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<DocumentHistoryCursor>, PortError>;
 
     /// Atomically updates `documents`, `document_history_cursor`, and `audit_events` for logical
     /// Undo/Redo without inserting a duplicate `document_versions` snapshot (`F-R17-06`, DB v7).
@@ -189,8 +182,9 @@ pub trait DocumentRepository: Send + Sync {
     ) -> Result<DocumentSummary, PortError>;
 }
 
-/// Immutable version-history repository supporting undo/redo and non-destructive restore.
-pub trait VersionRepository: Send + Sync {
+/// Immutable version-snapshot repository (`ADR-023`).
+pub trait VersionSnapshotPort: Send + Sync {
+    /// Records an immutable snapshot version for `doc`.
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -200,30 +194,15 @@ pub trait VersionRepository: Send + Sync {
         created_at_epoch_secs: u64,
     ) -> Result<DocumentVersionSummary, PortError>;
 
+    /// Lists immutable version summaries for `document_id`.
     fn list_versions(&self, document_id: &str) -> Result<Vec<DocumentVersionSummary>, PortError>;
 
+    /// Loads a stored immutable snapshot payload for `(document_id, version_id)`.
     fn get_version_snapshot(
         &self,
         document_id: &str,
         version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError>;
-
-    /// Reads the persisted logical undo/redo cursor (`document_history_cursor`, DB v7) for `document_id`.
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<DocumentHistoryCursor>, PortError>;
-
-    /// Restores a historical snapshot onto `document_id` atomically when stored revision equals
-    /// `expected_revision`, creating a NEW head version without deleting prior history.
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError>;
 }
 
 /// Redacted audit-trail port (`AGENTS.md` §15.8).

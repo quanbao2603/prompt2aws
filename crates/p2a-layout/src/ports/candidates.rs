@@ -11,7 +11,10 @@ use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
 use crate::result::{ContainerGeometry, NodeGeometry};
 use crate::scene::{Scene, SceneEdge};
 
-use super::corridor::{best_face_point_with_stub, evaluate_corridor, CorridorObstacleIndex};
+use super::corridor::{
+    best_face_point_with_stub, evaluate_corridor, CorridorEvalQuery, CorridorObstacleIndex,
+    FacePointQuery,
+};
 
 /// Resolves effective flow direction for `edge_id` using LCA container override if set,
 /// otherwise falling back to page direction (D10).
@@ -169,18 +172,31 @@ struct CandidateScore {
     approx_length: i64,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct SidePairQuery<'a> {
+    pub edge: &'a SceneEdge,
+    pub src_rect: IntRect,
+    pub dst_rect: IntRect,
+    pub scene: &'a Scene,
+    pub hierarchy: &'a Hierarchy,
+    pub containers: &'a BTreeMap<String, ContainerGeometry>,
+    pub nodes: &'a BTreeMap<String, NodeGeometry>,
+    pub obstacle_index: &'a CorridorObstacleIndex,
+}
+
 pub(crate) fn select_best_side_pair(
-    edge: &SceneEdge,
-    src_rect: IntRect,
-    dst_rect: IntRect,
-    scene: &Scene,
-    hierarchy: &Hierarchy,
-    containers: &BTreeMap<String, ContainerGeometry>,
-    nodes: &BTreeMap<String, NodeGeometry>,
-    obstacle_index: &CorridorObstacleIndex,
+    query: &SidePairQuery<'_>,
     diagnostics: &mut Vec<ValidationIssue>,
 ) -> (PortSide, PortSide) {
+    let SidePairQuery {
+        edge,
+        src_rect,
+        dst_rect,
+        scene,
+        hierarchy,
+        containers,
+        nodes,
+        obstacle_index,
+    } = *query;
     let dir = effective_flow_direction(&edge.id, scene, hierarchy);
     let pinned_src = edge.ov.source_port.as_ref().map(|p| p.side);
     let pinned_dst = edge.ov.target_port.as_ref().map(|p| p.side);
@@ -207,40 +223,40 @@ pub(crate) fn select_best_side_pair(
     let mut best_score: Option<CandidateScore> = None;
 
     for (rank, &(src_side, dst_side)) in candidates.iter().enumerate() {
-        let (src_pt, src_ok) = best_face_point_with_stub(
-            &edge.effective_from,
-            src_side,
-            edge.ov.source_port.as_ref().map(|p| p.offset_permille),
+        let (src_pt, src_ok) = best_face_point_with_stub(&FacePointQuery {
+            entity_id: &edge.effective_from,
+            side: src_side,
+            pinned_permille: edge.ov.source_port.as_ref().map(|p| p.offset_permille),
             containers,
             nodes,
-            obstacle_index,
-            &extra_hard,
+            index: obstacle_index,
+            extra_hard: &extra_hard,
             clearance,
-            scene.grid,
-        );
-        let (dst_pt, dst_ok) = best_face_point_with_stub(
-            &edge.effective_to,
-            dst_side,
-            edge.ov.target_port.as_ref().map(|p| p.offset_permille),
+            grid: scene.grid,
+        });
+        let (dst_pt, dst_ok) = best_face_point_with_stub(&FacePointQuery {
+            entity_id: &edge.effective_to,
+            side: dst_side,
+            pinned_permille: edge.ov.target_port.as_ref().map(|p| p.offset_permille),
             containers,
             nodes,
-            obstacle_index,
-            &extra_hard,
+            index: obstacle_index,
+            extra_hard: &extra_hard,
             clearance,
-            scene.grid,
-        );
+            grid: scene.grid,
+        });
         let stub_failures = u32::from(!src_ok) + u32::from(!dst_ok);
 
         let (corridor_hard_hits, corridor_header_hits, u_turn_count, min_bends, approx_length) =
-            evaluate_corridor(
+            evaluate_corridor(&CorridorEvalQuery {
                 src_pt,
                 src_side,
                 dst_pt,
                 dst_side,
-                clearance,
-                obstacle_index,
-                &extra_hard,
-            );
+                pad: clearance,
+                index: obstacle_index,
+                extra_hard: &extra_hard,
+            });
 
         let score = CandidateScore {
             stub_failures,

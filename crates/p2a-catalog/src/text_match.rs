@@ -3,6 +3,9 @@ use std::cmp::Reverse;
 use p2a_schema::catalog::CatalogIconEntry;
 use p2a_schema::model::CatalogEntryKind;
 
+use crate::descriptor_index::is_non_aws_with_rules;
+use crate::descriptors::{embedded_descriptor_document, ClassifierRules};
+
 pub(crate) fn update_best_phrase<'a>(
     best: &mut Option<(u8, Reverse<usize>, &'a CatalogIconEntry)>,
     cand: (u8, Reverse<usize>, &'a CatalogIconEntry),
@@ -93,11 +96,18 @@ pub(crate) fn kind_rank(kind: CatalogEntryKind, prefer_resource: bool) -> u8 {
     }
 }
 
-pub(crate) fn is_container_image_hint(label: &str, subtitle: Option<&str>) -> bool {
+pub(crate) fn is_container_image_hint(
+    rules: &ClassifierRules,
+    label: &str,
+    subtitle: Option<&str>,
+) -> bool {
     for raw in [Some(label), subtitle].into_iter().flatten() {
         let words = normalize_words(raw);
-        if contains_whole_phrase(&words, "container image")
-            || contains_whole_phrase(&words, "ecr image")
+        if rules
+            .container_image
+            .hint_phrases
+            .iter()
+            .any(|phrase| contains_whole_phrase(&words, phrase))
         {
             return true;
         }
@@ -106,6 +116,7 @@ pub(crate) fn is_container_image_hint(label: &str, subtitle: Option<&str>) -> bo
 }
 
 pub(crate) fn is_explicit_resource_query(
+    rules: &ClassifierRules,
     entry_id: Option<&str>,
     slug: Option<&str>,
     label: &str,
@@ -118,23 +129,6 @@ pub(crate) fn is_explicit_resource_query(
         return true;
     }
 
-    const EXPLICIT_RESOURCE_PHRASES: &[&str] = &[
-        "users",
-        "user",
-        "client",
-        "clients",
-        "container image",
-        "ecr image",
-        "nat gateway",
-        "internet gateway",
-        "vpc endpoint",
-        "vpc endpoints",
-        "alb",
-        "nlb",
-        "application load balancer",
-        "network load balancer",
-    ];
-
     for raw in [entry_id, slug, Some(label), subtitle]
         .into_iter()
         .flatten()
@@ -143,7 +137,7 @@ pub(crate) fn is_explicit_resource_query(
         if words.is_empty() {
             continue;
         }
-        for phrase in EXPLICIT_RESOURCE_PHRASES {
+        for phrase in &rules.explicit_resource_phrases {
             if contains_whole_phrase(&words, phrase) {
                 return true;
             }
@@ -181,52 +175,15 @@ pub(crate) fn normalize_slug(input: &str) -> String {
     normalize_words(input).replace(' ', "-")
 }
 
-const NON_AWS_EXTERNAL_TOOLS: &[&str] = &[
-    "git",
-    "github",
-    "github repository",
-    "git repository",
-    "github actions",
-    "github action",
-    "gitlab",
-    "gitlab repository",
-    "bitbucket",
-    "test caller",
-    "human reviewer",
-    "packer",
-    "hashicorp packer",
-    "hashi corp packer",
-    "email",
-    "chats",
-    "chat",
-    "slack",
-    "jira",
-    "developer workstation",
-    "simulated car",
-    "simulated electric car",
-    "simulated electric car data",
-    "third party data",
-    "saas partner data",
-    "streaming data",
-    "operational data",
-    "others channels",
-    "other channels",
-    "external identity provider",
-    "front end clients",
-    "ci",
-];
-
-/// Returns `true` when `label` normalizes to a known non-AWS external tool, actor, or data source
-/// (and is not explicitly prefixed with `"aws "` or `"amazon "`).
+/// Returns `true` when `label` normalizes to a known non-AWS external tool, human/client actor,
+/// simulation input, or generic third-party data channel (and is not prefixed with `"aws "` or `"amazon "`).
 ///
-/// Prevents bare labels like `"Email"` or `"Chats"` from force-matching AWS SES or AWS Chatbot,
-/// while allowing `"Amazon Simple Email Service"` and `"AWS Chatbot"` to resolve normally.
+/// Backed declaratively by `data/service_descriptors.yaml` (`classifier_rules.non_aws_external`).
 pub fn is_non_aws_external_tool(label: &str) -> bool {
-    let norm = normalize_words(label);
-    if norm.is_empty() || norm.starts_with("aws ") || norm.starts_with("amazon ") {
+    let Ok(doc) = embedded_descriptor_document() else {
         return false;
-    }
-    NON_AWS_EXTERNAL_TOOLS.contains(&norm.as_str())
+    };
+    is_non_aws_with_rules(label, &doc.classifier_rules.non_aws_external)
 }
 
 pub(crate) fn contains_whole_phrase(haystack: &str, needle: &str) -> bool {

@@ -7,7 +7,8 @@ use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use p2a_infrastructure::AppContainer;
 use p2a_ports::RuntimeRunRecord;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -17,7 +18,7 @@ fn setup_server() -> (axum::Router, Arc<ServerState>, String) {
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let token = generate_session_token()
+    let token = generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let state = ServerState::new(container.services(), token.clone(), None);
@@ -63,7 +64,7 @@ async fn create_sample_doc(app: &axum::Router, token: &str, doc_id: &str, title:
 #[tokio::test]
 async fn server_delete_document_enforces_2step_approval_cas_replay_cross_doc_and_sse() {
     let (app, state, token) = setup_server();
-    let mut sse_rx = state.events_tx.subscribe();
+    let mut sse_rx = state.sse_hub.subscribe();
 
     create_sample_doc(&app, &token, "doc_del_body", "Delete Via Body").await;
     create_sample_doc(&app, &token, "doc_del_hdr", "Delete Via Header").await;
@@ -73,8 +74,9 @@ async fn server_delete_document_enforces_2step_approval_cas_replay_cross_doc_and
 
     // Attach a runtime_run to doc_del_body to verify cleanup on delete.
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .records()
         .save_run(&RuntimeRunRecord {
             run_id: "run_del_1".to_string(),
             document_id: "doc_del_body".to_string(),
@@ -319,8 +321,9 @@ async fn server_delete_document_enforces_2step_approval_cas_replay_cross_doc_and
     assert_eq!(ok_del_json["deleted"]["id"], "doc_del_body");
     assert_eq!(ok_del_json["deleted"]["document_revision"], 0);
     assert!(state
-        .services
-        .runtime_runs
+        .app
+        .proposal_workflow()
+        .records()
         .get_run("run_del_1")
         .ok()
         .flatten()
@@ -557,7 +560,8 @@ async fn server_delete_document_rejects_forged_expired_handles_concurrency_and_r
 
     // 2. Signed but expired token (minted at epoch t=1 -> expires at t=301) -> 403 Forbidden.
     let expired_chal = state
-        .services
+        .app
+        .document_commands()
         .request_delete_document_approval("doc_sec_del", 0, p2a_ports::ApprovalActor::WebUser, 1)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -637,8 +641,8 @@ async fn server_delete_document_rejects_forged_expired_handles_concurrency_and_r
     assert_eq!(raw_hdr_del.status(), StatusCode::OK);
 
     let audit_rows = state
-        .services
-        .workspace()
+        .app
+        .workspace_policy()
         .list_audit_events(Some("doc_sec_del"), 50)
         .ok()
         .unwrap_or_default();

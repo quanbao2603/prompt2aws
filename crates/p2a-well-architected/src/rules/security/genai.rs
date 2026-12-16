@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::Node;
 
+use crate::autofix::{genai_container_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -11,12 +14,15 @@ use crate::rules::helpers::{
     is_bedrock_guardrail_node, is_bedrock_node, is_real_identifier, meta_bool, meta_str, rule_def,
     SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 fn connected_guardrail_has_real_id(
     node: &Node,
     edges: &[p2a_schema::Edge],
     nodes_by_id: &BTreeMap<&str, &Node>,
+    catalog: &CatalogRegistry,
 ) -> bool {
     edges.iter().any(|e| {
         let peer_id = if e.from == node.id {
@@ -29,7 +35,7 @@ fn connected_guardrail_has_real_id(
         let Some(peer) = nodes_by_id.get(peer_id).copied() else {
             return false;
         };
-        if !is_bedrock_guardrail_node(peer) {
+        if !is_bedrock_guardrail_node(peer, catalog) {
             return false;
         }
         let has_arn = peer
@@ -47,6 +53,7 @@ fn has_connected_guardrail_node(
     node: &Node,
     edges: &[p2a_schema::Edge],
     nodes_by_id: &BTreeMap<&str, &Node>,
+    catalog: &CatalogRegistry,
 ) -> bool {
     edges.iter().any(|e| {
         let peer_id = if e.from == node.id {
@@ -59,7 +66,7 @@ fn has_connected_guardrail_node(
         nodes_by_id
             .get(peer_id)
             .copied()
-            .is_some_and(is_bedrock_guardrail_node)
+            .is_some_and(|peer| is_bedrock_guardrail_node(peer, catalog))
     })
 }
 
@@ -87,7 +94,26 @@ impl WellArchitectedRule for BedrockGuardrailsRule {
     }
 
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_bedrock_node(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_bedrock_node(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node.is_some_and(|n| {
+            genai_container_fixes::can_fix_bedrock_guardrails(ctx.doc, ctx.finding, n, ctx.catalog)
+        })
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(genai_container_fixes::fix_bedrock_guardrails(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -100,15 +126,21 @@ impl WellArchitectedRule for BedrockGuardrailsRule {
                 .collect();
             let edges = &page.topology.edges;
 
-            for n in page.topology.nodes.iter().filter(|n| is_bedrock_node(n)) {
+            for n in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_bedrock_node(n, ctx.catalog))
+            {
                 let enabled = meta_bool(&n.metadata, &["guardrails_enabled"]);
                 let raw_id =
                     meta_str(&n.metadata, &["guardrail_id", "bedrock_guardrail_id"]).map(str::trim);
                 let valid_id = raw_id.filter(|s| is_real_identifier(s));
                 let has_placeholder = n.metadata.contains_key("guardrail_placeholder")
                     || raw_id.is_some_and(|s| !is_real_identifier(s));
-                let linked_real = connected_guardrail_has_real_id(n, edges, &nodes_by_id);
-                let linked_any = has_connected_guardrail_node(n, edges, &nodes_by_id);
+                let linked_real =
+                    connected_guardrail_has_real_id(n, edges, &nodes_by_id, ctx.catalog);
+                let linked_any = has_connected_guardrail_node(n, edges, &nodes_by_id, ctx.catalog);
 
                 if enabled == Some(false) {
                     out.push(

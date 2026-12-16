@@ -1,4 +1,4 @@
-//! Shared deterministic finding builders and re-exported AWS classifiers.
+//! Shared deterministic finding builders and `CatalogRegistry`-backed AWS classifiers.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,8 @@ use crate::model::{
     RemediationStep, RuleDefinition, WellArchitectedPillar,
 };
 
-pub(crate) use super::classifiers::*;
+pub(crate) use super::az_classifier::resolved_node_az_count;
+pub(crate) use super::catalog_classifiers::*;
 
 /// Returns `true` when `raw` is a non-empty identifier that is not a placeholder or disabled sentinel.
 pub(crate) fn is_real_identifier(raw: &str) -> bool {

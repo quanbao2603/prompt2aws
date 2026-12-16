@@ -12,6 +12,68 @@ const FORBIDDEN_RUST_RULES = new Set([
 ]);
 const RAW_FETCH_ALLOWLIST = new Set(["src/api/httpTransport.ts", "src/api/sseClient.ts"]);
 const TIMER_SETTERS = new Set(["setTimeout", "setInterval", "setImmediate"]);
+const WORKBENCH_TAB_OWNER = "src/components/workbench/tabRegistry.tsx";
+const EXPORT_FORMAT_OWNER = "src/api/exportFormatRegistry.ts";
+const EXPORT_FORMAT_TYPE_NAMES = new Set([
+  "ExportFormat",
+  "ExportBundleFormat",
+  "CopyableExportFormat",
+  "AnyExportFormat"
+]);
+const ARITHMETIC_MUTATION_OPS = new Set([
+  ts.SyntaxKind.PlusToken,
+  ts.SyntaxKind.MinusToken,
+  ts.SyntaxKind.PlusEqualsToken,
+  ts.SyntaxKind.MinusEqualsToken
+]);
+
+function isDocumentRevisionExpr(expr) {
+  if (!expr) return false;
+  if (ts.isParenthesizedExpression(expr)) return isDocumentRevisionExpr(expr.expression);
+  if (ts.isIdentifier(expr)) return expr.text === "document_revision";
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text === "document_revision";
+  return false;
+}
+
+function isArithmeticMutationExpr(expr) {
+  if (!expr) return false;
+  if (ts.isParenthesizedExpression(expr)) return isArithmeticMutationExpr(expr.expression);
+  if (ts.isBinaryExpression(expr) && ARITHMETIC_MUTATION_OPS.has(expr.operatorToken.kind)) {
+    return true;
+  }
+  if (
+    (ts.isPrefixUnaryExpression(expr) || ts.isPostfixUnaryExpression(expr)) &&
+    (expr.operator === ts.SyntaxKind.PlusPlusToken || expr.operator === ts.SyntaxKind.MinusMinusToken)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getPropertyAssignmentName(nameNode) {
+  if (ts.isIdentifier(nameNode) || ts.isStringLiteral(nameNode)) {
+    return nameNode.text;
+  }
+  return "";
+}
+
+function getNamedBindingsIdentifiers(clause) {
+  const names = [];
+  if (!clause) return names;
+  if (ts.isImportClause(clause)) {
+    if (clause.name) names.push(clause.name.text);
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        names.push((el.propertyName ?? el.name).text);
+      }
+    }
+  } else if (ts.isNamedExports(clause)) {
+    for (const el of clause.elements) {
+      names.push((el.propertyName ?? el.name).text);
+    }
+  }
+  return names;
+}
 
 function toPosixRel(filePath, rootDir) {
   const rel = path.relative(rootDir, filePath).replace(/\\/g, "/");
@@ -316,6 +378,157 @@ export function lintSourceText(relPath, sourceText) {
     // 8. Non-null assertions `!` in src/api/ production modules
     if (!isTest && normRel.startsWith("src/api/") && ts.isNonNullExpression(node)) {
       report(node, "boundary/no-non-null-assertion-in-api", "Non-null assertion '!' is forbidden on API DTOs inside src/api/");
+    }
+
+    // 9. SSE client must never call transport.dispose() (S0-7 / Gate 8)
+    if (!isTest && normRel === "src/api/sseClient.ts" && ts.isCallExpression(node)) {
+      const expr = node.expression;
+      const isDisposeProp =
+        (ts.isPropertyAccessExpression(expr) && expr.name.text === "dispose") ||
+        (ts.isElementAccessExpression(expr) &&
+          ts.isStringLiteral(expr.argumentExpression) &&
+          expr.argumentExpression.text === "dispose");
+      if (isDisposeProp) {
+        report(
+          node,
+          "architecture/no-sse-transport-dispose",
+          "transport.dispose() is forbidden inside src/api/sseClient.ts (SSE cleanup must not dispose the shared HttpTransport)"
+        );
+      }
+    }
+
+    // 10. Duck-type `isHttpCapable` is forbidden anywhere in frontend/web/src/ (S1-4 / Gate 8)
+    if (
+      (ts.isIdentifier(node) && node.text === "isHttpCapable") ||
+      (ts.isStringLiteral(node) && node.text === "isHttpCapable")
+    ) {
+      report(
+        node,
+        "architecture/no-duck-type-http-capable",
+        "Duck-type 'isHttpCapable' is forbidden in frontend/web/src/ (use SseSessionBridge directly)"
+      );
+    }
+
+    // 11. Client-computed `document_revision + 1` or manual increment in src/hooks/ (S0-7 / Gate 8)
+    if (!isTest && normRel.startsWith("src/hooks/")) {
+      if (
+        ts.isBinaryExpression(node) &&
+        ARITHMETIC_MUTATION_OPS.has(node.operatorToken.kind) &&
+        (isDocumentRevisionExpr(node.left) || isDocumentRevisionExpr(node.right))
+      ) {
+        report(
+          node,
+          "architecture/no-client-revision-increment",
+          "Client-side arithmetic on 'document_revision' is forbidden in src/hooks/; backend owns revision increment"
+        );
+      }
+      if (
+        (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+        isDocumentRevisionExpr(node.operand)
+      ) {
+        report(
+          node,
+          "architecture/no-client-revision-increment",
+          "Client-side increment/decrement on 'document_revision' is forbidden in src/hooks/"
+        );
+      }
+      if (
+        ts.isPropertyAssignment(node) &&
+        getPropertyAssignmentName(node.name) === "document_revision" &&
+        isArithmeticMutationExpr(node.initializer)
+      ) {
+        report(
+          node,
+          "architecture/no-client-revision-increment",
+          "Manual 'document_revision:' arithmetic increment is forbidden in src/hooks/; assign the server-returned revision"
+        );
+      }
+    }
+
+    // 12. Single-source registry types: WorkbenchTab / ExportFormat outside registries (S3-6 / Gate 8)
+    if (!isTest) {
+      if (
+        (ts.isTypeAliasDeclaration(node) ||
+          ts.isInterfaceDeclaration(node) ||
+          ts.isEnumDeclaration(node)) &&
+        node.name
+      ) {
+        const typeName = node.name.text;
+        if (typeName === "WorkbenchTab" && normRel !== WORKBENCH_TAB_OWNER) {
+          report(
+            node,
+            "architecture/no-duplicate-registry-types",
+            `Duplicate 'WorkbenchTab' definition is forbidden outside ${WORKBENCH_TAB_OWNER}`
+          );
+        }
+        if (EXPORT_FORMAT_TYPE_NAMES.has(typeName) && normRel !== EXPORT_FORMAT_OWNER) {
+          report(
+            node,
+            "architecture/no-duplicate-registry-types",
+            `Duplicate '${typeName}' definition is forbidden outside ${EXPORT_FORMAT_OWNER}`
+          );
+        }
+      }
+      if (normRel === "src/api/types/document.ts") {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          const spec = node.moduleSpecifier.text;
+          const imported = getNamedBindingsIdentifiers(node.importClause);
+          if (imported.includes("WorkbenchTab") && !/(?:^|\/)tabRegistry(?:\.tsx?)?$/.test(spec)) {
+            report(
+              node,
+              "architecture/no-duplicate-registry-types",
+              "src/api/types/document.ts must import WorkbenchTab strictly from tabRegistry.tsx"
+            );
+          }
+          if (
+            imported.some((name) => EXPORT_FORMAT_TYPE_NAMES.has(name)) &&
+            !/(?:^|\/)exportFormatRegistry(?:\.tsx?)?$/.test(spec)
+          ) {
+            report(
+              node,
+              "architecture/no-duplicate-registry-types",
+              "src/api/types/document.ts must import ExportFormat types strictly from exportFormatRegistry.ts"
+            );
+          }
+        }
+        if (
+          ts.isExportDeclaration(node) &&
+          node.moduleSpecifier &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          node.exportClause &&
+          ts.isNamedExports(node.exportClause)
+        ) {
+          const spec = node.moduleSpecifier.text;
+          const exported = getNamedBindingsIdentifiers(node.exportClause);
+          if (exported.includes("WorkbenchTab") && !/(?:^|\/)tabRegistry(?:\.tsx?)?$/.test(spec)) {
+            report(
+              node,
+              "architecture/no-duplicate-registry-types",
+              "src/api/types/document.ts must re-export WorkbenchTab strictly from tabRegistry.tsx"
+            );
+          }
+          if (
+            exported.some((name) => EXPORT_FORMAT_TYPE_NAMES.has(name)) &&
+            !/(?:^|\/)exportFormatRegistry(?:\.tsx?)?$/.test(spec)
+          ) {
+            report(
+              node,
+              "architecture/no-duplicate-registry-types",
+              "src/api/types/document.ts must re-export ExportFormat types strictly from exportFormatRegistry.ts"
+            );
+          }
+        }
+      }
+    }
+
+    // 13. Ban circular `cbRef` bridge re-introduction in useWorkbenchState.ts (S4-4 / Gate 8)
+    if (!isTest && normRel === "src/hooks/useWorkbenchState.ts" && ts.isIdentifier(node) && node.text === "cbRef") {
+      report(
+        node,
+        "architecture/no-workbench-cbref",
+        "Circular 'cbRef' bridge is forbidden in src/hooks/useWorkbenchState.ts"
+      );
     }
 
     ts.forEachChild(node, visit);

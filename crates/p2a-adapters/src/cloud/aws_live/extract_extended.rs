@@ -13,23 +13,26 @@ fn push_ext(
     id: String,
     arn: Option<String>,
     kind: &str,
-    catalog_entry_id: &str,
+    cloud_kind: (&str, &str),
     name: String,
     region: &str,
 ) {
-    acc.push_resource(DiscoveredResource {
-        resource_id: id,
-        arn,
-        resource_kind: kind.to_string(),
-        catalog_entry_id: Some(catalog_entry_id.to_string()),
-        name,
-        region: region.to_string(),
-        vpc_id: None,
-        subnet_id: None,
-        is_public_subnet: None,
-        tags: BTreeMap::new(),
-        attributes: BTreeMap::new(),
-    });
+    acc.push_resource(
+        DiscoveredResource {
+            resource_id: id,
+            arn,
+            resource_kind: kind.to_string(),
+            catalog_entry_id: None,
+            name,
+            region: region.to_string(),
+            vpc_id: None,
+            subnet_id: None,
+            is_public_subnet: None,
+            tags: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+        }
+        .with_cloud_resource_kind(cloud_kind.0, cloud_kind.1),
+    );
 }
 
 pub(super) fn extract_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
@@ -45,7 +48,7 @@ pub(super) fn extract_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, val: 
             format!("apigw:{id}"),
             arn,
             "apigateway",
-            "service:networking-content-delivery:amazon-api-gateway",
+            ("apigw", "api"),
             name,
             acc.region,
         );
@@ -67,7 +70,7 @@ pub(super) fn extract_rest_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, 
             format!("apigw_rest:{id}"),
             arn,
             "apigateway",
-            "service:networking-content-delivery:amazon-api-gateway",
+            ("apigw", "api"),
             name,
             acc.region,
         );
@@ -86,7 +89,7 @@ pub(super) fn extract_cognito_user_pools(acc: &mut ExtractionAccumulator<'_>, va
             format!("cognito:{id}"),
             arn,
             "cognito",
-            "service:security-identity:amazon-cognito",
+            ("cognito", "user_pool"),
             name,
             acc.region,
         );
@@ -112,7 +115,7 @@ pub(super) fn extract_eventbridge_buses(acc: &mut ExtractionAccumulator<'_>, val
             id,
             arn,
             "eventbridge",
-            "service:application-integration:amazon-eventbridge",
+            ("eventbridge", "bus"),
             label,
             acc.region,
         );
@@ -138,7 +141,7 @@ pub(super) fn extract_stepfunctions_state_machines(
             arn.to_string(),
             Some(arn.to_string()),
             "stepfunctions",
-            "service:application-integration:aws-step-functions",
+            ("sfn", "state_machine"),
             name,
             acc.region,
         );
@@ -164,7 +167,7 @@ pub(super) fn extract_appsync_apis(acc: &mut ExtractionAccumulator<'_>, val: &Va
             res_id,
             arn,
             "appsync",
-            "service:application-integration:aws-appsync",
+            ("appsync", "graphql_api"),
             name,
             acc.region,
         );
@@ -179,7 +182,7 @@ pub(super) fn extract_eks_clusters(acc: &mut ExtractionAccumulator<'_>, val: &Va
                 format!("eks:{name}"),
                 None,
                 "eks",
-                "service:containers:amazon-elastic-kubernetes-service",
+                ("eks", "cluster"),
                 name.to_string(),
                 acc.region,
             );
@@ -210,7 +213,7 @@ pub(super) fn extract_elasticache_clusters(acc: &mut ExtractionAccumulator<'_>, 
             arn.clone().unwrap_or_else(|| format!("elasticache:{id}")),
             arn,
             "elasticache",
-            "service:databases:amazon-elasticache",
+            ("elasticache", "cluster"),
             id.to_string(),
             acc.region,
         );
@@ -238,7 +241,7 @@ pub(super) fn extract_route53_hosted_zones(acc: &mut ExtractionAccumulator<'_>, 
             format!("route53:{id}"),
             Some(format!("arn:aws:route53:::{id}")),
             "route53",
-            "service:networking-content-delivery:amazon-route-53",
+            ("route53", "hosted_zone"),
             name,
             "global",
         );
@@ -258,7 +261,7 @@ pub(super) fn extract_wafv2_web_acls(acc: &mut ExtractionAccumulator<'_>, val: &
             arn.clone().unwrap_or_else(|| format!("wafv2:{id}")),
             arn,
             "waf",
-            "service:security-identity:aws-waf",
+            ("wafv2", "web_acl"),
             name,
             acc.region,
         );
@@ -277,7 +280,7 @@ pub(super) fn extract_kms_keys(acc: &mut ExtractionAccumulator<'_>, val: &Value)
             arn.clone().unwrap_or_else(|| format!("kms:{id}")),
             arn,
             "kms",
-            "service:security-identity:aws-key-management-service",
+            ("kms", "key"),
             id.to_string(),
             acc.region,
         );
@@ -298,7 +301,7 @@ pub(super) fn extract_secrets_manager_secrets(acc: &mut ExtractionAccumulator<'_
             id,
             arn,
             "secretsmanager",
-            "service:security-identity:aws-secrets-manager",
+            ("secrets_manager", "secret"),
             label,
             acc.region,
         );
@@ -318,7 +321,7 @@ pub(super) fn extract_efs_file_systems(acc: &mut ExtractionAccumulator<'_>, val:
             arn.clone().unwrap_or_else(|| format!("efs:{id}")),
             arn,
             "efs",
-            "service:storage:amazon-efs",
+            ("efs", "file_system"),
             name,
             acc.region,
         );
@@ -339,7 +342,7 @@ pub(super) fn extract_ecr_repositories(acc: &mut ExtractionAccumulator<'_>, val:
             id,
             arn,
             "ecr",
-            "service:containers:amazon-elastic-container-registry",
+            ("ecr", "repository"),
             label,
             acc.region,
         );
@@ -354,7 +357,7 @@ pub(super) fn extract_opensearch_domains(acc: &mut ExtractionAccumulator<'_>, va
                 format!("opensearch:{name}"),
                 None,
                 "opensearch",
-                "service:analytics:amazon-opensearch-service",
+                ("opensearch", "domain"),
                 name.to_string(),
                 acc.region,
             );

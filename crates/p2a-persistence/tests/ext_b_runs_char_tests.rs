@@ -5,9 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_persistence::{SqliteRepository, CURRENT_DB_MIGRATION_VERSION};
 use p2a_ports::{
-    AuditEventRecord, AuditLogPort, DocumentRepository, PortErrorCategory, ProposalQueryFilter,
-    ProposalRecord, ProposalTerminalReceipt, RunStateCasUpdate, RuntimeRunRecord,
-    RuntimeRunRepository,
+    AuditEventRecord, AuditLogPort, PortErrorCategory, ProposalLifecyclePort, ProposalQueryFilter,
+    ProposalQueryPort, ProposalRecord, ProposalTerminalReceipt, RunStateCasUpdate,
+    RuntimeRunRecord, RuntimeRunStore,
 };
 use p2a_schema::parse_yaml;
 use serde_json::json;
@@ -237,7 +237,7 @@ fn proposals_cas_redaction_paging_and_terminal_receipts_characterization() {
         result_metadata_json: json!({ "password": "secret-password-value" }),
         created_at_epoch_secs: 3_100,
         decided_at_epoch_secs: 3_200,
-        retain_until_epoch_secs: 3_201, // clamped up to decided_at + 7 * 86_400
+        retain_until_epoch_secs: 3_200 + 7 * 86_400,
     };
     let new_art = json!({ "step": 2 });
     let updated = repo
@@ -333,6 +333,144 @@ fn proposals_cas_redaction_paging_and_terminal_receipts_characterization() {
         .ok()
         .flatten()
         .is_some());
+
+    drop(repo);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receipt_retention_stored_verbatim_and_cleanup_filters_are_parameterized() {
+    let dir = temp_dir("policy_lift");
+    let db_path = dir.join("policy_lift.sqlite");
+    let repo = SqliteRepository::open(&db_path)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let proposal_repo = repo.proposals();
+
+    let doc = parse_yaml(GOLDEN_AWS)
+        .ok()
+        .unwrap_or_else(|| unreachable!());
+    let doc_id = doc.meta.id.clone();
+    assert!(repo.save_document(None, &doc, 1_000).is_ok());
+
+    // 1. Custom short retain_until_epoch_secs MUST NOT be overridden to decided_at + 7d.
+    let prop = ProposalRecord {
+        run_id: "prop_short_retain".to_string(),
+        target_document_id: doc_id.clone(),
+        document_id: Some(doc_id.clone()),
+        is_pre_document_draft: false,
+        kind: "custom_proposal".to_string(),
+        document_revision: 0,
+        fingerprint: "fp-short".to_string(),
+        engine_version: "1".to_string(),
+        status: "pending_approval".to_string(),
+        state_revision: 0,
+        artifact: json!({ "step": 1 }),
+        created_at_epoch_secs: 1_000,
+        expires_at_epoch_secs: Some(1_500),
+        updated_at_epoch_secs: None,
+    };
+    assert!(proposal_repo.save_proposal(&prop).is_ok());
+
+    let receipt = ProposalTerminalReceipt {
+        run_id: "prop_short_retain".to_string(),
+        target_document_id: doc_id.clone(),
+        kind: "custom_proposal".to_string(),
+        terminal_status: "committed".to_string(),
+        state_revision: 1,
+        proposer_actor: "mcp-agent:test".to_string(),
+        reviewer_actor: Some("cli-user".to_string()),
+        executor_actor: Some("cli-user".to_string()),
+        summary_redacted: "short retain".to_string(),
+        result_metadata_json: json!({}),
+        created_at_epoch_secs: 1_000,
+        decided_at_epoch_secs: 1_100,
+        retain_until_epoch_secs: 1_250,
+    };
+    assert!(proposal_repo
+        .transition_run_cas(RunStateCasUpdate {
+            run_id: "prop_short_retain",
+            expected_status: "pending_approval",
+            expected_state_revision: 0,
+            new_status: "committed",
+            updated_artifact: None,
+            now_epoch_secs: 1_100,
+            audit_event: None,
+            terminal_receipt: Some(&receipt),
+        })
+        .is_ok());
+
+    let stored = proposal_repo
+        .get_terminal_receipt("prop_short_retain")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(stored.retain_until_epoch_secs, 1_250);
+
+    // 2. Caller-supplied protected kind preserves committed custom_proposal on filtered purge.
+    let custom_run = RuntimeRunRecord {
+        run_id: "run_custom_committed".to_string(),
+        document_id: doc_id.clone(),
+        kind: "custom_proposal".to_string(),
+        document_revision: 0,
+        fingerprint: "fp-1".to_string(),
+        engine_version: "1".to_string(),
+        status: "custom_done".to_string(),
+        artifact: json!({}),
+        created_at_epoch_secs: 1_000,
+        expires_at_epoch_secs: Some(1_200),
+    };
+    let disposable_run = RuntimeRunRecord {
+        run_id: "run_disposable".to_string(),
+        document_id: doc_id,
+        kind: "waf_review".to_string(),
+        document_revision: 0,
+        fingerprint: "fp-1".to_string(),
+        engine_version: "1".to_string(),
+        status: "completed".to_string(),
+        artifact: json!({}),
+        created_at_epoch_secs: 1_000,
+        expires_at_epoch_secs: Some(1_200),
+    };
+    assert!(proposal_repo.save_run(&custom_run).is_ok());
+    assert!(proposal_repo.save_run(&disposable_run).is_ok());
+
+    let purged_runs = proposal_repo
+        .purge_expired_runs_filtered(
+            1_200,
+            &["custom_proposal".to_string()],
+            &["pending_approval".to_string()],
+        )
+        .ok()
+        .unwrap_or(0);
+    assert_eq!(purged_runs, 1);
+    assert!(proposal_repo
+        .get_run("run_disposable")
+        .ok()
+        .flatten()
+        .is_none());
+    assert!(proposal_repo
+        .get_run("run_custom_committed")
+        .ok()
+        .flatten()
+        .is_some());
+
+    // 3. Parameterized terminal status + receipt expiry at exact 1_250 deletes both.
+    let purged_ret = proposal_repo
+        .purge_expired_with_retention_filtered(
+            1_250,
+            50,
+            &["pending_approval".to_string()],
+            &["committed".to_string(), "custom_done".to_string()],
+        )
+        .ok()
+        .unwrap_or(0);
+    assert_eq!(purged_ret, 3);
+    assert!(proposal_repo
+        .get_terminal_receipt("prop_short_retain")
+        .ok()
+        .flatten()
+        .is_none());
 
     drop(repo);
     let _ = std::fs::remove_dir_all(&dir);

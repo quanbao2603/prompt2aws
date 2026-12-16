@@ -8,17 +8,17 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig};
 use p2a_ports::{ApprovalActor, ApprovalToken};
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
-use p2a_security::OutboundNetPolicy;
+use p2a_security::{OsEntropySource, OutboundNetPolicy};
 use prompt2aws_server::state::ROTATED_TOKEN_GRACE_SECS;
 use prompt2aws_server::{
-    build_router, generate_session_token, is_allowed_host, is_allowed_origin, ServerState,
+    build_router, generate_session_token_with, is_allowed_host, is_allowed_origin, ServerState,
 };
 use tower::ServiceExt as _;
 
 const GOLDEN_AWS: &str = include_str!("../../../fixtures/schema/aws-workload-discovery.p2a.yaml");
 
 fn fresh_token() -> String {
-    generate_session_token()
+    generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!())
 }
@@ -348,7 +348,7 @@ async fn server_rejects_query_tokens_dns_rebinding_and_enforces_token_rotation_a
 
     // Rotate session token: new token works and sets no-referrer / nosniff headers.
     let token2 = fresh_token();
-    state.rotate_session_token(token2.clone(), 600);
+    state.session_auth.rotate_session_token(token2.clone(), 600);
     let rotated = app
         .clone()
         .oneshot(
@@ -380,7 +380,7 @@ async fn server_rejects_query_tokens_dns_rebinding_and_enforces_token_rotation_a
     );
 
     // Expired token MUST be rejected with 401.
-    state.expire_session_token_now();
+    state.session_auth.expire_session_token_now();
     let expired = app
         .oneshot(
             Request::builder()
@@ -1001,8 +1001,8 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
     // 2. External writer (MCP/CLI sharing the same SQLite DB) updates document rev 0 -> rev 1.
     let mut external_doc = container_mcp
         .services
-        .workspace()
-        .open_document("shared_cas_doc")
+        .document_queries()
+        .get_document("shared_cas_doc")
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());
@@ -1010,6 +1010,7 @@ async fn server_hardening_concurrent_web_and_external_writer_cas_and_error_envel
     external_doc.document_revision = 1;
     let (ext_saved, _) = container_mcp
         .services
+        .document_commands()
         .save_document(
             Some(0),
             &external_doc,
@@ -1525,7 +1526,7 @@ async fn server_ai_5_pillar_upgrade_byok_test_preview_selection_sse_progress_and
         .unwrap_or_else(|| unreachable!());
     let token = fresh_token();
     let state = ServerState::new(container.services(), token.clone(), None);
-    let mut sse_rx = state.events_tx.subscribe();
+    let mut sse_rx = state.sse_hub.subscribe();
     let app = build_router(Arc::clone(&state));
 
     // 1. BYOK supports bedrock + openai_compatible with SSRF-validated custom base_url
@@ -2487,8 +2488,8 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
 
     // 10. DELETE /api/v1/session/models/{id} removes profile AND wipes its RAM secret
     assert!(state
-        .services
-        .models
+        .app
+        .auth_model()
         .get_profile(&profile_id)
         .ok()
         .flatten()
@@ -2520,8 +2521,8 @@ async fn server_session_models_crud_ssrf_test_and_model_profile_id_routing() {
     assert_eq!(del_json["deleted_id"], profile_id);
     assert_eq!(del_json["models"].as_array().map(Vec::len).unwrap_or(99), 0);
     assert!(state
-        .services
-        .models
+        .app
+        .auth_model()
         .get_profile(&profile_id)
         .ok()
         .flatten()
@@ -2716,7 +2717,9 @@ async fn server_r11_host_guard_ipv6_non_utf8_and_rotated_bootstrap_token() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(1_700_000_000);
-    state.rotate_session_token_at(token2.clone(), 3600, now_epoch);
+    state
+        .session_auth
+        .rotate_session_token_at(token2.clone(), 3600, now_epoch);
 
     let rotated_root = app
         .oneshot(
@@ -2743,9 +2746,15 @@ async fn server_r11_host_guard_ipv6_non_utf8_and_rotated_bootstrap_token() {
 
     // Grace period check: previous token valid at +299s, rejected at +300s (5 min), active token still valid.
     assert_eq!(ROTATED_TOKEN_GRACE_SECS, 300);
-    assert!(state.verify_session_token(&token1, now_epoch + 299));
-    assert!(!state.verify_session_token(&token1, now_epoch + 300));
-    assert!(state.verify_session_token(&token2, now_epoch + 300));
+    assert!(state
+        .session_auth
+        .verify_session_token(&token1, now_epoch + 299));
+    assert!(!state
+        .session_auth
+        .verify_session_token(&token1, now_epoch + 300));
+    assert!(state
+        .session_auth
+        .verify_session_token(&token2, now_epoch + 300));
 }
 
 #[tokio::test]
@@ -2878,7 +2887,7 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(unsigned_resp.status(), StatusCode::FORBIDDEN);
-    assert!(state.get_proposal(&proposal_id).is_some());
+    assert!(state.proposal_cache.get_proposal(&proposal_id).is_some());
 
     // 4. Forged HMAC signature MUST be rejected with 403 AND proposal stays in cache!
     let mut forged_tok = unsigned_tok;
@@ -2909,7 +2918,7 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(forged_resp.status(), StatusCode::FORBIDDEN);
-    assert!(state.get_proposal(&proposal_id).is_some());
+    assert!(state.proposal_cache.get_proposal(&proposal_id).is_some());
 
     // 5. Stale revision 409 conflict MUST NOT destroy the proposal in cache!
     let conflict_resp = app
@@ -2937,7 +2946,7 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
-    assert!(state.get_proposal(&proposal_id).is_some());
+    assert!(state.proposal_cache.get_proposal(&proposal_id).is_some());
 
     // 6. Valid commit succeeds once, then replay is rejected with 409 CONFLICT!
     let ok_commit = app
@@ -3108,7 +3117,8 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
     .unwrap_or_else(|| unreachable!());
     bad_doc.pages[0].topology.edges.push(broken_edge);
     assert!(services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "mcp_prop_invalid".to_string(),
             document_id: "r11_crypto_doc".to_string(),
@@ -3150,7 +3160,8 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
     assert_eq!(decide_invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
     // Proposal MUST NOT be burned when validation blocks!
     let run_after = services
-        .runtime_runs
+        .proposal_workflow()
+        .records()
         .get_run("mcp_prop_invalid")
         .ok()
         .flatten()
@@ -3165,7 +3176,8 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
             .unwrap_or_else(|| unreachable!());
     let valid_fp = fingerprint_topology(&valid_doc).ok().unwrap_or_default();
     let prop_rec = services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(p2a_application::CreateTypedMcpProposalRequest {
             proposal_id: "mcp_prop_valid".to_string(),
             document_id: "r11_crypto_doc".to_string(),
@@ -3240,7 +3252,8 @@ async fn server_r11_crypto_approval_forgery_replay_restore_destructive_and_mcp_d
         .unwrap_or_else(|| unreachable!());
     assert_eq!(mark_approved.status(), StatusCode::OK);
     let run_marked = services
-        .runtime_runs
+        .proposal_workflow()
+        .records()
         .get_run("mcp_prop_valid")
         .ok()
         .flatten()
@@ -6210,6 +6223,7 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
     doc.meta.id = "wl4_ask_doc".to_string();
     let (saved_summary, _) = container
         .services()
+        .document_commands()
         .save_document(
             None,
             &doc,
@@ -6276,7 +6290,7 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
 
     let token = fresh_token();
     let state = ServerState::new(container.services(), token.clone(), None);
-    let mut sse_rx = state.events_tx.subscribe();
+    let mut sse_rx = state.sse_hub.subscribe();
     let app = build_router(state);
 
     // 3. Save Anthropic Compatible model profile pointing at loopback mock.
@@ -6402,8 +6416,8 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
     // 6. Verify document revision was NOT incremented and chat history has redacted Q&A turn.
     let doc_after = container
         .services()
-        .workspace()
-        .open_document("wl4_ask_doc")
+        .document_queries()
+        .get_document("wl4_ask_doc")
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());
@@ -6411,6 +6425,7 @@ async fn wl4_ai_ask_is_read_only_enforces_limits_redaction_and_streams_retrying_
 
     let msgs = container
         .services()
+        .ai_architect()
         .list_chat_messages("wl4_ask_doc", 20)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -6522,6 +6537,7 @@ pages:
     .unwrap_or_else(|| unreachable!());
     let (saved, _) = container
         .services()
+        .document_commands()
         .save_document(
             None,
             &doc,
@@ -7204,12 +7220,13 @@ async fn b73_server_long_spec_admission_bounded_chat_and_restart_commit() {
     // 5. Simulate ServerState restart (empty RAM cache) and commit via persisted runtime_runs!
     let preview_from_run = container
         .services()
-        .runtime_runs
+        .ai_architect()
         .load_long_spec_preview(&proposal_id, "b73_srv_multi", 1_700_000_000)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let signed_tok = container
         .services()
+        .ai_architect()
         .issue_signed_ai_token(&preview_from_run, ApprovalActor::WebUser)
         .ok()
         .unwrap_or_else(|| unreachable!());

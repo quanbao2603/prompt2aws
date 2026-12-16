@@ -3,23 +3,30 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use clap::Args;
 use p2a_ai::{AiEgressPolicy, SemanticHealConfig};
-use p2a_application::{GenerateTopologyRequest, PatchTopologyRequest, ResolvedAiProvider};
+use p2a_application::{
+    AiProposalPreview, GenerateTopologyRequest, PatchTopologyRequest, ResolvedAiProvider,
+};
 use p2a_layout::LayoutOptions;
-use p2a_ports::{AiImageAttachment, ApprovalActor, CancellationCheck};
-use p2a_schema::AiSelection;
+use p2a_ports::{AiImageAttachment, ApprovalActor, AtomicCancelFlag, CancellationCheck};
+use p2a_schema::{AiSelection, ArchitectureDocument};
 
-use crate::commands::ai_commit::{handle_ai_preview_output, AiPreviewCommitContext};
-use crate::commands::ai_long_spec::{resolve_cli_prompt, resolve_provider_opts, SpecModeArg};
+use crate::commands::ai_commit::{
+    emit_ai_dry_run_preview, handle_ai_preview_output, AiPreviewCommitContext,
+};
+use crate::commands::ai_long_spec::{
+    resolve_cli_prompt, resolve_provider_opts, CliProviderResolveRequest, SpecModeArg,
+};
 pub use crate::commands::ai_long_spec::{AiProviderArg, CommonAiArgs};
 use crate::commands::input::InputTarget;
 use crate::commands::output::load_document_with_global;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::vision_image::load_cli_image_attachment;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess, CliWorkspaceReadAccess};
 
 #[derive(Debug, Args)]
 pub struct GenerateArgs {
@@ -80,19 +87,11 @@ pub struct EditArgs {
     pub common: CommonAiArgs,
 }
 
-fn resolve_cli_provider(
-    runtime: &CliRuntime,
+fn resolve_cli_provider<R: CliWorkspaceReadAccess>(
+    runtime: &R,
     common: &CommonAiArgs,
 ) -> Result<ResolvedAiProvider, CliFailure> {
-    resolve_provider_opts(
-        runtime,
-        common.profile.clone(),
-        common.provider,
-        common.model.clone(),
-        common.ollama_endpoint.clone(),
-        common.base_url.clone(),
-        common.region.clone(),
-    )
+    resolve_provider_opts(runtime, CliProviderResolveRequest::from(common))
 }
 
 pub(super) fn build_generate_request(
@@ -146,6 +145,28 @@ pub(super) fn build_generate_request(
     }
 }
 
+fn run_generate_preview(
+    tokio_rt: &tokio::runtime::Runtime,
+    deadline_ms: Option<u64>,
+    runtime: &dyn CliReadAccess,
+    resolved: &ResolvedAiProvider,
+    req: &GenerateTopologyRequest,
+) -> Result<(AiProposalPreview, Arc<AtomicCancelFlag>, bool), CliFailure> {
+    let progress = StderrProgressSink::new(runtime.is_quiet());
+    let (preview, cancel, hit_deadline) = run_cancellable_async(tokio_rt, deadline_ms, |cancel| {
+        let provider = resolved.provider.as_ref();
+        let progress_ref = &progress;
+        async move {
+            let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
+            runtime
+                .read_services()
+                .generate_topology_with_progress(provider, req, cancel_ref, progress_ref)
+                .await
+        }
+    })?;
+    Ok((preview, cancel, hit_deadline.load(Ordering::SeqCst)))
+}
+
 pub fn run_generate(
     args: GenerateArgs,
     global: &GlobalCliArgs,
@@ -156,20 +177,40 @@ pub fn run_generate(
         Some(path) => vec![load_cli_image_attachment(path)?],
         None => Vec::new(),
     };
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::for_ai(global, args.common.dry_run))?;
-    if !args.common.dry_run {
-        if let Some(target) = args.out.as_deref() {
-            runtime.prepare_output_file(
-                target,
-                args.common.yes,
-                false,
-                "write generated architecture document",
-            )?;
-        }
+    let now = unix_now_secs();
+    if args.common.dry_run {
+        let runtime = composition::build_read_only_runtime(global)?;
+        let resolved = resolve_cli_provider(&runtime, &args.common)?;
+        let req = build_generate_request(
+            &args,
+            resolved_prompt.text,
+            resolved_prompt.source_digest.clone(),
+            image_attachments,
+            &resolved,
+            now,
+        );
+        let (preview, _, _) =
+            run_generate_preview(tokio_rt, args.deadline_ms, &runtime, &resolved, &req)?;
+        return emit_ai_dry_run_preview(
+            runtime.is_quiet(),
+            None,
+            &preview,
+            Some(&resolved_prompt.source_digest),
+            args.out.as_deref(),
+            args.common.json_report,
+        );
+    }
+
+    let runtime = composition::build_writable_runtime(global)?;
+    if let Some(target) = args.out.as_deref() {
+        runtime.output_writer().prepare_output_file(
+            target,
+            args.common.yes,
+            false,
+            "write generated architecture document",
+        )?;
     }
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
-    let now = unix_now_secs();
     let req = build_generate_request(
         &args,
         resolved_prompt.text,
@@ -178,20 +219,8 @@ pub fn run_generate(
         &resolved,
         now,
     );
-    let progress = StderrProgressSink::new(runtime.is_quiet());
     let (preview, cancel, hit_deadline) =
-        run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-            let services = &runtime.services;
-            let provider = resolved.provider.as_ref();
-            let req_ref = &req;
-            let progress_ref = &progress;
-            async move {
-                let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-                services
-                    .generate_topology_with_progress(provider, req_ref, cancel_ref, progress_ref)
-                    .await
-            }
-        })?;
+        run_generate_preview(tokio_rt, args.deadline_ms, &runtime, &resolved, &req)?;
 
     handle_ai_preview_output(&AiPreviewCommitContext {
         runtime: &runtime,
@@ -203,11 +232,10 @@ pub fn run_generate(
         source_digest: Some(&resolved_prompt.source_digest),
         out_path: args.out.as_deref(),
         yes: args.common.yes,
-        dry_run: args.common.dry_run,
         json_report: args.common.json_report,
         now_epoch_secs: now,
         cancel: Some(cancel.as_ref()),
-        hit_deadline: hit_deadline.load(Ordering::SeqCst),
+        hit_deadline,
     })
 }
 
@@ -272,6 +300,29 @@ pub(super) fn build_edit_request(
     }
 }
 
+fn run_edit_preview(
+    tokio_rt: &tokio::runtime::Runtime,
+    deadline_ms: Option<u64>,
+    runtime: &dyn CliReadAccess,
+    resolved: &ResolvedAiProvider,
+    current_doc: &ArchitectureDocument,
+    req: &PatchTopologyRequest,
+) -> Result<(AiProposalPreview, Arc<AtomicCancelFlag>, bool), CliFailure> {
+    let progress = StderrProgressSink::new(runtime.is_quiet());
+    let (preview, cancel, hit_deadline) = run_cancellable_async(tokio_rt, deadline_ms, |cancel| {
+        let provider = resolved.provider.as_ref();
+        let progress_ref = &progress;
+        async move {
+            let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
+            runtime
+                .read_services()
+                .patch_topology_with_progress(provider, current_doc, req, cancel_ref, progress_ref)
+                .await
+        }
+    })?;
+    Ok((preview, cancel, hit_deadline.load(Ordering::SeqCst)))
+}
+
 pub fn run_edit(
     args: EditArgs,
     global: &GlobalCliArgs,
@@ -311,15 +362,52 @@ pub fn run_edit(
             .map(str::to_string)
             .collect();
     }
-    let runtime =
-        composition::build_cli_runtime(CliRuntimeOptions::for_ai(global, args.common.dry_run))?;
-    if !args.common.dry_run {
-        if let Some(out) = args.out.as_deref() {
-            runtime.prepare_output_file(out, args.common.yes, false, "write edited document")?;
-        }
+    let now = unix_now_secs();
+    let (edit_source_path, target_doc_id, out_path) = match target {
+        InputTarget::File(p) => (Some(p), None, args.out.as_deref().or(Some(p))),
+        InputTarget::Stdin => (None, None, args.out.as_deref()),
+        InputTarget::Doc(id) => (None, Some(id), args.out.as_deref()),
+    };
+    if args.common.dry_run {
+        let runtime = composition::build_read_only_runtime(global)?;
+        let resolved = resolve_cli_provider(&runtime, &args.common)?;
+        let req = build_edit_request(
+            target_page,
+            prompt_text,
+            selection,
+            &args.common,
+            image_attachments,
+            &resolved,
+            now,
+        );
+        let (preview, _, _) = run_edit_preview(
+            tokio_rt,
+            args.deadline_ms,
+            &runtime,
+            &resolved,
+            &current_doc,
+            &req,
+        )?;
+        return emit_ai_dry_run_preview(
+            runtime.is_quiet(),
+            target_doc_id,
+            &preview,
+            None,
+            out_path,
+            args.common.json_report,
+        );
+    }
+
+    let runtime = composition::build_writable_runtime(global)?;
+    if let Some(out) = args.out.as_deref() {
+        runtime.output_writer().prepare_output_file(
+            out,
+            args.common.yes,
+            false,
+            "write edited document",
+        )?;
     }
     let resolved = resolve_cli_provider(&runtime, &args.common)?;
-    let now = unix_now_secs();
     let req = build_edit_request(
         target_page,
         prompt_text,
@@ -329,33 +417,15 @@ pub fn run_edit(
         &resolved,
         now,
     );
-    let progress = StderrProgressSink::new(runtime.is_quiet());
-    let (preview, cancel, hit_deadline) =
-        run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-            let services = &runtime.services;
-            let provider = resolved.provider.as_ref();
-            let doc_ref = &current_doc;
-            let req_ref = &req;
-            let progress_ref = &progress;
-            async move {
-                let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-                services
-                    .patch_topology_with_progress(
-                        provider,
-                        doc_ref,
-                        req_ref,
-                        cancel_ref,
-                        progress_ref,
-                    )
-                    .await
-            }
-        })?;
+    let (preview, cancel, hit_deadline) = run_edit_preview(
+        tokio_rt,
+        args.deadline_ms,
+        &runtime,
+        &resolved,
+        &current_doc,
+        &req,
+    )?;
 
-    let (edit_source_path, target_doc_id, out_path) = match target {
-        InputTarget::File(p) => (Some(p), None, args.out.as_deref().or(Some(p))),
-        InputTarget::Stdin => (None, None, args.out.as_deref()),
-        InputTarget::Doc(id) => (None, Some(id), args.out.as_deref()),
-    };
     handle_ai_preview_output(&AiPreviewCommitContext {
         runtime: &runtime,
         existing_doc: Some(&current_doc),
@@ -366,10 +436,9 @@ pub fn run_edit(
         source_digest: None,
         out_path,
         yes: args.common.yes,
-        dry_run: args.common.dry_run,
         json_report: args.common.json_report,
         now_epoch_secs: now,
         cancel: Some(cancel.as_ref()),
-        hit_deadline: hit_deadline.load(Ordering::SeqCst),
+        hit_deadline,
     })
 }

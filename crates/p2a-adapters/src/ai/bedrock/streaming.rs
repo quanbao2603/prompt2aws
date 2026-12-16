@@ -9,11 +9,11 @@ use p2a_ports::{
 };
 use serde_json::Value;
 
-use crate::ai::http_transport::{
+use crate::shared::http_transport::{
     read_bounded_response_bytes, read_streaming_binary_chunks, send_with_cancel,
     validate_and_get_pooled_client, SendOutcome,
 };
-use crate::ai::retry_policy::{classify_http_status, classify_transport_error};
+use crate::shared::retry_policy::{classify_http_status, classify_transport_error};
 
 use super::payload::{
     bedrock_err, build_bedrock_converse_request_body, parse_bedrock_converse_response_body,

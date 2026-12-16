@@ -9,8 +9,9 @@ use std::fmt::Write as _;
 
 use p2a_schema::{ArchitecturePage, Container, ContainerKind};
 
+use crate::descriptors::{addr_is_resource, AwsResourceKey};
 use crate::hcl_emit::{escape_hcl, hcl_ident};
-use crate::mapping::find_ancestor_vpc;
+use crate::model_helpers::find_ancestor_vpc;
 
 /// Deterministic non-overlapping `/24` CIDR block allocator within `10.0.0.0/8`.
 #[derive(Debug, Clone)]
@@ -116,12 +117,17 @@ pub(crate) fn emit_vpc_networking(
         out.push('\n');
     }
 
+    let vpc_tf = AwsResourceKey::Vpc.tf_type();
+    let igw_tf = AwsResourceKey::InternetGateway.tf_type();
+    let rt_tf = AwsResourceKey::RouteTable.tf_type();
+    let route_tf = AwsResourceKey::Route.tf_type();
+
     for vpc in vpcs {
         let vpc_ident = hcl_ident(&vpc.id);
         let vpc_addr = tf_ref_by_element
             .get(&vpc.id)
             .cloned()
-            .unwrap_or_else(|| format!("aws_vpc.{vpc_ident}"));
+            .unwrap_or_else(|| format!("{vpc_tf}.{vpc_ident}"));
 
         let public_subnets: Vec<&Container> = page
             .topology
@@ -149,28 +155,25 @@ pub(crate) fn emit_vpc_networking(
             tf_ref_by_element,
             &vpc.id,
             vpc_count,
-            "aws_internet_gateway.",
+            AwsResourceKey::InternetGateway,
         );
         let existing_nat = find_vpc_node_ref(
             page,
             tf_ref_by_element,
             &vpc.id,
             vpc_count,
-            "aws_nat_gateway.",
+            AwsResourceKey::NatGateway,
         );
 
         let igw_addr = if !public_subnets.is_empty() || existing_igw.is_some() {
             if let Some(addr) = existing_igw {
                 Some(addr)
             } else {
-                let (igw_ident, igw_addr) = allocate_unique_tf_addr(
-                    "aws_internet_gateway",
-                    &format!("igw_{vpc_ident}"),
-                    &mut used_addrs,
-                );
+                let (igw_ident, igw_addr) =
+                    allocate_unique_tf_addr(igw_tf, &format!("igw_{vpc_ident}"), &mut used_addrs);
                 let _ = writeln!(
                     out,
-                    "resource \"aws_internet_gateway\" \"{igw_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} IGW\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
+                    "resource \"{igw_tf}\" \"{igw_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} IGW\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
                     escape_hcl(&vpc.label)
                 );
                 emitted_resources.push(igw_addr.clone());
@@ -181,27 +184,24 @@ pub(crate) fn emit_vpc_networking(
         };
 
         if !public_subnets.is_empty() {
-            let (rt_ident, rt_addr) = allocate_unique_tf_addr(
-                "aws_route_table",
-                &format!("public_rt_{vpc_ident}"),
-                &mut used_addrs,
-            );
+            let (rt_ident, rt_addr) =
+                allocate_unique_tf_addr(rt_tf, &format!("public_rt_{vpc_ident}"), &mut used_addrs);
             let _ = writeln!(
                 out,
-                "resource \"aws_route_table\" \"{rt_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} Public Route Table\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
+                "resource \"{rt_tf}\" \"{rt_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} Public Route Table\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
                 escape_hcl(&vpc.label)
             );
             emitted_resources.push(rt_addr.clone());
 
             if let Some(igw) = igw_addr.as_deref() {
                 let (route_ident, route_addr) = allocate_unique_tf_addr(
-                    "aws_route",
+                    route_tf,
                     &format!("public_igw_route_{vpc_ident}"),
                     &mut used_addrs,
                 );
                 let _ = writeln!(
                     out,
-                    "resource \"aws_route\" \"{route_ident}\" {{\n  route_table_id         = {rt_addr}.id\n  destination_cidr_block = \"0.0.0.0/0\"\n  gateway_id             = {igw}.id\n}}\n"
+                    "resource \"{route_tf}\" \"{route_ident}\" {{\n  route_table_id         = {rt_addr}.id\n  destination_cidr_block = \"0.0.0.0/0\"\n  gateway_id             = {igw}.id\n}}\n"
                 );
                 emitted_resources.push(route_addr);
             }
@@ -217,27 +217,24 @@ pub(crate) fn emit_vpc_networking(
         }
 
         if !private_subnets.is_empty() {
-            let (rt_ident, rt_addr) = allocate_unique_tf_addr(
-                "aws_route_table",
-                &format!("private_rt_{vpc_ident}"),
-                &mut used_addrs,
-            );
+            let (rt_ident, rt_addr) =
+                allocate_unique_tf_addr(rt_tf, &format!("private_rt_{vpc_ident}"), &mut used_addrs);
             let _ = writeln!(
                 out,
-                "resource \"aws_route_table\" \"{rt_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} Private Route Table\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
+                "resource \"{rt_tf}\" \"{rt_ident}\" {{\n  vpc_id = {vpc_addr}.id\n  tags = {{\n    Name      = \"{} Private Route Table\"\n    ManagedBy = \"prompt2aws\"\n  }}\n}}\n",
                 escape_hcl(&vpc.label)
             );
             emitted_resources.push(rt_addr.clone());
 
             if let Some(nat) = existing_nat.as_deref() {
                 let (route_ident, route_addr) = allocate_unique_tf_addr(
-                    "aws_route",
+                    route_tf,
                     &format!("private_nat_route_{vpc_ident}"),
                     &mut used_addrs,
                 );
                 let _ = writeln!(
                     out,
-                    "resource \"aws_route\" \"{route_ident}\" {{\n  route_table_id         = {rt_addr}.id\n  destination_cidr_block = \"0.0.0.0/0\"\n  nat_gateway_id         = {nat}.id\n}}\n"
+                    "resource \"{route_tf}\" \"{route_ident}\" {{\n  route_table_id         = {rt_addr}.id\n  destination_cidr_block = \"0.0.0.0/0\"\n  nat_gateway_id         = {nat}.id\n}}\n"
                 );
                 emitted_resources.push(route_addr);
             }
@@ -267,20 +264,19 @@ fn emit_subnet_associations(
     used_addrs: &mut BTreeSet<String>,
     emitted_resources: &mut Vec<String>,
 ) {
+    let sub_tf = AwsResourceKey::Subnet.tf_type();
+    let rta_tf = AwsResourceKey::RouteTableAssociation.tf_type();
     for sub in subnets {
         let sub_ident = hcl_ident(&sub.id);
         let sub_addr = tf_ref_by_element
             .get(&sub.id)
             .cloned()
-            .unwrap_or_else(|| format!("aws_subnet.{sub_ident}"));
-        let (rta_ident, rta_addr) = allocate_unique_tf_addr(
-            "aws_route_table_association",
-            &format!("rta_{sub_ident}"),
-            used_addrs,
-        );
+            .unwrap_or_else(|| format!("{sub_tf}.{sub_ident}"));
+        let (rta_ident, rta_addr) =
+            allocate_unique_tf_addr(rta_tf, &format!("rta_{sub_ident}"), used_addrs);
         let _ = writeln!(
             out,
-            "resource \"aws_route_table_association\" \"{rta_ident}\" {{\n  subnet_id      = {sub_addr}.id\n  route_table_id = {rt_addr}.id\n}}\n"
+            "resource \"{rta_tf}\" \"{rta_ident}\" {{\n  subnet_id      = {sub_addr}.id\n  route_table_id = {rt_addr}.id\n}}\n"
         );
         emitted_resources.push(rta_addr);
     }
@@ -291,13 +287,13 @@ fn find_vpc_node_ref(
     tf_ref_by_element: &BTreeMap<String, String>,
     vpc_id: &str,
     vpc_count: usize,
-    prefix: &str,
+    resource_key: AwsResourceKey,
 ) -> Option<String> {
     for node in &page.topology.nodes {
         let Some(addr) = tf_ref_by_element.get(&node.id) else {
             continue;
         };
-        if !addr.starts_with(prefix) {
+        if !addr_is_resource(addr, resource_key) {
             continue;
         }
         let ancestor = find_ancestor_vpc(&node.parent, &page.topology.containers);

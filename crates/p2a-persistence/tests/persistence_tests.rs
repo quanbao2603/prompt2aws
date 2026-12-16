@@ -10,8 +10,8 @@ use p2a_persistence::{
 };
 use p2a_ports::{
     port_error_codes, AuditEventRecord, AuditLogPort, ChatHistoryRepository, ChatMessageRecord,
-    DocumentRepository, PortErrorCategory, RuntimeRunRecord, RuntimeRunRepository,
-    VersionRepository, WorkspaceLeasePort,
+    DocumentReadPort, DocumentWritePort, PortErrorCategory, RunCasSpec, RuntimeRunRecord,
+    RuntimeRunStore, VersionSnapshotPort, WorkspaceLeasePort,
 };
 use p2a_schema::layout::NodeLayoutOverride;
 use p2a_schema::{fingerprint_full, fingerprint_topology, parse_yaml};
@@ -463,7 +463,7 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
         created_at_epoch_secs: 1_700_000_000,
     };
     let s0 = repo
-        .commit_document_change_atomic(&doc, None, Some(&seed_ver), Some(&seed_audit), None)
+        .commit_atomic(&doc, None, Some(&seed_ver), Some(&seed_audit), None)
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(s0.document_revision, 0);
@@ -485,7 +485,7 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
         .is_ok());
 
     // 1. Failing expected_rev + 1 invariant (rev stays 0 instead of 1) MUST reject with Conflict and leave 0 writes.
-    let bad_rev_err = repo.commit_document_change_atomic(
+    let bad_rev_err = repo.commit_atomic(
         &doc,
         Some(0),
         Some(&DocumentVersionRecord {
@@ -504,12 +504,14 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
             details_redacted: serde_json::json!({}),
             created_at_epoch_secs: 1_700_000_010,
         }),
-        Some((
-            "run_prop_1",
-            "approved_by_human",
-            "committed",
-            1_700_000_010,
-        )),
+        Some(RunCasSpec {
+            run_id: "run_prop_1",
+            expected_status: "approved_by_human",
+            expected_state_revision: 0,
+            new_status: "committed",
+            now_epoch_secs: 1_700_000_010,
+            terminal_receipt: None,
+        }),
     );
     assert_eq!(
         bad_rev_err.err().map(|e| e.category),
@@ -542,7 +544,7 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
     // MUST roll back document update, version insert, AND audit insert cleanly!
     doc.document_revision = 1;
     doc.meta.title = "Title That Must Roll Back".to_string();
-    let run_race_err = repo.commit_document_change_atomic(
+    let run_race_err = repo.commit_atomic(
         &doc,
         Some(0),
         Some(&DocumentVersionRecord {
@@ -561,7 +563,14 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
             details_redacted: serde_json::json!({}),
             created_at_epoch_secs: 1_700_000_015,
         }),
-        Some(("run_prop_1", "pending_approval", "committed", 1_700_000_015)),
+        Some(RunCasSpec {
+            run_id: "run_prop_1",
+            expected_status: "pending_approval",
+            expected_state_revision: 0,
+            new_status: "committed",
+            now_epoch_secs: 1_700_000_015,
+            terminal_receipt: None,
+        }),
     );
     assert_eq!(
         run_race_err.err().map(|e| e.category),
@@ -592,7 +601,7 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
     );
 
     // 3. Constraint failure on duplicate audit event_id MUST roll back document + version!
-    let dup_audit_err = repo.commit_document_change_atomic(
+    let dup_audit_err = repo.commit_atomic(
         &doc,
         Some(0),
         Some(&DocumentVersionRecord {
@@ -611,12 +620,14 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
             details_redacted: serde_json::json!({}),
             created_at_epoch_secs: 1_700_000_020,
         }),
-        Some((
-            "run_prop_1",
-            "approved_by_human",
-            "committed",
-            1_700_000_020,
-        )),
+        Some(RunCasSpec {
+            run_id: "run_prop_1",
+            expected_status: "approved_by_human",
+            expected_state_revision: 0,
+            new_status: "committed",
+            now_epoch_secs: 1_700_000_020,
+            terminal_receipt: None,
+        }),
     );
     assert_eq!(
         dup_audit_err.err().map(|e| e.category),
@@ -641,7 +652,7 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
     // 4. Happy-path atomic commit updates doc + version + audit + run in ONE transaction.
     doc.meta.title = "Atomically Committed Title".to_string();
     let s1 = repo
-        .commit_document_change_atomic(
+        .commit_atomic(
             &doc,
             Some(0),
             Some(&DocumentVersionRecord {
@@ -660,12 +671,14 @@ fn atomic_commit_rolls_back_all_tables_on_cas_or_constraint_failure() {
                 details_redacted: serde_json::json!({ "rev": 1 }),
                 created_at_epoch_secs: 1_700_000_030,
             }),
-            Some((
-                "run_prop_1",
-                "approved_by_human",
-                "committed",
-                1_700_000_030,
-            )),
+            Some(RunCasSpec {
+                run_id: "run_prop_1",
+                expected_status: "approved_by_human",
+                expected_state_revision: 0,
+                new_status: "committed",
+                now_epoch_secs: 1_700_000_030,
+                terminal_receipt: None,
+            }),
         )
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -1239,7 +1252,7 @@ fn sqlite_prepare_document_enforces_limits_on_write_while_preserving_historical_
         created_at_epoch_secs: 1_700_000_001,
     };
     let err_edge = repo
-        .commit_document_change_atomic(&huge_edge, None, Some(&ver), None, None)
+        .commit_atomic(&huge_edge, None, Some(&ver), None, None)
         .err()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(err_edge.category, PortErrorCategory::SizeLimit);

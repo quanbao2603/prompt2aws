@@ -16,6 +16,16 @@ use p2a_schema::{ArchitecturePage, Node};
 use crate::types::IacWarning;
 pub(crate) use bedrock::resolve_bedrock_grant;
 
+/// Input bundle for [`emit_security_and_iam`].
+pub(crate) struct SecurityEmitRequest<'a> {
+    pub(crate) header: &'a str,
+    pub(crate) page: &'a ArchitecturePage,
+    pub(crate) node_tf_type: &'a BTreeMap<String, String>,
+    pub(crate) bedrock_targets: &'a BTreeSet<String>,
+    pub(crate) existing_addrs: &'a BTreeSet<String>,
+    pub(crate) tf_ref_by_element: &'a BTreeMap<String, String>,
+}
+
 /// Output produced by [`emit_security_and_iam`].
 pub(crate) struct SecurityEmitOutput {
     pub(crate) security_tf: String,
@@ -37,31 +47,25 @@ pub(super) struct SecCtx<'a> {
 }
 
 /// Emits edge-driven VPC security groups/rules, Lambda invoke permissions, and least-privilege IAM roles/policies.
-pub(crate) fn emit_security_and_iam(
-    header: &str,
-    page: &ArchitecturePage,
-    node_tf_type: &BTreeMap<String, String>,
-    bedrock_targets: &BTreeSet<String>,
-    existing_addrs: &BTreeSet<String>,
-    tf_ref_by_element: &BTreeMap<String, String>,
-) -> SecurityEmitOutput {
-    let mut used_addrs = existing_addrs.clone();
-    for addr in tf_ref_by_element.values() {
+pub(crate) fn emit_security_and_iam(req: &SecurityEmitRequest<'_>) -> SecurityEmitOutput {
+    let mut used_addrs = req.existing_addrs.clone();
+    for addr in req.tf_ref_by_element.values() {
         used_addrs.insert(addr.clone());
     }
-    let nodes_by_id = page
+    let nodes_by_id = req
+        .page
         .topology
         .nodes
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
     let mut ctx = SecCtx {
-        out: String::from(header),
-        page,
+        out: String::from(req.header),
+        page: req.page,
         nodes_by_id,
-        node_tf_type,
-        bedrock_targets,
-        tf_ref_by_element,
+        node_tf_type: req.node_tf_type,
+        bedrock_targets: req.bedrock_targets,
+        tf_ref_by_element: req.tf_ref_by_element,
         used_addrs,
         emitted_resources: Vec::new(),
         warnings: Vec::new(),

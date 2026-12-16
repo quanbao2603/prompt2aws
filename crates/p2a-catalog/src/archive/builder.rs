@@ -59,6 +59,7 @@ mod archive_builder {
         ArchiveProvenance, SyncedCatalogOutput, GENERATED_CATALOG_SCHEMA_VERSION,
         OFFICIAL_AWS_ICONS_PAGE_URL,
     };
+    use crate::descriptors::embedded_descriptor_document;
     use crate::error::{catalog_error_codes, CatalogError};
 
     #[derive(Default)]
@@ -148,9 +149,11 @@ mod archive_builder {
             let entry_id = format!("service:{}:{}", svc.category, svc.slug);
             index.insert(svc.slug.clone(), entry_id);
         }
-        for &(alias, target_slug) in service_aliases() {
-            if let Some(target_id) = index.get(target_slug).cloned() {
-                index.entry(alias.to_string()).or_insert(target_id);
+        if let Ok(doc) = embedded_descriptor_document() {
+            for (alias, target_slug) in &doc.classifier_rules.archive_service_aliases {
+                if let Some(target_id) = index.get(target_slug).cloned() {
+                    index.entry(alias.clone()).or_insert(target_id);
+                }
             }
         }
         index
@@ -349,53 +352,23 @@ mod archive_builder {
         (best.map(|(_, id)| id.to_string()), display_name(raw))
     }
 
-    fn service_aliases() -> &'static [(&'static str, &'static str)] {
-        &[
-            ("aws-iot", "aws-iot-core"),
-            ("amazon-vpc", "amazon-virtual-private-cloud"),
-            (
-                "aws-identity-access-management",
-                "aws-identity-and-access-management",
-            ),
-            ("amazon-elastic-file-system", "amazon-efs"),
-            ("amazon-msk", "amazon-managed-streaming-for-apache-kafka"),
-            ("amazon-s3", "amazon-simple-storage-service"),
-            ("amazon-ec2-instance", "amazon-ec2"),
-        ]
-    }
-
     pub(crate) fn category_display_name(slug: &str) -> String {
-        match slug {
-            "application-integration" => "Application Integration".to_string(),
-            "artificial-intelligence" => "Artificial Intelligence".to_string(),
-            "business-applications" => "Business Applications".to_string(),
-            "cloud-financial-management" => "Cloud Financial Management".to_string(),
-            "customer-enablement" => "Customer Enablement".to_string(),
-            "customer-experience" => "Customer Experience".to_string(),
-            "developer-tools" => "Developer Tools".to_string(),
-            "end-user-computing" => "End User Computing".to_string(),
-            "front-end-web-mobile" => "Front-End Web & Mobile".to_string(),
-            "general-icons" => "General Icons".to_string(),
-            "internet-of-things" => "Internet of Things".to_string(),
-            "management-tools" => "Management & Governance".to_string(),
-            "media-services" => "Media Services".to_string(),
-            "migration-modernization" => "Migration & Modernization".to_string(),
-            "multicloud-and-hybrid" => "Multicloud & Hybrid".to_string(),
-            "networking-content-delivery" => "Networking & Content Delivery".to_string(),
-            "quantum-technologies" => "Quantum Technologies".to_string(),
-            "security-identity" => "Security, Identity & Compliance".to_string(),
-            other => display_name(other)
-                .split_whitespace()
-                .map(|word| {
-                    let mut chars = word.chars();
-                    match chars.next() {
-                        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                        None => String::new(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
+        if let Ok(doc) = embedded_descriptor_document() {
+            if let Some(name) = doc.classifier_rules.category_display_names.get(slug) {
+                return name.clone();
+            }
         }
+        display_name(slug)
+            .split_whitespace()
+            .map(|word| {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

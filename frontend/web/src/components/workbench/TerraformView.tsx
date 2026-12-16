@@ -102,7 +102,7 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({
   };
 
   const handleDownloadZip = async () => {
-    if (!api.downloadIacBundleZip || zipping) return;
+    if (zipping) return;
     setZipping(true);
     try {
       const blob = await api.downloadIacBundleZip(docId, format);
@@ -138,11 +138,9 @@ export const TerraformWorkbenchView: React.FC<TerraformViewProps> = ({
           <button type="button" onClick={() => downloadTextFile(activeFile, content, "text/plain;charset=utf-8")} className="p2a-btn-navy">
             <IcoDownload className="h-3.5 w-3.5" /> Download {activeFile}
           </button>
-          {api.downloadIacBundleZip ? (
-            <button type="button" data-testid="terraform-download-zip-btn" disabled={zipping || loading} onClick={() => void handleDownloadZip()} className="p2a-btn-card">
-              <IcoDownload className="h-3.5 w-3.5" /> {zipping ? "Zipping..." : "Download All Files (ZIP)"}
-            </button>
-          ) : null}
+          <button type="button" data-testid="terraform-download-zip-btn" disabled={zipping || loading} onClick={() => void handleDownloadZip()} className="p2a-btn-card">
+            <IcoDownload className="h-3.5 w-3.5" /> {zipping ? "Zipping..." : "Download All Files (ZIP)"}
+          </button>
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background, BackgroundVariant, ConnectionLineType, ConnectionMode, Controls,
   ReactFlow, SelectionMode, useEdgesState, useNodesState, useReactFlow,
@@ -6,8 +6,7 @@ import {
 } from "@xyflow/react";
 
 import type { CatalogApiPort } from "../../api/client";
-import type { CatalogIconEntry, CatalogMetadataResponse, IntPoint, ResolvedTheme, ThemePreset } from "../../api/types";
-import type { AlignMode } from "../../canvas/clipboardAlign";
+import type { CatalogIconEntry } from "../../api/types";
 import { findDropTargetContainer } from "../../canvas/containerPresentation";
 import type { PinElementTarget, QuickConnectDirection } from "../../canvas/pinPatchBuilder";
 import type { DeleteElementTarget } from "../../canvas/topologyPatchBuilder";
@@ -15,15 +14,24 @@ import {
   buildContainerBoxes,
   CATALOG_DRAG_MIME,
   computeMultiReparentMoves,
-  resolveContainerDisplayName,
-  type NodeReparentMove
+  resolveContainerDisplayName
 } from "../../canvas/viewportInteraction";
 import type { SelectedElement } from "../../hooks/useCanvasMutations";
 import { useViewportControls } from "../../hooks/useViewportControls";
-import { AwsAnnotationNode, AwsContainerNode, AwsServiceNode, CanvasQuickConnectContext, OrthogonalRustEdge } from "./CanvasNodes";
-import { CanvasEdgeSelectContext } from "./canvasContext";
+import type {
+  CanvasCatalogSlice,
+  CanvasDisplaySlice,
+  CanvasMutationHandlers,
+  CanvasViewportRefs
+} from "./ArchitectureCanvas";
+import { AwsAnnotationNode, AwsContainerNode, AwsServiceNode, OrthogonalRustEdge } from "./CanvasNodes";
+import {
+  CanvasInteractionContext,
+  CanvasSelectionContext,
+  type CanvasInteractionState,
+  type CanvasSelectionState
+} from "./canvasContext";
 import type { CanvasPreviewOverlay } from "./CanvasPreviewBanner";
-import { CanvasEdgeRouteContext } from "./OrthogonalRustEdge";
 import type { QuickConnectAnchor } from "./QuickConnectPicker";
 
 const QuickConnectPicker = React.lazy(() => import("./QuickConnectPicker"));
@@ -51,49 +59,41 @@ function toNodeBox(n: RfNode) {
 const toPinTargets = (nodes: RfNode[]): PinElementTarget[] =>
   nodes.map((n) => ({ type: rfTypeToElementType(n.type), id: n.id, x: n.position.x, y: n.position.y }));
 
-export interface CanvasViewportProps {
-  api: CatalogApiPort;
-  catalogEntries: CatalogIconEntry[];
-  catalogMetadata: CatalogMetadataResponse | null;
-  catalogMode?: string;
-  rfNodes: RfNode[];
-  rfEdges: RfEdge[];
-  theme: ThemePreset;
-  resolvedTheme: ResolvedTheme;
-  fitSignal: number;
-  showMiniMap: boolean;
-  snapToGrid?: boolean;
+export interface CanvasViewportSelectionSlice {
   selectedId: string | null;
   bottleneckCount?: number;
-  topologyFingerprint?: string;
-  previewOverlay?: CanvasPreviewOverlay;
-  viewportCenterRef?: React.MutableRefObject<(() => { x: number; y: number }) | null>;
-  viewportFocusRef?: React.MutableRefObject<((x: number, y: number) => void) | null>;
   onSelect: (sel: SelectedElement | null) => void;
-  onPinElements: (items: PinElementTarget[]) => void;
-  onMoveNodeParent?: (nodeId: string, newParentId: string | null, pinPosition?: { x: number; y: number }) => void;
-  onReparentNodes?: (moves: NodeReparentMove[]) => void;
-  onDropCatalogEntry?: (entry: CatalogIconEntry, parentId: string | null, position: { x: number; y: number }) => void;
-  onDropFile?: (file: File) => void;
   onClearBottlenecks?: () => void;
-  onDeleteElements: (items: DeleteElementTarget[]) => void;
-  onSetEdgeWaypoints?: (edgeId: string, waypoints: IntPoint[]) => void;
-  onAlignSelected?: (selectedIds: string[], mode: AlignMode) => void;
-  onCopySelected?: (selectedIds: string[]) => void;
-  onPasteClipboard?: () => void;
-  onDuplicateSelected?: (selectedIds: string[]) => void;
-  onQuickConnectService?: (sourceNodeId: string, direction: QuickConnectDirection, entry: CatalogIconEntry) => void;
-  onConnectNodes?: (sourceNodeId: string, targetNodeId: string) => void;
+}
+
+export interface CanvasViewportProps {
+  api: CatalogApiPort;
+  rfNodes: RfNode[];
+  rfEdges: RfEdge[];
+  catalog: Pick<CanvasCatalogSlice, "entries" | "metadata" | "mode">;
+  display: Pick<CanvasDisplaySlice, "fitSignal" | "showMiniMap" | "snapToGrid" | "topologyFingerprint">;
+  selection: CanvasViewportSelectionSlice;
+  previewOverlay?: CanvasPreviewOverlay;
+  viewportRefs?: CanvasViewportRefs;
+  mutations: CanvasMutationHandlers;
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
-  api, catalogEntries, catalogMetadata, catalogMode = "metadata-only", rfNodes, rfEdges, theme, resolvedTheme,
-  fitSignal, showMiniMap, snapToGrid = false, selectedId, bottleneckCount = 0, topologyFingerprint,
-  previewOverlay, viewportCenterRef, viewportFocusRef, onSelect, onPinElements,
-  onMoveNodeParent, onReparentNodes, onDropCatalogEntry, onDropFile, onClearBottlenecks,
-  onDeleteElements, onSetEdgeWaypoints, onAlignSelected,
-  onCopySelected, onPasteClipboard, onDuplicateSelected, onQuickConnectService, onConnectNodes
+  api, rfNodes, rfEdges, catalog, display, selection, previewOverlay, viewportRefs, mutations
 }) => {
+  const parentInteraction = useContext(CanvasInteractionContext);
+  const { theme, resolvedTheme } = parentInteraction;
+  const { entries: catalogEntries = [], metadata: catalogMetadata = null, mode: catalogMode = "metadata-only" } = catalog;
+  const { fitSignal, showMiniMap = false, snapToGrid = false, topologyFingerprint } = display;
+  const { selectedId, bottleneckCount = 0, onSelect, onClearBottlenecks } = selection;
+  const viewportCenterRef = viewportRefs?.centerRef;
+  const viewportFocusRef = viewportRefs?.focusRef;
+  const {
+    onPinElements, onMoveNodeParent, onReparentNodes, onDropCatalogEntry, onDropFile,
+    onDeleteElements, onAlignSelected, onCopySelected, onPasteClipboard,
+    onDuplicateSelected, onQuickConnectService, onConnectNodes
+  } = mutations;
+
   const [nodes, setNodes, onNodesChange] = useNodesState<RfNode>(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RfEdge>(rfEdges);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
@@ -190,7 +190,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     },
     []
   );
-  const edgeRouteCtxValue = useMemo(() => (!previewActive && onSetEdgeWaypoints ? onSetEdgeWaypoints : null), [previewActive, onSetEdgeWaypoints]);
   const selectEdgeFromLabel = useCallback((edgeId: string) => {
     lastExternalSelectedRef.current = edgeId;
     setNodes((prev) => prev.map((n) => (n.selected ? { ...n, selected: false } : n)));
@@ -209,9 +208,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     },
     [onSelect]
   );
-  const quickConnectCtxValue = useMemo(
-    () => (!previewActive && onQuickConnectService ? { activeNodeId: quickConnectAnchor?.sourceNodeId ?? null, openPicker: openQuickConnectPicker } : null),
-    [previewActive, onQuickConnectService, quickConnectAnchor?.sourceNodeId, openQuickConnectPicker]
+
+  const interactionCtxValue = useMemo<CanvasInteractionState>(
+    () => ({
+      ...parentInteraction,
+      openQuickConnectPicker: !previewActive && onQuickConnectService ? openQuickConnectPicker : null
+    }),
+    [parentInteraction, previewActive, onQuickConnectService, openQuickConnectPicker]
+  );
+  const selectionCtxValue = useMemo<CanvasSelectionState>(
+    () => ({
+      selectedId,
+      activeQuickConnectNodeId: !previewActive && onQuickConnectService ? (quickConnectAnchor?.sourceNodeId ?? null) : null,
+      onSelect,
+      onSelectEdge: selectEdgeFromLabel
+    }),
+    [selectedId, previewActive, onQuickConnectService, quickConnectAnchor?.sourceNodeId, onSelect, selectEdgeFromLabel]
   );
 
   const isLight = resolvedTheme === "light";
@@ -256,9 +268,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const dropTargetLabel = useMemo(() => resolveContainerDisplayName(nodes, dropTargetId), [nodes, dropTargetId]);
 
   return (
-    <CanvasQuickConnectContext.Provider value={quickConnectCtxValue}>
-      <CanvasEdgeRouteContext.Provider value={edgeRouteCtxValue}>
-        <CanvasEdgeSelectContext.Provider value={selectEdgeFromLabel}>
+    <CanvasInteractionContext.Provider value={interactionCtxValue}>
+      <CanvasSelectionContext.Provider value={selectionCtxValue}>
         <div
           ref={canvasWrapRef}
           className={`relative h-full w-full ${panningActive ? "cursor-grabbing" : spaceHeld ? "cursor-grab" : ""}`}
@@ -381,8 +392,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           </Suspense>
         ) : null}
         </div>
-        </CanvasEdgeSelectContext.Provider>
-      </CanvasEdgeRouteContext.Provider>
-    </CanvasQuickConnectContext.Provider>
+      </CanvasSelectionContext.Provider>
+    </CanvasInteractionContext.Provider>
   );
 };

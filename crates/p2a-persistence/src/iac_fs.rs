@@ -10,15 +10,16 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use p2a_ports::{
-    port_error_codes, PortError, PortErrorCategory, WorkspaceIacFileEntry, WorkspaceIacFilePort,
-    MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
+    port_error_codes, PortError, PortErrorCategory, WorkspaceIacFileEntry, WorkspaceIacReader,
+    WorkspaceIacWriter, MAX_IAC_DIR_DEPTH, MAX_IAC_FILE_BYTES, MAX_IAC_LIST_FILES,
 };
 use p2a_security::Redactor;
 use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 use crate::iac_fs_path::{format_rel_forward, is_allowlisted_ext, validate_iac_rel_path};
-use crate::project_fs::{unique_staging_tag, WorkspaceProjectStore};
+use crate::project_fs::WorkspaceProjectStore;
+use crate::workspace_fs_guard::generate_staging_tag;
 
 fn io_err(msg: String) -> PortError {
     PortError::from(PersistenceError::coded(
@@ -109,7 +110,7 @@ fn rollback_promoted_targets(staged: &[StagedIacWrite], promoted_indices: &[usiz
     }
 }
 
-impl WorkspaceIacFilePort for WorkspaceProjectStore {
+impl WorkspaceIacReader for WorkspaceProjectStore {
     fn list_iac_files(
         &self,
         max_files: usize,
@@ -223,11 +224,9 @@ impl WorkspaceIacFilePort for WorkspaceProjectStore {
         })?;
         Ok(Redactor::new().redact_text(&text).0)
     }
+}
 
-    fn write_bounded_iac_file(&self, rel_path: &str, content: &str) -> Result<(), PortError> {
-        self.write_iac_files_atomic(&[(rel_path.to_string(), content.to_string())])
-    }
-
+impl WorkspaceIacWriter for WorkspaceProjectStore {
     fn write_iac_files_atomic(&self, files: &[(String, String)]) -> Result<(), PortError> {
         if files.is_empty() {
             return Err(PortError::invalid_input(
@@ -280,7 +279,7 @@ impl WorkspaceIacFilePort for WorkspaceProjectStore {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("p2a-iac");
-            let tag = unique_staging_tag().map_err(PortError::from)?;
+            let tag = generate_staging_tag(self.entropy().as_ref()).map_err(PortError::from)?;
             let tmp = abs.with_file_name(format!(".{fname}.{tag}.p2a-tmp"));
             let bak = abs.with_file_name(format!(".{fname}.{tag}.p2a-bak"));
             staged.push(StagedIacWrite {

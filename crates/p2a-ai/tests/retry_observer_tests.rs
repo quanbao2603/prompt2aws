@@ -12,8 +12,8 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    AiRetryAttemptEvent, AiRetryObserver, BoxFuture, CancellationCheck, NetworkState,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, AiRetryAttemptEvent, BoxFuture, CancellationCheck, NetworkState,
     NeverCancelled, PortError, TokenUsage,
 };
 use p2a_schema::{parse_yaml, AiSelection};
@@ -48,6 +48,7 @@ impl AiProviderPort for RetryEmittingProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 64 * 1024,
             max_output_tokens: 4096,
             network_state: NetworkState::LocalOnly,
@@ -55,21 +56,14 @@ impl AiProviderPort for RetryEmittingProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         _cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         let content = self.valid_patch_json.clone();
+        let observer = hooks.observer;
         Box::pin(async move {
             if let Some(obs) = observer.as_ref() {
                 obs.on_retry(&AiRetryAttemptEvent {

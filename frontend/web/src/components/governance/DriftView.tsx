@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
 import type { GovernanceApiPort } from "../../api/client";
+import { ALLOWED_DRIFT_IAC_EXTS, MAX_IAC_FILE_BYTES } from "../../api/limits";
 import type { ArchitectureDocument, DriftCompareResponse, WorkspaceIacFileEntry } from "../../api/types";
 import type { DriftCanvasPreviewRequest } from "../../hooks/usePreviewCoordinator";
 import { IcoAlert, IcoCheck, IcoCompare, IcoDownload, IcoEye } from "../SvgIcon";
@@ -8,8 +9,6 @@ import { EmptyWorkbenchNotice, OptSel, useWorkbenchTask, WorkbenchError } from "
 
 const CLS_CTL = "p2a-ctl";
 const CLS_BADGE = "rounded border px-2 py-0.5 font-semibold";
-const MAX_IAC_FILE_BYTES = 512 * 1024;
-const ALLOWED_EXTS = [".tf", ".tfvars", ".json", ".yaml", ".yml"] as const;
 const SAMPLE_TF = `resource "aws_s3_bucket" "app_data" {\n  bucket = "prod-app-data"\n}`;
 const SAMPLE_CFN = `AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  AppDataBucket:\n    Type: AWS::S3::Bucket`;
 
@@ -45,7 +44,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!docId || typeof api.listWorkspaceIacFiles !== "function") return undefined;
+    if (!docId) return undefined;
     let active = true;
     void api.listWorkspaceIacFiles().then(
       (files) => {
@@ -65,18 +64,18 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
       : undefined;
 
   const handleCompareWorkspacePath = () =>
-    docId && selectedPath && typeof api.compareDriftPath === "function"
-      ? void runAction(async () => setCompareResp(await api.compareDriftPath!(docId, { rel_path: selectedPath, source_kind: inferKind(selectedPath), policy })))
+    docId && selectedPath
+      ? void runAction(async () => setCompareResp(await api.compareDriftPath(docId, { rel_path: selectedPath, source_kind: inferKind(selectedPath), policy })))
       : undefined;
 
   const handleFileUpload = (file: File | null | undefined) => {
     setError(null);
     setNotice(null);
     if (!file) return;
-    if (!ALLOWED_EXTS.some((ext) => file.name.toLowerCase().endsWith(ext))) {
-      return setError("Unsupported file (.tf, .tfvars, .json, .yaml, .yml).");
+    if (!ALLOWED_DRIFT_IAC_EXTS.some((ext) => file.name.toLowerCase().endsWith(ext))) {
+      return setError(`Unsupported file (${ALLOWED_DRIFT_IAC_EXTS.join(", ")}).`);
     }
-    if (file.size > MAX_IAC_FILE_BYTES) return setError("File exceeds 512 KiB.");
+    if (file.size > MAX_IAC_FILE_BYTES) return setError(`File exceeds ${Math.round(MAX_IAC_FILE_BYTES / 1024)} KiB.`);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -90,7 +89,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
   };
 
   const handleApplySync = (direction: "iac_to_diagram" | "diagram_to_iac") => {
-    if (!compareResp || !document || typeof api.applyDriftSync !== "function") return;
+    if (!compareResp || !document) return;
     const token = compareResp.approval_token;
     if (!token) return setError("Missing approval_token.");
     const proposalId =
@@ -100,7 +99,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
         : compareResp.comparison.diagram_to_iac_proposal.proposal_id);
     const baseFp = compareResp.base_topology_fingerprint ?? topologyFingerprint ?? compareResp.comparison.drift.diagram_topology_fingerprint;
     void runAction(async () => {
-      const applied = await api.applyDriftSync!(docId, {
+      const applied = await api.applyDriftSync(docId, {
         direction,
         proposal_id: proposalId,
         expected_document_revision: document.document_revision,
@@ -140,7 +139,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
   const result = compareResp?.comparison ?? null;
   const s2d = result?.source_to_diagram_proposal;
   const d2i = result?.diagram_to_iac_proposal;
-  const canApply = Boolean(compareResp?.approval_token && document && api.applyDriftSync);
+  const canApply = Boolean(compareResp?.approval_token && document);
   const missingTargetForWrite = previewMode === "diagram_to_iac" && !selectedPath;
 
   return (
@@ -151,7 +150,7 @@ export const DriftWorkbenchView: React.FC<DriftViewProps> = ({
           <p className="p2a-sm p2a-muted">Non-destructive · Stale protected · Approval-gated</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <input ref={fileInputRef} type="file" accept=".tf,.tfvars,.json,.yaml,.yml" data-testid="drift-file-upload" className="hidden" onChange={(e) => { handleFileUpload(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={fileInputRef} type="file" accept={ALLOWED_DRIFT_IAC_EXTS.join(",")} data-testid="drift-file-upload" className="hidden" onChange={(e) => { handleFileUpload(e.target.files?.[0]); e.target.value = ""; }} />
           <button type="button" onClick={() => fileInputRef.current?.click()} className={`${CLS_CTL} inline-flex items-center gap-1 font-medium`}><IcoDownload className="h-3 w-3" style={{ transform: "rotate(180deg)" }} /> Upload IaC</button>
           {workspaceFiles.length > 0 ? (
             <>

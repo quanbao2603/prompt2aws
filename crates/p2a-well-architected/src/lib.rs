@@ -8,10 +8,14 @@
 pub mod autofix;
 pub mod error;
 pub mod model;
+pub mod pr_comment;
 pub mod report;
 pub mod rules;
 
-pub use autofix::{is_autofix_supported, propose_finding_autofix, AutoFixPlan};
+pub use autofix::{
+    is_autofix_supported, propose_finding_autofix, propose_finding_autofix_with_catalog,
+    AutoFixContext, AutoFixPlan,
+};
 
 pub use error::{well_architected_error_codes, WellArchitectedError};
 pub use model::{
@@ -19,12 +23,20 @@ pub use model::{
     FindingStatus, PolicyWaiver, RemediationStep, ReviewOptions, ReviewSummary, RuleDefinition,
     WellArchitectedPillar,
 };
+pub use pr_comment::{
+    aggregate_pr_review_summary, decide_pillar_status, format_pr_comment_markdown,
+    render_pr_comment, render_single_review_pr_comment, sanitize_markdown_cell, severity_rank,
+    PillarSummary, PillarSummaryStatus, PrBlockingFinding, PrReviewDocument, PrReviewEntry,
+    PrReviewSummary, MAX_PR_COMMENT_BYTES, PILLARS, PR_COMMENT_MARKER,
+};
 pub use report::render_review_markdown;
 pub use rules::{
-    builtin_rule_catalog, evaluate_document, make_finding_id, ruleset_hash, Pillar, ReviewFinding,
-    RuleEvalContext, RuleRegistry, WellArchitectedRule, ENGINE_VERSION, RULESET_VERSION,
+    builtin_rule_catalog, evaluate_document, evaluate_document_with_catalog, make_finding_id,
+    ruleset_hash, AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, RuleRegistry,
+    WellArchitectedRule, ENGINE_VERSION, RULESET_VERSION,
 };
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::ArchitectureDocument;
 
 /// Evaluates all 6 AWS Well-Architected pillars and guardrails on a canonical document.
@@ -35,6 +47,15 @@ pub fn review_architecture(
     evaluate_document(doc, options)
 }
 
+/// Evaluates all 6 AWS Well-Architected pillars and guardrails using an explicit [`CatalogRegistry`] (`S3-1`).
+pub fn review_architecture_with_catalog(
+    doc: &ArchitectureDocument,
+    options: &ReviewOptions,
+    catalog: &CatalogRegistry,
+) -> Result<ArchitectureReviewReport, WellArchitectedError> {
+    evaluate_document_with_catalog(doc, options, catalog)
+}
+
 /// Evaluates realtime guardrails with `strict_guardrails = true` (blocks Critical/High open findings).
 pub fn evaluate_guardrails(
     doc: &ArchitectureDocument,
@@ -42,4 +63,14 @@ pub fn evaluate_guardrails(
 ) -> Result<ArchitectureReviewReport, WellArchitectedError> {
     options.strict_guardrails = true;
     evaluate_document(doc, &options)
+}
+
+/// Evaluates realtime guardrails (`strict_guardrails = true`) using an explicit [`CatalogRegistry`] (`S3-1`).
+pub fn evaluate_guardrails_with_catalog(
+    doc: &ArchitectureDocument,
+    mut options: ReviewOptions,
+    catalog: &CatalogRegistry,
+) -> Result<ArchitectureReviewReport, WellArchitectedError> {
+    options.strict_guardrails = true;
+    evaluate_document_with_catalog(doc, &options, catalog)
 }

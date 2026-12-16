@@ -1,38 +1,14 @@
-//! Atomic commit transactions, audit event IDs, and legacy delete helper for `WorkspaceDocumentService`.
-
-use std::sync::atomic::{AtomicU64, Ordering};
+//! Atomic commit transactions, instance-scoped audit IDs, and legacy delete helper for `DocumentLifecycleService`.
 
 use p2a_ports::{
     ApprovalActor, AuditEventRecord, DocumentSummary, DocumentVersionRecord,
-    DocumentVersionSummary, EntropySourcePort, RunCasSpec,
+    DocumentVersionSummary, RunCasSpec,
 };
 use p2a_schema::{canonicalize_document, fingerprint_full};
 use sha2::{Digest, Sha256};
 
-use super::{AtomicCommitSpec, WorkspaceDocumentService};
+use super::{AtomicCommitSpec, DocumentLifecycleService};
 use crate::ApplicationError;
-
-static AUDIT_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Generates a cross-process unique audit `event_id` by combining a monotonic per-process sequence
-/// number with 128-bit CSPRNG entropy from [`EntropySourcePort`] (`ADR-016`).
-///
-/// Hard-fails if the entropy port fails — zero predictable fallback.
-pub(crate) fn next_audit_event_id(
-    action: &str,
-    entropy: &dyn EntropySourcePort,
-) -> Result<String, ApplicationError> {
-    let seq = AUDIT_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nonce = entropy.random_nonce_128()?;
-    let mut h = Sha256::new();
-    h.update(action.as_bytes());
-    h.update(b"|");
-    h.update(seq.to_le_bytes());
-    h.update(b"|");
-    h.update(nonce);
-    let short: String = hex::encode(h.finalize()).chars().take(16).collect();
-    Ok(format!("evt_{seq}_{short}"))
-}
 
 pub(in crate::workspace_service) fn compute_version_id(
     doc_id: &str,
@@ -52,7 +28,11 @@ pub(in crate::workspace_service) fn compute_version_id(
     format!("ver_{rev}_{short}")
 }
 
-impl<'a> WorkspaceDocumentService<'a> {
+impl<'a> DocumentLifecycleService<'a> {
+    pub(crate) fn next_audit_event_id(&self, action: &str) -> Result<String, ApplicationError> {
+        self.audit_seq.next_event_id(action, self.entropy)
+    }
+
     /// Legacy un-gated delete helper retained strictly for internal/test usage.
     /// Production callers MUST use [`Self::delete_document_approved`].
     #[doc(hidden)]
@@ -64,7 +44,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
     ) -> Result<(), ApplicationError> {
         let _lease = self.acquire_write_lease(&actor.audit_label(), now_epoch_secs)?;
-        self.docs
+        self.doc_writes
             .delete_document(expected_revision, document_id)
             .map_err(ApplicationError::Port)?;
         self.record_audit(
@@ -131,7 +111,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(spec.audit_action, self.entropy)?,
+            event_id: self.next_audit_event_id(spec.audit_action)?,
             document_id: Some(canonical.meta.id.clone()),
             actor: actor_label.clone(),
             action: spec.audit_action.to_string(),
@@ -140,8 +120,8 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let saved = self
-            .docs
-            .commit_document_change_with_cas_v6(
+            .doc_writes
+            .commit_atomic(
                 &canonical,
                 spec.expected_revision,
                 Some(&ver_record),
@@ -194,7 +174,7 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let audit_event = AuditEventRecord {
-            event_id: next_audit_event_id(spec.audit_action, self.entropy)?,
+            event_id: self.next_audit_event_id(spec.audit_action)?,
             document_id: Some(canonical.meta.id.clone()),
             actor: actor_label.clone(),
             action: spec.audit_action.to_string(),
@@ -203,8 +183,8 @@ impl<'a> WorkspaceDocumentService<'a> {
             created_at_epoch_secs: spec.now_epoch_secs,
         };
         let saved = self
-            .docs
-            .commit_document_change_atomic(
+            .doc_writes
+            .commit_atomic(
                 canonical,
                 spec.expected_revision,
                 Some(&ver_record),
@@ -237,7 +217,7 @@ impl<'a> WorkspaceDocumentService<'a> {
         now_epoch_secs: u64,
     ) -> Result<(), ApplicationError> {
         let actor_label = actor.audit_label();
-        let id = next_audit_event_id(action, self.entropy)?;
+        let id = self.next_audit_event_id(action)?;
         self.audit
             .record_event(&AuditEventRecord {
                 event_id: id,
@@ -255,7 +235,8 @@ impl<'a> WorkspaceDocumentService<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p2a_ports::{port_error_codes, PortError};
+    use crate::audit_trail::AuditSequenceCounter;
+    use p2a_ports::{port_error_codes, EntropySourcePort, PortError};
     use std::sync::atomic::{AtomicU8, Ordering};
 
     struct SeqEntropy(AtomicU8);
@@ -285,16 +266,17 @@ mod tests {
     }
 
     #[test]
-    fn next_audit_event_id_is_unique_and_hard_fails_when_entropy_unavailable() {
+    fn instance_audit_event_id_is_unique_and_hard_fails_when_entropy_unavailable() {
+        let counter = AuditSequenceCounter::new();
         let entropy = SeqEntropy(AtomicU8::new(1));
-        let a = next_audit_event_id("save", &entropy).ok();
-        let b = next_audit_event_id("save", &entropy).ok();
+        let a = counter.next_event_id("save", &entropy).ok();
+        let b = counter.next_event_id("save", &entropy).ok();
         assert!(a.is_some());
         assert!(b.is_some());
         assert_ne!(a, b);
         assert!(a.as_deref().is_some_and(|s| s.starts_with("evt_")));
 
-        let err = next_audit_event_id("save", &FailingEntropySource);
+        let err = counter.next_event_id("save", &FailingEntropySource);
         assert!(matches!(
             err,
             Err(ApplicationError::Port(ref pe)) if pe.code() == port_error_codes::CSPRNG_UNAVAILABLE

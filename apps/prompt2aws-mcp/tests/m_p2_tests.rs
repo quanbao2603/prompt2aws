@@ -44,9 +44,7 @@ fn setup_workspace(
     std::fs::create_dir_all(&dir)?;
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     Ok((services, writer, dir))
 }
 
@@ -395,7 +393,7 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
     // Export golden fixture to Draw.io XML first so we test genuine lossless/fidelity round-trip.
     let parsed_doc = p2a_schema::parse_yaml(GOLDEN_AWS)?;
     let cancel = AtomicCancelFlag::new();
-    let exported_drawio = services.export_architecture(
+    let exported_drawio = services.render_export().export_architecture(
         &parsed_doc,
         &ExportArchitectureRequest {
             format: ExportFormat::Drawio,
@@ -449,8 +447,8 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
     assert!(sc["review_handoff"].is_object());
     let pid_drawio = sc["proposal_id"].as_str().ok_or("proposal_id")?.to_string();
     assert!(services
-        .workspace()
-        .open_document("imported-drawio-doc")?
+        .document_queries()
+        .get_document("imported-drawio-doc")?
         .is_none());
 
     // Self-commit without human approval MUST fail!
@@ -471,8 +469,9 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
     );
 
     // Human approval -> MCP commit succeeds!
-    services.runtime_runs.decide_proposal_cas(
-        DecideProposalCasRequest {
+    services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: pid_drawio.clone(),
             document_id: Some("imported-drawio-doc".to_string()),
             decision: McpProposalDecision::MarkApproved {
@@ -485,9 +484,7 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(1_800_000_000),
-        },
-        None,
-    )?;
+        })?;
     let ok_commit = call(
         &mut sess,
         3,
@@ -503,8 +500,8 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
         "commit failed: {ok_commit}"
     );
     assert!(services
-        .workspace()
-        .open_document("imported-drawio-doc")?
+        .document_queries()
+        .get_document("imported-drawio-doc")?
         .is_some());
 
     // 2. p2a_import_document_preview parses .p2a.yaml without saving directly to documents.
@@ -521,8 +518,8 @@ fn p2_2_import_drawio_and_document_preview_only_with_zero_self_approval() -> Tes
     );
     assert_eq!(imp_doc["result"]["structuredContent"]["committed"], false);
     assert!(services
-        .workspace()
-        .open_document("imported-yaml-doc")?
+        .document_queries()
+        .get_document("imported-yaml-doc")?
         .is_none());
 
     // Oversize > 2 MiB rejected fail-closed.
@@ -552,7 +549,7 @@ fn p2_2_export_sarif_and_multipage_zip_bundles_with_policy_glob_enforcement() ->
     p2.id = "page-2".to_string();
     p2.name = "Secondary Region".to_string();
     doc.pages.push(p2);
-    services.save_document(
+    services.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::CliUser,
@@ -654,7 +651,7 @@ fn p2_2_compact_resources_apps_theming_and_stdio_logging() -> TestResult {
     for idx in 1..=8 {
         let mut doc = p2a_schema::parse_yaml(GOLDEN_AWS)?;
         doc.meta.id = format!("doc-{idx:02}");
-        services.save_document(
+        services.document_commands().save_document(
             None,
             &doc,
             &ApprovalActor::CliUser,

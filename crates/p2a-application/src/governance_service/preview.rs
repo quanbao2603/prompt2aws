@@ -6,7 +6,8 @@ use p2a_ports::{CancellationCheck, PortError};
 use p2a_schema::patch::{apply_topology_patch, PatchApplyOutcome, TopologyPatch};
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use p2a_well_architected::{
-    evaluate_guardrails, propose_finding_autofix, PolicyWaiver, ReviewOptions,
+    evaluate_guardrails, evaluate_guardrails_with_catalog, propose_finding_autofix_with_catalog,
+    PolicyWaiver, ReviewOptions,
 };
 
 use super::{FindingAutoFixPreview, PatchGuardrailPreview};
@@ -14,7 +15,7 @@ use crate::pricing_service::{
     compute_cost_delta, estimate_architecture_cost_offline, evaluate_budget_against_pricing,
     BudgetEstimateEvaluation, PricingReport,
 };
-use crate::render_export_service::{LayoutService, RenderArchitectureRequest};
+use crate::render_export::{LayoutService, RenderArchitectureRequest};
 use crate::workspace_policy::resolve_effective_monthly_budget_usd;
 use crate::ApplicationError;
 
@@ -25,6 +26,7 @@ pub(super) fn preview_patch_guardrails_impl(
     request_budget_usd: Option<f64>,
     waivers: Vec<PolicyWaiver>,
     now_epoch_secs: u64,
+    registry: Option<&CatalogRegistry>,
 ) -> Result<PatchGuardrailPreview, ApplicationError> {
     let eff_budget = resolve_effective_monthly_budget_usd(policy_budget_usd, request_budget_usd)?;
     let proposed_doc = apply_patch_preview_doc(current_doc, patch)?;
@@ -40,7 +42,10 @@ pub(super) fn preview_patch_guardrails_impl(
         false,
         true,
     );
-    let proposed_review = evaluate_guardrails(&proposed_doc, review_opts)?;
+    let proposed_review = match registry {
+        Some(reg) => evaluate_guardrails_with_catalog(&proposed_doc, review_opts, reg)?,
+        None => evaluate_guardrails(&proposed_doc, review_opts)?,
+    };
     let iac_proposal = propose_diagram_to_iac_patch(current_doc, &proposed_doc)?;
     Ok(PatchGuardrailPreview {
         committed: false,
@@ -76,7 +81,7 @@ pub(super) fn preview_finding_autofix_impl(
         false,
         false,
     );
-    let auto_fix = propose_finding_autofix(doc, finding_id, &review_opts)?;
+    let auto_fix = propose_finding_autofix_with_catalog(doc, finding_id, &review_opts, registry)?;
     let proposed_document = canonicalize_document(&apply_patch_preview_doc(doc, &auto_fix.patch)?);
     let guardrail_preview = preview_patch_guardrails_impl(
         doc,
@@ -85,6 +90,7 @@ pub(super) fn preview_finding_autofix_impl(
         request_budget_usd,
         Vec::new(),
         now_epoch_secs,
+        Some(registry),
     )?;
     let after_layout = LayoutService::new(registry).render_architecture_cancellable(
         &proposed_document,

@@ -11,7 +11,7 @@ use crate::hierarchy::{EdgeHierarchyKind, Hierarchy};
 use crate::result::{AnnotationGeometry, AssignedPort, ContainerGeometry, NodeGeometry};
 use crate::scene::Scene;
 
-use super::candidates::select_best_side_pair;
+use super::candidates::{select_best_side_pair, SidePairQuery};
 use super::corridor::{has_clear_outward_stub, CorridorObstacleIndex};
 use super::{
     choose_ancestor_descendant_sides, entity_anchor_box, key_to_side, push_entity_port, side_key,
@@ -111,14 +111,16 @@ fn collect_port_requests(
             )
         } else {
             select_best_side_pair(
-                edge,
-                src_rect,
-                dst_rect,
-                scene,
-                hierarchy,
-                containers,
-                nodes,
-                obstacle_index,
+                &SidePairQuery {
+                    edge,
+                    src_rect,
+                    dst_rect,
+                    scene,
+                    hierarchy,
+                    containers,
+                    nodes,
+                    obstacle_index,
+                },
                 diagnostics,
             )
         };
@@ -228,29 +230,40 @@ fn spread_face_ports(
     };
 
     assign_auto_face_ports(
-        entity_id,
-        &span,
-        auto_reqs,
-        &pinned_reqs,
-        grid,
-        clearance,
-        obstacle_index,
+        AutoFacePortInput {
+            entity_id,
+            span: &span,
+            auto_reqs,
+            pinned_reqs: &pinned_reqs,
+            grid,
+            clearance,
+            obstacle_index,
+        },
         target,
     );
     assign_pinned_face_ports(entity_id, &span, pinned_reqs, target);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn assign_auto_face_ports(
-    entity_id: &str,
-    span: &FaceSpan,
+struct AutoFacePortInput<'a> {
+    entity_id: &'a str,
+    span: &'a FaceSpan,
     auto_reqs: Vec<PortRequest>,
-    pinned_reqs: &[PortRequest],
+    pinned_reqs: &'a [PortRequest],
     grid: i32,
     clearance: i32,
-    obstacle_index: &CorridorObstacleIndex,
-    target: &mut FaceSpreadTarget<'_>,
-) {
+    obstacle_index: &'a CorridorObstacleIndex,
+}
+
+fn assign_auto_face_ports(input: AutoFacePortInput<'_>, target: &mut FaceSpreadTarget<'_>) {
+    let AutoFacePortInput {
+        entity_id,
+        span,
+        auto_reqs,
+        pinned_reqs,
+        grid,
+        clearance,
+        obstacle_index,
+    } = input;
     let k = auto_reqs.len();
     if k > 1
         && span.usable_len

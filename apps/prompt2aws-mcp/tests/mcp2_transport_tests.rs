@@ -226,9 +226,7 @@ fn build_barrier_services(
             ..Default::default()
         }),
     );
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     (services, writer, started_rx, cancelled_observed_ms)
 }
 
@@ -451,9 +449,7 @@ fn mcp2_monotonic_progress_notifications_preserve_token_type_and_stop_after_term
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let ws = container.workspace_fs.clone();
-    let export_writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let export_writer: ExportWriteFn = container.workspace_bytes_writer();
     let session = McpSession::new(container.services(), export_writer);
     let shared = session.shared_state();
 

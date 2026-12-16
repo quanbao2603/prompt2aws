@@ -4,9 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use p2a_adapters::ai::http_transport::{
-    build_http_client, post_json_bounded, validate_and_get_pooled_client, AiHttpConfig,
-    BoundedJsonPost,
+use p2a_adapters::shared::http_transport::{
+    post_json_bounded, validate_and_get_pooled_client, AiHttpConfig, BoundedJsonPost,
 };
 use p2a_ports::{AtomicCancelFlag, NeverCancelled, PortErrorCategory};
 use p2a_security::OutboundNetPolicy;
@@ -53,13 +52,11 @@ async fn pooled_client_reuses_http_connections_and_cancels_inflight_under_200ms(
         max_retries: 0,
         ..AiHttpConfig::default()
     };
-    let dummy_client = build_http_client(&cfg)?;
 
     for _ in 0..3 {
         let out = post_json_bounded(
             BoundedJsonPost {
                 provider_id: "pool-test",
-                client: &dummy_client,
                 policy: &policy,
                 cfg: &cfg,
                 url: &url,
@@ -113,7 +110,6 @@ async fn pooled_client_reuses_http_connections_and_cancels_inflight_under_200ms(
     let err = post_json_bounded(
         BoundedJsonPost {
             provider_id: "cancel-test",
-            client: &dummy_client,
             policy: &stall_policy,
             cfg: &AiHttpConfig {
                 total_timeout: Duration::from_secs(30),

@@ -7,34 +7,34 @@ mod ask;
 mod commit;
 mod distill;
 mod long_spec;
-mod long_spec_runs;
+pub mod long_spec_runs;
+mod proposals;
 mod types;
 
+pub use long_spec_runs::{AiLongSpecRunConfig, AiLongSpecRunCoordinator};
+pub use proposals::{
+    build_autofix_proposal_preview, prepare_wire_patch_proposal, PrepareWirePatchProposalRequest,
+    WirePatchProposalOutcome,
+};
 pub use types::{
     redact_chat_text, summarize_prompt_for_chat, AiProposalPreview, AskArchitectureRequest,
     AskArchitectureResponse, BoundedChatSummary, ChatHistoryTurn, CommitProposalRequest,
     CommitProposalResult, DistillSpecRequest, DistillSpecResponse, GenerateTopologyRequest,
-    PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance, LONG_SPEC_PREVIEW_RUN_KIND,
-    MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES, MAX_BOUNDED_CHAT_EXCERPT_BYTES,
+    NewChatTurn, PatchTopologyRequest, ProposalAuditEvent, ProposalProvenance,
+    LONG_SPEC_PREVIEW_RUN_KIND, MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
+    MAX_BOUNDED_CHAT_EXCERPT_BYTES,
 };
 
-use std::collections::BTreeMap;
-
 use p2a_ai::{
-    ai_error_codes, analyze_spec, run_semantic_healing_with_progress, summarize_topology_patch,
+    ai_error_codes, analyze_spec, run_semantic_healing_request, summarize_topology_patch,
     validate_mode_admission, AiError, AiProgressEvent, AiProgressSink, AiProgressStage,
-    LongSpecMode, NoopProgressSink, SemanticHealOutcome, SemanticHealStatus, SpecTier,
+    LongSpecMode, NoopProgressSink, SemanticHealOutcome, SemanticHealRequest, SemanticHealStatus,
+    SpecTier,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_layout::{layout_page, ApproxTextMeasurer, LayoutResult};
 use p2a_ports::{AiProviderPort, CancellationCheck, PolicyPort, ProposedAction};
-use p2a_schema::layout::LayoutOverrides;
-use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
-use p2a_schema::profiles::DocumentProfiles;
-use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, AiSelection,
-    ArchitectureDocument, CURRENT_SCHEMA_VERSION, CURRENT_SPEC_REVISION,
-};
+use p2a_schema::{fingerprint_full, fingerprint_topology, AiSelection, ArchitectureDocument};
 
 use self::types::{build_provenance, ProvenanceBuildInput};
 use crate::ApplicationError;
@@ -78,7 +78,12 @@ impl<'a> AiArchitectureService<'a> {
         if cancel.is_cancelled() {
             return Err(ApplicationError::Ai(AiError::Cancelled));
         }
-        let starter = build_starter_document(req);
+        let starter = crate::workspace_service::ProposalBaseDocService::build_starter_document(
+            &req.document_id,
+            &req.document_title,
+            &req.page_id,
+            &req.page_name,
+        );
         let analysis = analyze_spec(&req.user_prompt)?;
         let effective_mode = if req.spec_mode != LongSpecMode::Auto {
             req.spec_mode
@@ -121,15 +126,15 @@ impl<'a> AiArchitectureService<'a> {
                 .await;
         }
 
-        long_spec::synthesize_multi_page_preview(
-            self,
+        long_spec::synthesize_multi_page_preview(long_spec::MultiPageSynthesisInput {
+            svc: self,
             provider,
-            &starter,
+            starter: &starter,
             req,
             effective_mode,
             cancel,
             progress,
-        )
+        })
         .await
     }
 
@@ -183,18 +188,18 @@ impl<'a> AiArchitectureService<'a> {
                 &req.heal_config,
             );
 
-        let heal = run_semantic_healing_with_progress(
+        let heal = run_semantic_healing_request(SemanticHealRequest {
             provider,
-            self.catalog,
+            registry: self.catalog,
             base_doc,
-            &req.page_id,
-            &effective_prompt,
-            req.selection.clone(),
-            &req.request_id,
-            &effective_heal_cfg,
+            page_id: &req.page_id,
+            user_prompt: &effective_prompt,
+            selection: req.selection.clone(),
+            request_id: &req.request_id,
+            config: &effective_heal_cfg,
             cancel,
             progress,
-        )
+        })
         .await?;
 
         let diff = heal
@@ -264,35 +269,6 @@ impl<'a> AiArchitectureService<'a> {
             last_raw_response_redacted: heal.last_raw_response_redacted,
         })
     }
-}
-
-fn build_starter_document(req: &GenerateTopologyRequest) -> ArchitectureDocument {
-    let starter = ArchitectureDocument {
-        schema_version: CURRENT_SCHEMA_VERSION,
-        spec_revision: CURRENT_SPEC_REVISION.to_string(),
-        document_revision: 0,
-        meta: DocumentMeta {
-            id: req.document_id.clone(),
-            title: req.document_title.clone(),
-            description: Some("Generated via prompt2aws semantic AI engine".to_string()),
-            default_region: Some("us-east-1".to_string()),
-            aws_account_alias: None,
-            catalog_ref: None,
-            tags: vec!["ai-generated".to_string()],
-        },
-        pages: vec![ArchitecturePage {
-            id: req.page_id.clone(),
-            name: req.page_name.clone(),
-            direction: FlowDirection::Lr,
-            profiles: vec!["aws".to_string()],
-            topology: Topology::default(),
-            layout_overrides: LayoutOverrides::default(),
-            projections: Default::default(),
-        }],
-        profiles: DocumentProfiles::default(),
-        extensions: BTreeMap::new(),
-    };
-    canonicalize_document(&starter)
 }
 
 fn compute_layout_preview(
@@ -372,7 +348,12 @@ mod tests {
 
     #[test]
     fn empty_preview_guard_skips_empty_patch() -> Result<(), Box<dyn std::error::Error>> {
-        let empty_doc = build_starter_document(&GenerateTopologyRequest::default());
+        let empty_doc = crate::workspace_service::ProposalBaseDocService::build_starter_document(
+            "doc_empty_guard",
+            "Empty Guard Test",
+            "page_main",
+            "Main Architecture",
+        );
         let patch: TopologyPatch = serde_json::from_str(
             r#"{"patch_kind":"topology","patch_version":1,"target_page_id":"page_main","base_topology_fingerprint":"","summary":"Empty","source":{"actor":"ai","request_id":"r"},"operations":[]}"#,
         )?;

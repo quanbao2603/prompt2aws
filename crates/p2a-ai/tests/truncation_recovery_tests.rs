@@ -9,8 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use p2a_ai::healer::{
     compute_effective_long_spec_budget, run_semantic_healing_request, HealRoundOutcome,
-    MonotonicBudgetTracker, MonotonicClock, SemanticHealConfig, SemanticHealRequest,
-    SemanticHealStatus,
+    MonotonicBudgetTracker, SemanticHealConfig, SemanticHealRequest, SemanticHealStatus,
 };
 use p2a_ai::long_spec::{
     analyze_spec, build_blueprint_source_sections, decompose_spec_to_blueprint,
@@ -24,9 +23,9 @@ use p2a_ai::{
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, FixedClock, NetworkState,
+    NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{ArchitecturePage, DocumentMeta, FlowDirection, Topology};
@@ -107,6 +106,7 @@ impl AiProviderPort for StubProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -114,9 +114,10 @@ impl AiProviderPort for StubProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -523,7 +524,7 @@ fn decompose_spec_to_blueprint_retry_after_truncation_disables_json_mode_and_rai
         cfg.deadline_ms,
     );
     let mut tracker = MonotonicBudgetTracker::new(budget);
-    let clock = MonotonicClock::from_fn(|| 10);
+    let clock = FixedClock::new(10, 0);
 
     let (bp, used_fallback) = block_on_ready(decompose_spec_to_blueprint(DecomposeInput {
         provider: &stub,
@@ -656,7 +657,7 @@ fn planner_page_retry_after_truncation_disables_json_mode_and_preserves_temp_esc
         cfg.deadline_ms,
     );
     let mut tracker = MonotonicBudgetTracker::new(budget);
-    let clock = MonotonicClock::from_fn(|| 10);
+    let clock = FixedClock::new(10, 0);
 
     let (doc, _warnings) = block_on_ready(synthesize_blueprint_pages(PlannerInput {
         provider: &stub,

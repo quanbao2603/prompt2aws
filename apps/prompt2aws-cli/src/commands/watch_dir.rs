@@ -20,7 +20,7 @@ use crate::commands::watch::{
     spawn_fs_notify_channel, MAX_WATCH_DEBOUNCE_MS, MAX_WATCH_INTERVAL_MS, MIN_WATCH_INTERVAL_MS,
 };
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntime, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess};
 
 #[derive(Debug, Default)]
 struct DirValidationState {
@@ -29,7 +29,7 @@ struct DirValidationState {
 }
 
 fn evaluate_dir_cycle(
-    runtime: &CliRuntime,
+    runtime: &dyn CliReadAccess,
     dir: &Path,
     strict_aws: bool,
     json: bool,
@@ -160,7 +160,7 @@ pub fn run_validate_dir_watch(
     global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
+    let runtime = composition::build_compute_runtime(global)?;
     let suppress_stderr = global.suppress_stderr_text();
     let dir_buf: PathBuf = dir.to_path_buf();
     let cancel = Arc::new(AtomicCancelFlag::new());

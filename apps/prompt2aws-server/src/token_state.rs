@@ -2,16 +2,17 @@
 //! `McpAgent` (`mcp_http_token`) credentials (`P0-4`, `F-R17-10`, `ADR-020` §1.3).
 
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_application::AuthModelFacade;
 use serde::Serialize;
 use zeroize::Zeroize;
 
-use crate::middleware::{constant_time_eq, generate_session_token};
-use crate::runtime_descriptor::is_reparse_or_symlink;
+use crate::middleware::{constant_time_eq, generate_token_256_from_auth};
+pub use crate::token_file::{
+    load_mcp_http_token_from_env, load_mcp_http_token_from_file, validate_canonical_mcp_token,
+    MAX_MCP_TOKEN_FILE_BYTES,
+};
 
 pub const DEFAULT_SESSION_TOKEN_TTL_SECS: u64 = 12 * 3600;
 pub const DEFAULT_MCP_HTTP_TOKEN_TTL_SECS: u64 = 12 * 3600;
@@ -19,8 +20,6 @@ pub const DEFAULT_MCP_HTTP_TOKEN_TTL_SECS: u64 = 12 * 3600;
 pub const ROTATE_WINDOW_SECS: u64 = 1800;
 /// Grace window (5 minutes) during which a rotated `previous_token` remains accepted (`P0-4`).
 pub const ROTATED_TOKEN_GRACE_SECS: u64 = 300;
-/// Maximum byte size allowed for `--mcp-http-token-file` (`M-P0-3`).
-pub const MAX_MCP_TOKEN_FILE_BYTES: usize = 128;
 
 /// Provenance of the active `mcp_http_token` (`M-P0-3`, `W-P0-8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,6 +159,7 @@ impl SessionTokenState {
         &mut self,
         provided: &str,
         now_epoch_secs: u64,
+        auth: &AuthModelFacade<'_>,
     ) -> Result<Option<String>, String> {
         if now_epoch_secs >= self.expires_at_epoch_secs {
             return Ok(None);
@@ -169,7 +169,7 @@ impl SessionTokenState {
                 .expires_at_epoch_secs
                 .saturating_sub(ROTATE_WINDOW_SECS)
         {
-            let new_token = generate_session_token()?;
+            let new_token = generate_token_256_from_auth(auth)?;
             self.rotate_at(
                 new_token.clone(),
                 DEFAULT_SESSION_TOKEN_TTL_SECS,
@@ -183,7 +183,11 @@ impl SessionTokenState {
         Ok(None)
     }
 
-    pub fn ensure_bootstrap(&mut self, now_epoch_secs: u64) -> Result<String, String> {
+    pub fn ensure_bootstrap(
+        &mut self,
+        now_epoch_secs: u64,
+        auth: &AuthModelFacade<'_>,
+    ) -> Result<String, String> {
         if now_epoch_secs
             < self
                 .expires_at_epoch_secs
@@ -191,7 +195,7 @@ impl SessionTokenState {
         {
             return Ok(self.active_token.clone());
         }
-        let new_token = generate_session_token()?;
+        let new_token = generate_token_256_from_auth(auth)?;
         let new_exp = now_epoch_secs.saturating_add(DEFAULT_SESSION_TOKEN_TTL_SECS);
         if let Some(mut stale) = self.previous_token.take() {
             stale.zeroize();
@@ -276,161 +280,6 @@ impl McpHttpTokenState {
             source: self.source,
         }
     }
-}
-
-/// Validates canonical 64-char lowercase hex representing a 32-byte secret (`M-P0-3`).
-/// Rejects whitespace, control characters, uppercase hex, or non-hex bytes without leaking input.
-pub fn validate_canonical_mcp_token(raw: &str) -> Result<String, String> {
-    if raw.len() != 64 || !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(
-            "MCP HTTP token must be exactly 64 lowercase hexadecimal characters (32 bytes, no whitespace or control characters)"
-                .to_string(),
-        );
-    }
-    let mut decoded = hex::decode(raw).map_err(|_| {
-        "MCP HTTP token must decode cleanly as 32 lowercase hexadecimal bytes".to_string()
-    })?;
-    let len_ok = decoded.len() == 32;
-    decoded.zeroize();
-    if !len_ok {
-        return Err("MCP HTTP token must decode to exactly 32 bytes".to_string());
-    }
-    Ok(raw.to_string())
-}
-
-/// Loads and validates `mcp_http_token` from an environment variable name (`M-P0-3`).
-pub fn load_mcp_http_token_from_env(var_name: &str) -> Result<String, String> {
-    let trimmed_var = var_name.trim();
-    if trimmed_var.is_empty()
-        || trimmed_var.contains('=')
-        || trimmed_var.chars().any(char::is_control)
-    {
-        return Err("Invalid --mcp-http-token-env variable name".to_string());
-    }
-    let mut val = std::env::var(trimmed_var).map_err(|_| {
-        format!("Environment variable '{trimmed_var}' for --mcp-http-token-env is unset or not valid UTF-8")
-    })?;
-    let res = validate_canonical_mcp_token(&val);
-    val.zeroize();
-    res
-}
-
-/// Loads and validates `mcp_http_token` from a bounded, non-symlink/reparse single-line file (`M-P0-3`).
-pub fn load_mcp_http_token_from_file(path: &Path) -> Result<String, String> {
-    let path_str = path.to_string_lossy();
-    if path_str.is_empty() || path_str.contains('\0') {
-        return Err("Invalid --mcp-http-token-file path".to_string());
-    }
-    for ancestor in path.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(ancestor) {
-            if is_reparse_or_symlink(&meta) {
-                return Err(format!(
-                    "MCP HTTP token file ancestor '{}' cannot be a symlink or reparse point",
-                    ancestor.display()
-                ));
-            }
-        }
-    }
-    let link_meta = fs::symlink_metadata(path).map_err(|err| {
-        format!(
-            "Failed to inspect MCP HTTP token file '{}': {err}",
-            path.display()
-        )
-    })?;
-    if is_reparse_or_symlink(&link_meta) || !link_meta.is_file() {
-        return Err(format!(
-            "MCP HTTP token file '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    if link_meta.len() > MAX_MCP_TOKEN_FILE_BYTES as u64 {
-        return Err(format!(
-            "MCP HTTP token file '{}' exceeds {} bytes",
-            path.display(),
-            MAX_MCP_TOKEN_FILE_BYTES
-        ));
-    }
-    let file = File::open(path).map_err(|err| {
-        format!(
-            "Failed to open MCP HTTP token file '{}': {err}",
-            path.display()
-        )
-    })?;
-    let handle_meta = file.metadata().map_err(|err| {
-        format!(
-            "Failed to read metadata for MCP HTTP token file '{}': {err}",
-            path.display()
-        )
-    })?;
-    if is_reparse_or_symlink(&handle_meta) || !handle_meta.is_file() {
-        return Err(format!(
-            "MCP HTTP token file '{}' changed to non-regular or symlink file",
-            path.display()
-        ));
-    }
-    verify_token_file_permissions(path, &handle_meta)?;
-
-    let mut raw_bytes = Vec::with_capacity(MAX_MCP_TOKEN_FILE_BYTES + 1);
-    file.take((MAX_MCP_TOKEN_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut raw_bytes)
-        .map_err(|err| {
-            format!(
-                "Failed to read MCP HTTP token file '{}': {err}",
-                path.display()
-            )
-        })?;
-    if raw_bytes.len() > MAX_MCP_TOKEN_FILE_BYTES {
-        raw_bytes.zeroize();
-        return Err(format!(
-            "MCP HTTP token file '{}' exceeds {} bytes",
-            path.display(),
-            MAX_MCP_TOKEN_FILE_BYTES
-        ));
-    }
-    let mut text = match String::from_utf8(raw_bytes) {
-        Ok(s) => s,
-        Err(err) => {
-            let mut bytes = err.into_bytes();
-            bytes.zeroize();
-            return Err("MCP HTTP token file must be valid UTF-8".to_string());
-        }
-    };
-    let line = strip_single_trailing_newline(&text);
-    let res = validate_canonical_mcp_token(line);
-    text.zeroize();
-    res
-}
-
-fn strip_single_trailing_newline(s: &str) -> &str {
-    if let Some(without_lf) = s.strip_suffix('\n') {
-        without_lf.strip_suffix('\r').unwrap_or(without_lf)
-    } else {
-        s
-    }
-}
-
-#[cfg(unix)]
-fn verify_token_file_permissions(path: &Path, meta: &fs::Metadata) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = meta.permissions().mode() & 0o777;
-    if (mode & 0o077) != 0 {
-        return Err(format!(
-            "MCP HTTP token file '{}' permissions ({:03o}) are too permissive; require owner-only 0600",
-            path.display(),
-            mode
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn verify_token_file_permissions(_path: &Path, _meta: &fs::Metadata) -> Result<(), String> {
-    // Windows: symlink/reparse & regular-file checks above run fail-closed without unsafe Win32 FFI
-    // (Gate 3 forbids unsafe) or spawning icacls.exe (Gate 5 forbids Command::new outside iac_sandbox).
-    Ok(())
 }
 
 pub fn unix_now_secs() -> u64 {

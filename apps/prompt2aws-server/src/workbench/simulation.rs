@@ -1,7 +1,5 @@
 //! Bounded deterministic local discrete-event simulation workbench route.
 
-use std::sync::Arc;
-
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -10,19 +8,19 @@ use p2a_schema::profiles::SimulationMode;
 
 use crate::dto::{ApiError, SimulateRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 /// `POST /api/v1/documents/{id}/workbench/simulate` — Bounded deterministic local discrete-event simulation.
 pub async fn workbench_simulate_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<SimulateRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let outcome = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
-            .workspace()
-            .open_document(&id)
+            .document_queries()
+            .get_document(&id)
             .map_err(ApiError::from_app)?
         else {
             return Err(doc_not_found_error());
@@ -43,7 +41,7 @@ pub async fn workbench_simulate_handler(
             )
         })?;
         services
-            .simulation
+            .governance_drift()
             .simulate_architecture(&doc, &cfg, Default::default(), &NeverCancelled)
             .map_err(ApiError::from_app)
     })

@@ -5,7 +5,8 @@
 //! service namespace. Never included in default features so `p2a-security` defaults avoid OS keyring dependencies.
 
 use p2a_ports::{
-    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretStore, SecretString,
+    port_error_codes, PortError, PortErrorCategory, SecretKey, SecretReader, SecretString,
+    SecretWriter,
 };
 
 /// OS credential manager backed BYOK secret store.
@@ -52,7 +53,7 @@ impl KeyringSecretStore {
     }
 }
 
-impl SecretStore for KeyringSecretStore {
+impl SecretReader for KeyringSecretStore {
     fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         let entry = self.open_entry(key)?;
         match entry.get_password() {
@@ -66,10 +67,12 @@ impl SecretStore for KeyringSecretStore {
             )),
         }
     }
+}
 
+impl SecretWriter for KeyringSecretStore {
     fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
         if value.expose_secret().trim().is_empty() {
-            return Err(PortError::not_configured("secret value must not be empty"));
+            return Err(PortError::invalid_input("secret value must not be empty"));
         }
         let entry = self.open_entry(key)?;
         entry.set_password(value.expose_secret()).map_err(|err| {

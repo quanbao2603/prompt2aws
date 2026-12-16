@@ -76,6 +76,7 @@ mod tests {
                 supports_structured_json: true,
                 supports_vision: false,
                 supports_tool_calls: false,
+                supports_streaming: false,
                 max_context_bytes: 256 * 1024,
                 max_output_tokens: 4096,
                 network_state: NetworkState::LocalOnly,
@@ -83,9 +84,10 @@ mod tests {
             }
         }
 
-        fn complete_structured<'a>(
+        fn complete<'a>(
             &'a self,
             _request: AiCompletionRequest,
+            _hooks: p2a_ports::AiExecutionHooks,
             _cancel: &'a dyn CancellationCheck,
         ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
             Box::pin(async {

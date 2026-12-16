@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_application::{EffectiveMcpPolicy, SampleDocumentService};
+use p2a_application::{AppServices, EffectiveMcpPolicy, SampleDocumentService};
 use p2a_ports::ProposalQueryFilter;
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use crate::protocol::prompts::check_prompt_visibility;
 use crate::protocol::resources::{resource_required_toolset, validate_resource_id};
 use crate::protocol::rpc_framing::unix_now_secs;
-use crate::protocol::McpExecutionContext;
 
 const MAX_COMPLETION_ITEMS: usize = 50;
 const STATIC_THEMES: &[&str] = &["aws_official", "dark", "minimal_bw"];
@@ -37,117 +36,109 @@ enum CompletionTarget {
     Resource { base_uri: String },
 }
 
-impl McpExecutionContext {
-    pub(crate) fn handle_completion_complete(
-        &self,
-        params: &Value,
-        policy: &EffectiveMcpPolicy,
-    ) -> Result<Value, (i32, String)> {
-        let target = parse_completion_ref(params, policy)?;
-        let (arg_name, arg_value) = parse_completion_argument(params)?;
-        let ctx_args = parse_completion_context(params)?;
+pub(crate) fn handle_completion_complete(
+    services: &AppServices,
+    params: &Value,
+    policy: &EffectiveMcpPolicy,
+) -> Result<Value, (i32, String)> {
+    let target = parse_completion_ref(params, policy)?;
+    let (arg_name, arg_value) = parse_completion_argument(params)?;
+    let ctx_args = parse_completion_context(params)?;
 
-        let candidates = self.collect_completion_candidates(target, &arg_name, &ctx_args)?;
-        let prefix = arg_value.to_ascii_lowercase();
-        let redactor = Redactor::new();
+    let candidates = collect_completion_candidates(services, target, &arg_name, &ctx_args)?;
+    let prefix = arg_value.to_ascii_lowercase();
+    let redactor = Redactor::new();
 
-        let mut matching = Vec::new();
-        let mut seen = BTreeSet::new();
-        for raw in candidates {
-            if !raw.to_ascii_lowercase().starts_with(&prefix) {
-                continue;
-            }
-            let (safe, _) = redactor.redact_text(&raw);
-            if seen.insert(safe.clone()) {
-                matching.push(safe);
-            }
+    let mut matching = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in candidates {
+        if !raw.to_ascii_lowercase().starts_with(&prefix) {
+            continue;
         }
-
-        let total = matching.len();
-        let has_more = total > MAX_COMPLETION_ITEMS;
-        matching.truncate(MAX_COMPLETION_ITEMS);
-
-        Ok(json!({
-            "completion": {
-                "values": matching,
-                "total": total,
-                "hasMore": has_more
-            }
-        }))
+        let (safe, _) = redactor.redact_text(&raw);
+        if seen.insert(safe.clone()) {
+            matching.push(safe);
+        }
     }
 
-    fn collect_completion_candidates(
-        &self,
-        target: CompletionTarget,
-        arg_name: &str,
-        ctx_args: &BTreeMap<String, String>,
-    ) -> Result<Vec<String>, (i32, String)> {
-        match arg_name {
-            "document_id" | "id" => {
-                if matches!(target, CompletionTarget::Resource { ref base_uri } if base_uri.starts_with("p2a://proposals/"))
-                {
-                    let filter = ProposalQueryFilter {
-                        include_terminal: true,
-                        limit: 200,
-                        ..Default::default()
-                    };
-                    let (items, _) = self
-                        .shared
-                        .services
-                        .list_proposals_paged(&filter, unix_now_secs())
-                        .map_err(|e| (-32000, e.to_string()))?;
-                    let mut ids: Vec<String> = items.into_iter().map(|s| s.proposal_id).collect();
-                    ids.sort();
-                    Ok(ids)
-                } else {
-                    let mut docs = self
-                        .shared
-                        .services
-                        .workspace()
-                        .list_documents()
-                        .map_err(|e| (-32000, e.to_string()))?;
-                    docs.sort_by(|a, b| a.id.cmp(&b.id));
-                    Ok(docs.into_iter().map(|d| d.id).collect())
-                }
-            }
-            "page_id" => {
-                let Some(doc_id) = resolve_context_document_id(&target, ctx_args)? else {
-                    return Ok(Vec::new());
-                };
-                let Some(doc) = self
-                    .shared
-                    .services
-                    .workspace()
-                    .open_document(&doc_id)
-                    .map_err(|e| (-32000, e.to_string()))?
-                else {
-                    return Ok(Vec::new());
-                };
-                Ok(doc.pages.into_iter().map(|p| p.id).collect())
-            }
-            "sample_id" => Ok(SampleDocumentService::list_sample_keys()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()),
-            "source_rel_path" => {
-                let files = self
-                    .shared
-                    .services
-                    .list_workspace_iac_files()
-                    .map_err(|e| (-32000, e.to_string()))?;
-                Ok(files.into_iter().map(|f| f.rel_path).collect())
-            }
-            "theme" => Ok(STATIC_THEMES.iter().map(|s| (*s).to_string()).collect()),
-            "edge_routing" => Ok(STATIC_EDGE_ROUTINGS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()),
-            "region" => Ok(STATIC_AWS_REGIONS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()),
-            _ => Ok(Vec::new()),
+    let total = matching.len();
+    let has_more = total > MAX_COMPLETION_ITEMS;
+    matching.truncate(MAX_COMPLETION_ITEMS);
+
+    Ok(json!({
+        "completion": {
+            "values": matching,
+            "total": total,
+            "hasMore": has_more
         }
+    }))
+}
+
+fn collect_completion_candidates(
+    services: &AppServices,
+    target: CompletionTarget,
+    arg_name: &str,
+    ctx_args: &BTreeMap<String, String>,
+) -> Result<Vec<String>, (i32, String)> {
+    match arg_name {
+        "document_id" | "id" => {
+            if matches!(target, CompletionTarget::Resource { ref base_uri } if base_uri.starts_with("p2a://proposals/"))
+            {
+                let filter = ProposalQueryFilter {
+                    include_terminal: true,
+                    limit: 200,
+                    ..Default::default()
+                };
+                let (items, _) = services
+                    .proposal_workflow()
+                    .list_proposals_paged(&filter, unix_now_secs())
+                    .map_err(|e| (-32000, e.to_string()))?;
+                let mut ids: Vec<String> = items.into_iter().map(|s| s.proposal_id).collect();
+                ids.sort();
+                Ok(ids)
+            } else {
+                let mut docs = services
+                    .document_queries()
+                    .list_documents()
+                    .map_err(|e| (-32000, e.to_string()))?;
+                docs.sort_by(|a, b| a.id.cmp(&b.id));
+                Ok(docs.into_iter().map(|d| d.id).collect())
+            }
+        }
+        "page_id" => {
+            let Some(doc_id) = resolve_context_document_id(&target, ctx_args)? else {
+                return Ok(Vec::new());
+            };
+            let Some(doc) = services
+                .document_queries()
+                .get_document(&doc_id)
+                .map_err(|e| (-32000, e.to_string()))?
+            else {
+                return Ok(Vec::new());
+            };
+            Ok(doc.pages.into_iter().map(|p| p.id).collect())
+        }
+        "sample_id" => Ok(SampleDocumentService::list_sample_keys()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()),
+        "source_rel_path" => {
+            let files = services
+                .governance_drift()
+                .list_workspace_iac_files()
+                .map_err(|e| (-32000, e.to_string()))?;
+            Ok(files.into_iter().map(|f| f.rel_path).collect())
+        }
+        "theme" => Ok(STATIC_THEMES.iter().map(|s| (*s).to_string()).collect()),
+        "edge_routing" => Ok(STATIC_EDGE_ROUTINGS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()),
+        "region" => Ok(STATIC_AWS_REGIONS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()),
+        _ => Ok(Vec::new()),
     }
 }
 

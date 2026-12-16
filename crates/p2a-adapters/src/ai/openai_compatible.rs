@@ -4,14 +4,15 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
-    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
-    NetworkState, PortError, PortErrorCategory, SecretKey, SecretStore,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, SecretKey, SecretReader,
 };
 use p2a_security::OutboundNetPolicy;
 
-use crate::ai::http_transport::AiHttpConfig;
-use crate::ai::openai::{OpenAiWireClient, OpenAiWireConfig};
+use crate::ai::capabilities::model_supports_openai_compatible_vision;
+use crate::ai::openai::{model_avoids_json_object_mode, OpenAiWireClient, OpenAiWireConfig};
+use crate::shared::http_transport::AiHttpConfig;
 
 pub const DEFAULT_OPENAI_COMPATIBLE_ENDPOINT: &str =
     "https://openrouter.ai/api/v1/chat/completions";
@@ -44,6 +45,7 @@ pub fn normalize_openai_compatible_endpoint(raw: &str) -> String {
 
 pub struct OpenAiCompatibleAdapter {
     wire: OpenAiWireClient,
+    capabilities_override: Option<AiProviderCapabilities>,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleAdapter {
@@ -57,7 +59,7 @@ impl std::fmt::Debug for OpenAiCompatibleAdapter {
 
 impl OpenAiCompatibleAdapter {
     pub fn new(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         base_url: Option<String>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
@@ -74,7 +76,7 @@ impl OpenAiCompatibleAdapter {
     /// Constructs the adapter using an explicit SSRF `OutboundNetPolicy`
     /// (e.g., `OutboundNetPolicy::for_loopback_test(port)` for offline loopback contract tests).
     pub fn new_with_policy(
-        secret_store: Arc<dyn SecretStore>,
+        secret_store: Arc<dyn SecretReader>,
         base_url: Option<String>,
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
@@ -99,14 +101,23 @@ impl OpenAiCompatibleAdapter {
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_OPENAI_COMPATIBLE_MODEL.to_string()),
             secret_store,
-            secret_key: SecretKey::openai_compatible_api_key(),
+            secret_key: SecretKey::provider_api_key("openai_compatible"),
             missing_key_message:
                 "OpenAI-compatible API key missing; configure P2A_OPENAI_COMPATIBLE_API_KEY or session BYOK",
             invalid_key_message: "OpenAI-compatible API key contains invalid header characters",
             policy,
             http_cfg,
         })?;
-        Ok(Self { wire })
+        Ok(Self {
+            wire,
+            capabilities_override: None,
+        })
+    }
+
+    /// Overrides the declared capabilities from a model profile/preset.
+    pub fn with_capabilities(mut self, capabilities: AiProviderCapabilities) -> Self {
+        self.capabilities_override = Some(capabilities);
+        self
     }
 
     pub fn endpoint(&self) -> &str {
@@ -120,6 +131,9 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
     }
 
     fn capabilities(&self) -> AiProviderCapabilities {
+        if let Some(ref caps) = self.capabilities_override {
+            return caps.clone();
+        }
         let is_local = self
             .wire
             .policy
@@ -129,9 +143,10 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
         AiProviderCapabilities {
             provider_id: self.wire.provider_id.to_string(),
             model_id: self.wire.default_model.clone(),
-            supports_structured_json: true,
-            supports_vision: true,
-            supports_tool_calls: true,
+            supports_structured_json: !model_avoids_json_object_mode(&self.wire.default_model),
+            supports_vision: model_supports_openai_compatible_vision(&self.wire.default_model),
+            supports_tool_calls: false,
+            supports_streaming: true,
             max_context_bytes: 256 * 1024,
             max_output_tokens: 16_384,
             network_state: if is_local {
@@ -147,33 +162,15 @@ impl AiProviderPort for OpenAiCompatibleAdapter {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_streaming(request, cancel, observer, None)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
             self.wire
-                .complete_structured_streaming(request, cancel, observer, delta_sink)
+                .complete_structured_streaming(request, cancel, hooks.observer, hooks.delta_sink)
                 .await
         })
     }

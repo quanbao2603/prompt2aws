@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef, useState } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
+import { createLocalCanvasApiClient, type LocalCanvasApiPort } from "../api/client";
 import type { ArchitectureDocument, DocumentSummary, LayoutResult } from "../api/types";
 import { ExportMenu } from "./toolbar/ExportMenu";
 import { IacImportPreviewModal } from "./IacImportPreviewModal";
@@ -40,6 +40,19 @@ const EMPTY_LAYOUT: LayoutResult = {
   nodes: {},
   edges: {}
 };
+
+function makeStubApi(
+  importIacPreview: LocalCanvasApiPort["importIacPreview"],
+  saveDocument: LocalCanvasApiPort["saveDocument"]
+): LocalCanvasApiPort {
+  const client = createLocalCanvasApiClient({
+    json: { requestJson: vi.fn().mockRejectedValue(new Error("Unexpected call")) },
+    events: { subscribeEvents: vi.fn(() => () => undefined) }
+  });
+  client.importIacPreview = importIacPreview;
+  client.saveDocument = saveDocument;
+  return client;
+}
 
 function LifecycleHarness({
   api,
@@ -152,7 +165,7 @@ describe("WLP-4 IacImportPreviewModal, Lifecycle & ExportMenu", () => {
     });
     const onInfo = vi.fn();
     const onError = vi.fn();
-    const api = { importIacPreview, saveDocument } as unknown as LocalCanvasApiPort;
+    const api = makeStubApi(importIacPreview, saveDocument);
 
     render(<LifecycleHarness api={api} onInfo={onInfo} onError={onError} />);
 
@@ -196,7 +209,7 @@ describe("WLP-4 IacImportPreviewModal, Lifecycle & ExportMenu", () => {
       },
       page_layouts: [EMPTY_LAYOUT]
     });
-    const api = { importIacPreview, saveDocument: vi.fn() } as unknown as LocalCanvasApiPort;
+    const api = makeStubApi(importIacPreview, vi.fn());
 
     render(<LifecycleHarness api={api} onInfo={vi.fn()} onError={vi.fn()} />);
 
@@ -266,7 +279,7 @@ describe("WLP-4 IacImportPreviewModal, Lifecycle & ExportMenu", () => {
     const importIacPreview = vi.fn();
     const saveDocument = vi.fn();
     const onError = vi.fn();
-    const api = { importIacPreview, saveDocument } as unknown as LocalCanvasApiPort;
+    const api = makeStubApi(importIacPreview, saveDocument);
 
     render(<LifecycleHarness api={api} onInfo={vi.fn()} onError={onError} />);
 

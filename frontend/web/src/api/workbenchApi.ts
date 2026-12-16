@@ -7,8 +7,10 @@ import {
   DISCOVERY_TIMEOUT_MS,
   docUrl,
   postJson,
+  requireBinaryTransport,
   SIMULATION_TIMEOUT_MS,
-  type TransportPort
+  type BinaryTransportPort,
+  type JsonTransportPort
 } from "./transport";
 import type {
   BudgetEstimateEvaluation,
@@ -39,7 +41,7 @@ export interface RunDiscoveryPreviewOptions {
 export interface WorkbenchApiPort {
   getTerraformBundle(docId: string): Promise<TerraformBundle>;
   getIacBundle(docId: string, format?: IacTargetFormat): Promise<TerraformBundle>;
-  downloadIacBundleZip?(docId: string, format?: IacTargetFormat, pageId?: string): Promise<Blob>;
+  downloadIacBundleZip(docId: string, format?: IacTargetFormat, pageId?: string): Promise<Blob>;
   getPricingReport(
     docId: string,
     options?: { region?: string; pageId?: string; budget?: number }
@@ -63,7 +65,10 @@ export interface WorkbenchApiPort {
   ): Promise<McpDecideResponseDto>;
 }
 
-export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
+export function createWorkbenchApi(
+  transport: JsonTransportPort & Partial<BinaryTransportPort>,
+  binary?: BinaryTransportPort
+): WorkbenchApiPort {
   const getIacBundle = async (
     docId: string,
     format: IacTargetFormat = "terraform"
@@ -85,11 +90,11 @@ export function createWorkbenchApi(transport: TransportPort): WorkbenchApiPort {
     getIacBundle,
     getTerraformBundle: (docId) => getIacBundle(docId, "terraform"),
     async downloadIacBundleZip(docId, format = "terraform", pageId) {
-      if (!transport.requestArrayBuffer) throw new Error("ZIP download requires binary transport support.");
+      const bin = requireBinaryTransport(transport, binary, "ZIP download requires binary transport support.");
       const qs = new URLSearchParams();
       if (format && format !== "terraform") qs.set("format", format);
       if (pageId) qs.set("page_id", pageId);
-      const buf = await transport.requestArrayBuffer(docUrl(docId, `/iac/bundle.zip${qs.toString() ? `?${qs}` : ""}`), { timeoutMs: DISCOVERY_TIMEOUT_MS });
+      const buf = await bin.requestArrayBuffer(docUrl(docId, `/iac/bundle.zip${qs.toString() ? `?${qs}` : ""}`), { timeoutMs: DISCOVERY_TIMEOUT_MS });
       return new Blob([buf], { type: "application/zip" });
     },
     async getPricingReport(docId, options) {

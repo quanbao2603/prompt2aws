@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::model::{ArchitecturePage, EdgeRelation, NodeSimProfile};
 use p2a_schema::{ArchitectureDocument, NodeKind};
 
-use crate::profiles::{default_profile_for_node, merge_node_profile};
+use crate::profiles::{merge_node_profile, SimulationProfileRegistry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EdgeFlowClass {
@@ -47,6 +48,8 @@ pub(crate) fn build_simulation_graph(
     canonical: &ArchitectureDocument,
     page: &ArchitecturePage,
     include_control_flow: bool,
+    profiles: &SimulationProfileRegistry,
+    catalog: Option<&CatalogRegistry>,
 ) -> SimulationGraph {
     let mut outgoing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut data_in_degree: BTreeMap<String, usize> = BTreeMap::new();
@@ -60,7 +63,7 @@ pub(crate) fn build_simulation_graph(
 
     for node in &page.topology.nodes {
         data_in_degree.insert(node.id.clone(), 0);
-        let default_prof = default_profile_for_node(node);
+        let default_prof = profiles.profile_for_node(node, catalog);
         let doc_ov = doc_overrides.and_then(|m| m.get(&node.id));
         let merged = merge_node_profile(default_prof, node.simulation.as_ref(), doc_ov);
         node_profiles.insert(node.id.clone(), merged);

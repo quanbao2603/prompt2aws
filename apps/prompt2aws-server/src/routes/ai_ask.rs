@@ -2,7 +2,7 @@
 //!
 //! Answers questions about the architecture in Markdown without producing
 //! `TopologyPatch` or mutating the document/revision; streams `ai_progress` and
-//! incremental `ai_delta` SSE events via `CORE-P2-1` `complete_structured_streaming`.
+//! incremental `ai_delta` SSE events directly via `AppServices::ask_architecture_question_with_progress`.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -21,16 +21,13 @@ use p2a_application::{
     redact_chat_text, AskArchitectureRequest, AskArchitectureResponse, NewChatTurn,
     MAX_ASK_CONTEXT_BYTES, MAX_ASK_PROMPT_BYTES,
 };
-use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiDeltaSink, AiProviderCapabilities, AiProviderPort,
-    AiRetryObserver, ApprovalActor, BoxFuture, CancellationCheck, PortError,
-};
+use p2a_ports::{AiDeltaSink, ApprovalActor};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 #[derive(Debug, Deserialize)]
 pub struct AiAskRequestDto {
@@ -61,7 +58,7 @@ pub struct AiAskResponseDto {
 }
 
 struct AskDeltaSink {
-    state: Arc<ServerState>,
+    sse_hub: SseEventHub,
     request_id: String,
     document_id: String,
     seq: AtomicU64,
@@ -83,7 +80,7 @@ impl AskDeltaSink {
             "seq": seq,
             "done": done,
         });
-        self.state.emit_event("ai_delta", payload.clone());
+        self.sse_hub.emit_event("ai_delta", payload.clone());
         if let Some(ref tx) = self.direct_tx {
             let envelope = serde_json::json!({
                 "schema_version": 1,
@@ -107,58 +104,6 @@ impl AiDeltaSink for AskDeltaSink {
     }
 }
 
-struct StreamingDeltaProvider {
-    inner: Arc<dyn AiProviderPort>,
-    delta_sink: Arc<dyn AiDeltaSink>,
-}
-
-impl AiProviderPort for StreamingDeltaProvider {
-    fn provider_id(&self) -> &str {
-        self.inner.provider_id()
-    }
-
-    fn capabilities(&self) -> AiProviderCapabilities {
-        self.inner.capabilities()
-    }
-
-    fn complete_structured<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.inner.complete_structured_streaming(
-            request,
-            cancel,
-            observer,
-            Some(Arc::clone(&self.delta_sink)),
-        )
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.inner.complete_structured_streaming(
-            request,
-            cancel,
-            observer,
-            delta_sink.or_else(|| Some(Arc::clone(&self.delta_sink))),
-        )
-    }
-}
-
 struct AskSseStream {
     rx: mpsc::Receiver<Event>,
     _cancel: CancelOnDrop,
@@ -177,7 +122,7 @@ impl Stream for AskSseStream {
 }
 
 async fn persist_ask_turns(
-    state: &Arc<ServerState>,
+    app: &AppFacadeState,
     doc_id: &str,
     question_redacted: String,
     now: u64,
@@ -195,12 +140,13 @@ async fn persist_ask_turns(
             created_at: unix_now_secs(),
         },
     ];
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let doc_id_owned = doc_id.to_string();
     let req_id = resp.request_id.clone();
     let model_id = resp.model_id.clone();
     tokio::task::spawn_blocking(move || {
         services
+            .ai_architect()
             .append_chat_turns(&doc_id_owned, Some(&req_id), Some(&model_id), &turns)
             .map_err(ApiError::from_app)
     })
@@ -221,7 +167,8 @@ fn to_ask_dto(resp: AskArchitectureResponse) -> AiAskResponseDto {
 
 /// `POST /api/v1/documents/{id}/ai/ask` — Read-only architecture Q&A with optional incremental SSE streaming.
 pub async fn ai_ask_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
     Json(req): Json<AiAskRequestDto>,
@@ -248,12 +195,12 @@ pub async fn ai_ask_handler(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|a| a.contains("text/event-stream"));
 
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let doc_id = id.clone();
     let doc = tokio::task::spawn_blocking(move || {
         services
-            .workspace()
-            .open_document(&doc_id)
+            .document_queries()
+            .get_document(&doc_id)
             .map_err(ApiError::from_app)?
             .ok_or_else(doc_not_found_error)
     })
@@ -261,7 +208,7 @@ pub async fn ai_ask_handler(
     .map_err(server_join_error)??;
 
     let resolved =
-        super::ai::resolve_provider(&state, req.model_profile_id, req.provider, req.model)?;
+        super::ai::resolve_provider(&app, req.model_profile_id, req.provider, req.model)?;
     let now = unix_now_secs();
     let request_id = req
         .request_id
@@ -287,28 +234,26 @@ pub async fn ai_ask_handler(
         let (tx, rx) = mpsc::channel::<Event>(64);
         let cancel_guard = CancelOnDrop::new();
         let cancel_flag = cancel_guard.arc();
-        let state_bg = Arc::clone(&state);
+        let app_bg = app.clone();
+        let hub_bg = sse_hub.clone();
         tokio::spawn(async move {
             let delta_sink = Arc::new(AskDeltaSink {
-                state: Arc::clone(&state_bg),
+                sse_hub: hub_bg.clone(),
                 request_id: request_id.clone(),
                 document_id: id.clone(),
                 seq: AtomicU64::new(0),
                 direct_tx: Some(tx.clone()),
             });
-            let provider = StreamingDeltaProvider {
-                inner: resolved.provider,
-                delta_sink: Arc::clone(&delta_sink) as Arc<dyn AiDeltaSink>,
-            };
-            let progress_sink = super::ai::make_progress_sink(&state_bg);
-            match state_bg
-                .services
+            let progress_sink = super::ai::make_progress_sink(&hub_bg);
+            match app_bg
+                .ai_architect()
                 .ask_architecture_question_with_progress(
-                    &provider,
+                    resolved.provider.as_ref(),
                     &doc,
                     &ask_req,
                     cancel_flag.as_ref(),
                     &progress_sink,
+                    Some(Arc::clone(&delta_sink) as Arc<dyn AiDeltaSink>),
                 )
                 .await
             {
@@ -319,7 +264,7 @@ pub async fn ai_ask_handler(
                         delta_sink.emit_delta_frame(&resp.answer_markdown, false);
                     }
                     delta_sink.emit_delta_frame("", true);
-                    let _ = persist_ask_turns(&state_bg, &id, question_redacted, now, &resp).await;
+                    let _ = persist_ask_turns(&app_bg, &id, question_redacted, now, &resp).await;
                     if let Ok(done_json) = serde_json::to_string(&to_ask_dto(resp)) {
                         let _ = tx
                             .send(Event::default().event("ai_ask_done").data(done_json))
@@ -351,28 +296,25 @@ pub async fn ai_ask_handler(
         return Ok(resp);
     }
 
-    let progress_sink = super::ai::make_progress_sink(&state);
+    let progress_sink = super::ai::make_progress_sink(&sse_hub);
     let cancel_guard = CancelOnDrop::new();
     let resp = if req.stream {
         let delta_sink = Arc::new(AskDeltaSink {
-            state: Arc::clone(&state),
+            sse_hub: sse_hub.clone(),
             request_id,
             document_id: id.clone(),
             seq: AtomicU64::new(0),
             direct_tx: None,
         });
-        let provider = StreamingDeltaProvider {
-            inner: resolved.provider,
-            delta_sink: Arc::clone(&delta_sink) as Arc<dyn AiDeltaSink>,
-        };
-        let r = state
-            .services
+        let r = app
+            .ai_architect()
             .ask_architecture_question_with_progress(
-                &provider,
+                resolved.provider.as_ref(),
                 &doc,
                 &ask_req,
                 cancel_guard.flag(),
                 &progress_sink,
+                Some(Arc::clone(&delta_sink) as Arc<dyn AiDeltaSink>),
             )
             .await
             .map_err(ApiError::from_app)?;
@@ -382,19 +324,110 @@ pub async fn ai_ask_handler(
         delta_sink.emit_delta_frame("", true);
         r
     } else {
-        state
-            .services
+        app.ai_architect()
             .ask_architecture_question_with_progress(
                 resolved.provider.as_ref(),
                 &doc,
                 &ask_req,
                 cancel_guard.flag(),
                 &progress_sink,
+                None,
             )
             .await
             .map_err(ApiError::from_app)?
     };
 
-    persist_ask_turns(&state, &id, question_redacted, now, &resp).await?;
+    persist_ask_turns(&app, &id, question_redacted, now, &resp).await?;
     Ok(Json(to_ask_dto(resp)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ServerState;
+    use axum::extract::Path as AxumPath;
+    use p2a_application::CreateFromSampleRequest;
+    use p2a_infrastructure::{AppContainer, AppContainerConfig};
+
+    #[test]
+    fn ask_delta_sink_redacts_secrets_and_emits_sequential_sse_events(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = AppContainerConfig::in_memory(std::env::temp_dir());
+        let container = AppContainer::build(cfg)?;
+        let state = ServerState::build(container.services(), "test-token".to_string(), None);
+        let mut hub_rx = state.sse_hub.subscribe();
+        let (tx, mut rx) = mpsc::channel(8);
+        let sink = AskDeltaSink {
+            sse_hub: state.sse_hub.clone(),
+            request_id: "req-ask-unit".to_string(),
+            document_id: "doc-1".to_string(),
+            seq: AtomicU64::new(0),
+            direct_tx: Some(tx),
+        };
+        sink.on_delta("chunk with sk-test-secret-1234567890abcdef");
+        sink.emit_delta_frame("", true);
+        assert_eq!(sink.seq.load(Ordering::Relaxed), 2);
+        let first_hub = hub_rx.try_recv()?;
+        assert!(!first_hub.contains("sk-test-secret-1234567890abcdef"));
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ai_ask_handler_streams_mock_deltas_directly_without_provider_wrapper(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = AppContainerConfig::in_memory(std::env::temp_dir());
+        let container = AppContainer::build(cfg)?;
+        let created = container
+            .services()
+            .document_commands()
+            .create_from_sample_create_only(
+                CreateFromSampleRequest {
+                    sample_id: "blank".to_string(),
+                    document_id: Some("doc_ask_stream".to_string()),
+                    title: Some("Ask Stream".to_string()),
+                },
+                &ApprovalActor::WebUser,
+                1_700_000_000,
+            )?;
+        let state = ServerState::build(container.services(), "test-token".to_string(), None);
+        let mut hub_rx = state.sse_hub.subscribe();
+        let resp = ai_ask_handler(
+            State(state.app.clone()),
+            State(state.sse_hub.clone()),
+            AxumPath(created.summary.id),
+            HeaderMap::new(),
+            Json(AiAskRequestDto {
+                page_id: None,
+                question: "Summarize nodes".to_string(),
+                selected_nodes: Vec::new(),
+                selected_containers: Vec::new(),
+                model_profile_id: None,
+                provider: Some("mock".to_string()),
+                model: None,
+                request_id: Some("req-mock-ask-stream".to_string()),
+                stream: true,
+            }),
+        )
+        .await
+        .map_err(|err| err.envelope.message)?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let mut delta_count = 0usize;
+        let mut saw_done = false;
+        while let Ok(raw) = hub_rx.try_recv() {
+            let env: serde_json::Value = serde_json::from_str(&raw)?;
+            if env["event"] == "ai_delta" && env["data"]["request_id"] == "req-mock-ask-stream" {
+                if env["data"]["done"] == true {
+                    saw_done = true;
+                } else {
+                    delta_count += 1;
+                }
+            }
+        }
+        assert!(delta_count >= 1);
+        assert!(saw_done);
+        Ok(())
+    }
 }

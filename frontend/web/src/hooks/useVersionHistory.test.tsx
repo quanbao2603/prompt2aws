@@ -89,6 +89,11 @@ describe("useVersionHistory (Rust-owned logical undo/redo via history_cursor)", 
     act(() => {
       fireEvent.keyDown(window, { key: "z", ctrlKey: true, shiftKey: true });
     });
+    expect(redoSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    });
     await waitFor(() => expect(redoSpy).toHaveBeenCalledWith("doc_hist", 4));
     expect(restoreSpy).not.toHaveBeenCalled();
 

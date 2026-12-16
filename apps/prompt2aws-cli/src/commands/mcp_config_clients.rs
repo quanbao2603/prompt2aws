@@ -2,11 +2,11 @@
 //! contracts for `prompt2aws mcp-config` (`U11-1`, `C2-5`, `C-P1-1`).
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use clap::ValueEnum;
-use p2a_application::{EffectiveMcpPolicy, KNOWN_MCP_TOOLSETS};
+use prompt2aws_mcp::KNOWN_MCP_TOOLSETS;
 
+use crate::commands::mcp_config_verify::McpLaunchOptions;
 use crate::commands::CliFailure;
 
 /// Supported MCP host clients for ready-to-paste config snippet generation (`C-P1-1`).
@@ -248,26 +248,15 @@ pub(super) fn build_http_client_payload(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_http_server_launch_argv(
-    workspace_dir: &Path,
-    db_path: &Path,
-    catalog_dir: Option<&Path>,
-    profile: &str,
-    effective: &EffectiveMcpPolicy,
-    toolsets_flag: Option<&str>,
-    enable_mcp_apps: bool,
-    max_active: Option<u16>,
-    deadline_secs: Option<u64>,
-) -> Vec<String> {
+pub(super) fn build_http_server_launch_argv(opts: &McpLaunchOptions<'_>) -> Vec<String> {
     let mut argv = vec![
         "prompt2aws-server".to_string(),
         "--workspace".to_string(),
-        workspace_dir.to_string_lossy().into_owned(),
+        opts.paths.workspace_dir.to_string_lossy().into_owned(),
         "--db".to_string(),
-        db_path.to_string_lossy().into_owned(),
+        opts.paths.db_path.to_string_lossy().into_owned(),
     ];
-    if let Some(cat) = catalog_dir {
+    if let Some(cat) = opts.paths.catalog_dir.as_deref() {
         argv.push("--catalog".to_string());
         argv.push(cat.to_string_lossy().into_owned());
     }
@@ -275,22 +264,22 @@ pub(super) fn build_http_server_launch_argv(
     argv.push("--mcp-http-token-env".to_string());
     argv.push("P2A_MCP_HTTP_TOKEN".to_string());
     argv.push("--mcp-profile".to_string());
-    argv.push(profile.to_string());
-    if effective.read_only {
+    argv.push(opts.profile.to_string());
+    if opts.effective.read_only {
         argv.push("--mcp-read-only".to_string());
     }
-    if let Some(ts) = toolsets_flag {
+    if let Some(ts) = opts.toolsets_flag {
         argv.push("--mcp-toolsets".to_string());
         argv.push(ts.to_string());
     }
-    if enable_mcp_apps {
+    if opts.enable_mcp_apps {
         argv.push("--enable-mcp-apps".to_string());
     }
-    if let Some(n) = max_active {
+    if let Some(n) = opts.max_active {
         argv.push("--mcp-max-active".to_string());
         argv.push(n.to_string());
     }
-    if let Some(secs) = deadline_secs {
+    if let Some(secs) = opts.deadline_secs {
         argv.push("--mcp-deadline-secs".to_string());
         argv.push(secs.to_string());
     }

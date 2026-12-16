@@ -46,9 +46,7 @@ fn setup_session(
     std::fs::create_dir_all(&dir)?;
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::with_config(
         Arc::clone(&services),
         writer,
@@ -89,7 +87,7 @@ fn seed_golden_doc(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = id.to_string();
-    services.save_document(
+    services.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::CliUser,
@@ -501,17 +499,19 @@ fn mp1_2_approval_loop_recovery_and_restore_by_proposal_id() -> TestResult {
     );
 
     // 4. Approve via `--mark-only` style human decision -> commit -> second commit returns PROPOSAL_ALREADY_COMMITTED with context!
-    let dec = services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: prop_id.clone(),
-        document_id: Some("doc-loop".to_string()),
-        expected_document_revision: Some(0),
-        expected_state_revision: Some(0),
-        decision: McpProposalDecision::MarkApproved {
-            nonce: "human-nonce-loop-1".to_string(),
-        },
-        reviewer_actor: ApprovalActor::WebUser,
-        now_epoch_secs: now_secs(),
-    })?;
+    let dec = services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: prop_id.clone(),
+            document_id: Some("doc-loop".to_string()),
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(0),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "human-nonce-loop-1".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            now_epoch_secs: now_secs(),
+        })?;
     assert!(matches!(
         dec,
         McpProposalDecisionOutcome::MarkedApproved { .. }
@@ -562,7 +562,7 @@ fn mp1_2_approval_loop_recovery_and_restore_by_proposal_id() -> TestResult {
     );
 
     // 5. Restore request workflow: pending_approval blocked (Zero Self-Approval), wrong kind hint on p2a_commit_proposal, then approve & execute via proposal_id!
-    let vers = services.workspace().list_versions("doc-loop")?;
+    let vers = services.version_history().list_versions("doc-loop")?;
     let v0_id = vers
         .iter()
         .find(|v| v.document_revision == 0)
@@ -640,17 +640,19 @@ fn mp1_2_approval_loop_recovery_and_restore_by_proposal_id() -> TestResult {
     );
 
     // Human approves restore -> agent executes via proposal_id without approval_token_id!
-    services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: rst_pid.clone(),
-        document_id: Some("doc-loop".to_string()),
-        expected_document_revision: Some(1),
-        expected_state_revision: Some(0),
-        decision: McpProposalDecision::MarkApproved {
-            nonce: "human-nonce-rst-1".to_string(),
-        },
-        reviewer_actor: ApprovalActor::WebUser,
-        now_epoch_secs: now_secs(),
-    })?;
+    services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: rst_pid.clone(),
+            document_id: Some("doc-loop".to_string()),
+            expected_document_revision: Some(1),
+            expected_state_revision: Some(0),
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "human-nonce-rst-1".to_string(),
+            },
+            reviewer_actor: ApprovalActor::WebUser,
+            now_epoch_secs: now_secs(),
+        })?;
     let rst_exec = call_json(
         &mut session,
         json!({
@@ -692,10 +694,8 @@ fn mp1_3_budget_tightening_policy_resource_hot_reload_and_latch() -> TestResult 
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
     seed_golden_doc(&services, "doc-pol")?;
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
-    let loaded = prompt2aws_mcp::load_workspace_policy(&dir)?;
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
+    let loaded = prompt2aws_mcp::load_workspace_policy(&services)?;
     let mut session = McpSession::with_config(
         Arc::clone(&services),
         writer,
@@ -810,10 +810,8 @@ fn mp1_3_and_4_policy_hot_reload_notif_and_doc_decoupled_from_proposals() -> Tes
     let container = AppContainer::in_memory_with_workspace(&dir)?;
     let services = container.services();
     seed_golden_doc(&services, "doc-subs")?;
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
-    let loaded = prompt2aws_mcp::load_workspace_policy(&dir)?;
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
+    let loaded = prompt2aws_mcp::load_workspace_policy(&services)?;
     let session = McpSession::with_config(
         Arc::clone(&services),
         writer,

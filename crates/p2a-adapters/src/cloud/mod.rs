@@ -1,20 +1,25 @@
 #[cfg(feature = "aws-live")]
 pub mod aws_live;
 pub mod capabilities;
+pub mod discovery_factory;
 pub mod ministack;
 pub mod mock_cloud;
-#[cfg(any(feature = "aws-live", feature = "bedrock"))]
-pub mod sigv4;
+pub mod profile_discovery;
 
+pub use crate::shared::aws_sigv4::{
+    is_valid_aws_profile_name, list_aws_credential_profile_names_from_ini,
+};
+#[cfg(any(feature = "aws-live", feature = "bedrock"))]
+pub use crate::shared::aws_sigv4::{resolve_aws_credentials, AwsCredentials};
 #[cfg(feature = "aws-live")]
 pub use aws_live::{
     AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
 };
-pub use capabilities::{aws_live_capabilities, ministack_capabilities};
+pub use capabilities::{aws_live_capabilities, ministack_capabilities, mock_capabilities};
+pub use discovery_factory::{
+    build_cloud_discovery_by_target_with_profile, build_optional_aws_cloud_ports,
+    DefaultCloudDiscoveryFactory, OptionalAwsCloudPorts,
+};
 pub use ministack::MiniStackDiscoveryAdapter;
 pub use mock_cloud::{MockCloudDiscoveryAdapter, MockCloudLogsAdapter};
-#[cfg(any(feature = "aws-live", feature = "bedrock"))]
-pub use sigv4::{
-    is_valid_aws_profile_name, list_aws_credential_profile_names_from_ini, resolve_aws_credentials,
-    AwsCredentials,
-};
+pub use profile_discovery::OsAwsProfileDiscovery;

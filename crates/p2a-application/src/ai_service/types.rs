@@ -212,6 +212,14 @@ pub struct ChatHistoryTurn {
     pub content: String,
 }
 
+/// Redacted chat turn input passed to [`crate::facades::AiArchitectFacade::append_chat_turns`].
+#[derive(Debug, Clone)]
+pub struct NewChatTurn {
+    pub role: String,
+    pub content: String,
+    pub created_at: u64,
+}
+
 /// Redacts secrets from chat message text using the pure core `Redactor`.
 pub fn redact_chat_text(input: &str) -> String {
     p2a_security_core::Redactor::new().redact_text(input).0

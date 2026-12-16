@@ -28,19 +28,34 @@ pub(super) struct CandidateRouteOutcome {
     pub cells: Option<Vec<(i32, i32)>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct AlternateSideRequest<'a> {
+    pub se: &'a SceneEdge,
+    pub ep: &'a ResolvedEdgePorts,
+    pub req: &'a RouteRequest<'a>,
+    pub grid: GridSpec,
+    pub ctx: &'a EdgeObstacleContext,
+    pub occ: &'a OccupancyGrid,
+    pub active_ports: &'a BTreeMap<String, ResolvedEdgePorts>,
+    pub primary_pts: &'a [IntPoint],
+    pub primary_origin: RouteOrigin,
+    pub remaining_budget: usize,
+}
+
 pub(super) fn try_alternate_side_pairs(
-    se: &SceneEdge,
-    ep: &ResolvedEdgePorts,
-    req: &RouteRequest<'_>,
-    grid: GridSpec,
-    ctx: &EdgeObstacleContext,
-    occ: &OccupancyGrid,
-    active_ports: &BTreeMap<String, ResolvedEdgePorts>,
-    primary_pts: &[IntPoint],
-    primary_origin: RouteOrigin,
-    remaining_budget: usize,
+    alt_req: &AlternateSideRequest<'_>,
 ) -> Result<Option<CandidateRouteOutcome>, LayoutError> {
+    let AlternateSideRequest {
+        se,
+        ep,
+        req,
+        grid,
+        ctx,
+        occ,
+        active_ports,
+        primary_pts,
+        primary_origin,
+        remaining_budget,
+    } = *alt_req;
     if remaining_budget == 0
         || se.ov.source_port.is_some()
         || se.ov.target_port.is_some()

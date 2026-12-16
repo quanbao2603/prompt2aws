@@ -6,7 +6,10 @@ use p2a_schema::{
     canonicalize_document, fingerprint_topology, ArchitectureDocument, ArchitecturePage, Node,
 };
 
-use super::rates::{baseline_unit_price_usd, compute_price_table_hash, lookup_sku_unit_price_usd};
+use super::rates::{
+    baseline_unit_price_usd, compute_price_table_hash, lookup_sku_unit_price_usd,
+    region_multiplier_for,
+};
 use super::{
     round2, CostDeltaReport, NodeCostLine, PricingEstimateOptions, PricingReport,
     OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
@@ -150,14 +153,7 @@ pub fn estimate_offline_for_page(
         .as_ref()
         .and_then(|p| p.currency.clone())
         .unwrap_or_else(|| "USD".to_string());
-    let region_mult = match region.as_str() {
-        "us-east-1" | "us-east-2" | "us-west-2" => 1.0,
-        "us-west-1" => 1.05,
-        "eu-west-1" | "eu-central-1" | "eu-west-2" => 1.08,
-        "ap-southeast-1" | "ap-northeast-1" | "ap-southeast-2" => 1.12,
-        "ap-south-1" => 1.03,
-        _ => 1.05,
-    };
+    let region_mult = region_multiplier_for(region.as_str());
 
     let mut line_items = Vec::new();
     let mut totals_by_container: BTreeMap<String, f64> = BTreeMap::new();
@@ -169,12 +165,7 @@ pub fn estimate_offline_for_page(
     let mut total_max = 0.0f64;
 
     for page in target_pages {
-        let parent_by_container: BTreeMap<&str, Option<&str>> = page
-            .topology
-            .containers
-            .iter()
-            .map(|c| (c.id.as_str(), c.parent.as_deref()))
-            .collect();
+        let parent_by_container = container_parent_map(page);
         for node in &page.topology.nodes {
             if !seen_shared_resources.insert(shared_resource_dedup_key(node)) {
                 continue;
@@ -183,16 +174,7 @@ pub fn estimate_offline_for_page(
             let raw_qty = what_if
                 .and_then(|o| o.quantity)
                 .or_else(|| node.pricing.as_ref().and_then(|p| p.quantity));
-            let qty = match raw_qty {
-                Some(q) if !q.is_finite() || q < 0.0 || q > 1_000_000.0 => {
-                    return Err(ApplicationError::InvalidInput {
-                        code: "PRICING_INVALID_QUANTITY",
-                        message: format!("invalid pricing quantity '{q}' for node '{}': must be finite within 0..=1000000", node.id),
-                    });
-                }
-                Some(q) => q,
-                None => 1.0,
-            };
+            let qty = resolve_node_quantity(raw_qty, &node.id)?;
             let explicit_sku = what_if
                 .and_then(|o| o.sku.as_deref())
                 .map(str::trim)
@@ -271,7 +253,33 @@ pub fn estimate_offline_for_page(
     })
 }
 
-fn shared_resource_dedup_key(node: &Node) -> String {
+pub(super) fn container_parent_map(page: &ArchitecturePage) -> BTreeMap<&str, Option<&str>> {
+    page.topology
+        .containers
+        .iter()
+        .map(|c| (c.id.as_str(), c.parent.as_deref()))
+        .collect()
+}
+
+pub(super) fn resolve_node_quantity(
+    raw_qty: Option<f64>,
+    node_id: &str,
+) -> Result<f64, ApplicationError> {
+    match raw_qty {
+        Some(q) if !q.is_finite() || !(0.0..=1_000_000.0).contains(&q) => {
+            Err(ApplicationError::InvalidInput {
+                code: "PRICING_INVALID_QUANTITY",
+                message: format!(
+                    "invalid pricing quantity '{q}' for node '{node_id}': must be finite within 0..=1000000"
+                ),
+            })
+        }
+        Some(q) => Ok(q),
+        None => Ok(1.0),
+    }
+}
+
+pub(super) fn shared_resource_dedup_key(node: &Node) -> String {
     if let Some(ref r) = node.aws_ref {
         if let Some(arn) = r.arn.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return format!("arn:{arn}");
@@ -288,7 +296,7 @@ fn shared_resource_dedup_key(node: &Node) -> String {
     format!("node:{}", node.id)
 }
 
-fn rollup_container_ancestors(
+pub(super) fn rollup_container_ancestors(
     direct_parent: Option<&str>,
     parent_by_container: &BTreeMap<&str, Option<&str>>,
     est_v: f64,

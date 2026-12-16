@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::patch::TopologyOperation;
 use p2a_schema::{
     ArchitectureDocument, ArchitecturePage, CatalogEntryKind, CatalogRef, ContainerKind, Edge,
@@ -14,9 +15,7 @@ use crate::autofix::{
 };
 use crate::error::WellArchitectedError;
 use crate::model::{ArchitectureFinding, FindingStatus};
-use crate::rules::helpers::{
-    is_compute_node, is_public_entry, is_valid_log_retention_days, node_slug,
-};
+use crate::rules::helpers::{is_compute_caller, is_public_entry, is_valid_log_retention_days};
 use crate::rules::operational_excellence::{
     current_log_retention_days, policy_log_retention_target,
 };
@@ -65,7 +64,7 @@ pub(crate) fn fix_audit_logging_missing(
     };
 
     let mut ops = vec![TopologyOperation::AddNode { node: log_node }];
-    let primary_source = find_primary_compute_or_entry(page);
+    let primary_source = find_primary_compute_or_entry(page, ctx.catalog);
 
     if let Some(src) = primary_source {
         let edge_id = next_unique_id("edge_audit_logs", &mut existing_ids);
@@ -119,21 +118,23 @@ fn resolve_regional_logging_parent(page: &ArchitecturePage) -> Option<String> {
     None
 }
 
-fn find_primary_compute_or_entry(page: &ArchitecturePage) -> Option<&Node> {
-    if let Some(compute) = page.topology.nodes.iter().find(|n| {
-        let slug = node_slug(n);
-        is_compute_node(n)
-            || slug.contains("lambda")
-            || slug.contains("fargate")
-            || slug.contains("eks")
-            || slug.contains("elastic-kubernetes")
-    }) {
+fn find_primary_compute_or_entry<'a>(
+    page: &'a ArchitecturePage,
+    catalog: &CatalogRegistry,
+) -> Option<&'a Node> {
+    if let Some(compute) = page
+        .topology
+        .nodes
+        .iter()
+        .find(|n| is_compute_caller(n, catalog) || catalog.node_has_classification(n, "eks"))
+    {
         return Some(compute);
     }
 
     page.topology.nodes.iter().find(|n| {
-        let slug = node_slug(n);
-        is_public_entry(n) || slug.contains("appsync") || slug.contains("amplify")
+        is_public_entry(n, catalog)
+            || catalog.node_has_classification(n, "appsync")
+            || catalog.node_has_classification(n, "amplify")
     })
 }
 

@@ -1,5 +1,5 @@
 //! Read-only AWS Live Discovery adapter (`AwsLiveDiscoveryAdapter`) and bounded-parallel
-//! `DiscoveryAction` pagination runner (`CORE-P1-4`).
+//! [`AwsResourceDiscoverer`] runner (`CORE-P1-4`, `S3-4`).
 
 #[path = "discovery_tasks.rs"]
 mod discovery_tasks;
@@ -18,35 +18,30 @@ use tokio::task::JoinSet;
 
 use crate::cloud::capabilities::aws_live_capabilities;
 
-use super::actions::DiscoveryAction;
 pub use super::actions::DISCOVERY_IAM_ACTIONS;
-use super::client::{
-    build_aws_http_client, unwrap_pooled_client, AwsLiveConfig, TOTAL_SCAN_TIMEOUT,
+use super::actions::{
+    AwsDiscovererRegistry, AwsResourceDiscoverer, DiscovererFetchOutput, DiscovererTaskResult,
 };
+use super::client::{AwsLiveConfig, TOTAL_SCAN_TIMEOUT};
 use super::discovery_extract::ExtractionAccumulator;
 
-pub(super) use discovery_tasks::handle_action_error;
-use discovery_tasks::{
-    fetch_action_task, run_elb_target_health, ActionFetchOutput, ActionTaskResult,
-    CANCEL_POLL_INTERVAL,
+use discovery_tasks::{fetch_discoverer_task, DiscovererTaskInput, CANCEL_POLL_INTERVAL};
+pub(super) use discovery_tasks::{
+    fetch_paginated_pages, handle_action_error, run_elb_target_health, ElbTargetHealthCtx,
 };
 
 const DISCOVERY_MAX_CONCURRENCY: usize = 5;
 
-/// Read-only AWS Live Discovery adapter supporting bounded-parallel read-only discovery actions
+/// Read-only AWS Live Discovery adapter supporting bounded-parallel read-only discoverers
 /// across Query-XML, REST-XML, REST-JSON, and AWS JSON-RPC wire protocols.
 #[derive(Debug, Clone)]
 pub struct AwsLiveDiscoveryAdapter {
     config: AwsLiveConfig,
-    client: Result<reqwest::Client, String>,
 }
 
 impl AwsLiveDiscoveryAdapter {
     pub fn new(config: AwsLiveConfig) -> Self {
-        Self {
-            config,
-            client: build_aws_http_client(),
-        }
+        Self { config }
     }
 }
 
@@ -74,58 +69,47 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
             } else {
                 request.region.clone()
             };
+            let registry = AwsDiscovererRegistry::default_registry();
             if self.config.endpoint_override.is_none() {
-                let first_action = DiscoveryAction::ALL.iter().find(|a| {
-                    request.requested_services.is_empty()
-                        || request
-                            .requested_services
-                            .iter()
-                            .any(|s| s.eq_ignore_ascii_case(a.service()))
+                let first_discoverer = registry.all().iter().find(|d| {
+                    discoverer_matches_requested(d.as_ref(), &request.requested_services)
                 });
-                let probe_host = first_action.map_or_else(
+                let probe_host = first_discoverer.map_or_else(
                     || format!("ec2.{region}.amazonaws.com"),
-                    |a| a.default_host(&region),
+                    |d| d.default_host(&region),
                 );
                 let _ = self.config.resolve_target(&probe_host, "/aws/ec2", None)?;
             }
             let creds = self.config.resolve_creds_async().await?;
-            let client = unwrap_pooled_client(&self.client)?.clone();
             let cap = request.max_resources.clamp(1, MAX_DISCOVERED_RESOURCES);
             let started = Instant::now();
             let sem = Arc::new(Semaphore::new(DISCOVERY_MAX_CONCURRENCY));
             let task_cancel = Arc::new(AtomicCancelFlag::new());
             let mut join_set = JoinSet::new();
-            let mut run_target_health = false;
+            let mut post_pass_discoverers: Vec<Arc<dyn AwsResourceDiscoverer>> = Vec::new();
 
-            for (idx, &action_kind) in DiscoveryAction::ALL.iter().enumerate() {
-                let service = action_kind.service();
-                if !request.requested_services.is_empty()
-                    && !request
-                        .requested_services
-                        .iter()
-                        .any(|s| s.eq_ignore_ascii_case(service))
-                {
+            for (idx, discoverer) in registry.all().iter().enumerate() {
+                if !discoverer_matches_requested(discoverer.as_ref(), &request.requested_services) {
                     continue;
                 }
-                if action_kind == DiscoveryAction::ElbDescribeTargetHealth {
-                    run_target_health = true;
+                if discoverer.is_post_pass() {
+                    post_pass_discoverers.push(Arc::clone(discoverer));
                     continue;
                 }
-                join_set.spawn(fetch_action_task(
+                join_set.spawn(fetch_discoverer_task(DiscovererTaskInput {
                     idx,
-                    action_kind,
-                    self.config.clone(),
-                    client.clone(),
-                    creds.clone(),
-                    region.clone(),
+                    discoverer: Arc::clone(discoverer),
+                    config: self.config.clone(),
+                    creds: creds.clone(),
+                    region: region.clone(),
                     cap,
                     started,
-                    Arc::clone(&sem),
-                    Arc::clone(&task_cancel),
-                ));
+                    sem: Arc::clone(&sem),
+                    cancel: Arc::clone(&task_cancel),
+                }));
             }
 
-            let mut ordered: BTreeMap<usize, ActionTaskResult> = BTreeMap::new();
+            let mut ordered: BTreeMap<usize, DiscovererTaskResult> = BTreeMap::new();
             let mut timed_out = false;
             while !join_set.is_empty() {
                 tokio::select! {
@@ -167,15 +151,15 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
             for (_idx, item) in ordered {
                 partial_failures.extend(item.partial_failures);
                 match item.output {
-                    Ok(ActionFetchOutput::Pages(pages)) => {
+                    Ok(DiscovererFetchOutput::Pages(pages)) => {
                         for val in pages {
-                            acc.extract(item.action, &val);
+                            item.discoverer.extract(&mut acc, &val);
                             if acc.truncated {
                                 break;
                             }
                         }
                     }
-                    Ok(ActionFetchOutput::EcsResources(resources)) => {
+                    Ok(DiscovererFetchOutput::Resources(resources)) => {
                         for r in resources {
                             acc.push_resource(r);
                             if acc.truncated {
@@ -190,23 +174,24 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
                 }
             }
 
-            if run_target_health
-                && acc.has_load_balancers()
-                && !acc.truncated
-                && !cancel.is_cancelled()
-                && started.elapsed() <= TOTAL_SCAN_TIMEOUT
-            {
-                run_elb_target_health(
-                    &self.config,
-                    &client,
-                    &creds,
-                    &mut acc,
-                    &mut partial_failures,
-                    started,
-                    &sem,
-                    cancel,
-                )
-                .await?;
+            for discoverer in &post_pass_discoverers {
+                if acc.truncated || cancel.is_cancelled() || started.elapsed() > TOTAL_SCAN_TIMEOUT
+                {
+                    break;
+                }
+                discoverer
+                    .run_post_pass(
+                        ElbTargetHealthCtx {
+                            config: &self.config,
+                            creds: &creds,
+                            started,
+                            sem: &sem,
+                        },
+                        &mut acc,
+                        &mut partial_failures,
+                        cancel,
+                    )
+                    .await?;
             }
 
             let now = SystemTime::now()
@@ -235,5 +220,93 @@ impl CloudDiscoveryPort for AwsLiveDiscoveryAdapter {
                 truncated_at_limit: truncated,
             })
         })
+    }
+}
+
+pub(super) fn discoverer_matches_requested(
+    discoverer: &dyn AwsResourceDiscoverer,
+    requested: &[String],
+) -> bool {
+    if requested.is_empty() {
+        return true;
+    }
+    requested.iter().any(|raw| {
+        let s = raw.trim();
+        !s.is_empty() && discoverer.matches_requested(s)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn aws_live_capabilities_and_extractors_have_100_percent_parity() {
+        let caps = aws_live_capabilities();
+        let discoverable_caps: BTreeSet<String> = caps
+            .iter()
+            .filter(|(_, m)| m.can_discover)
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let registry = AwsDiscovererRegistry::default_registry();
+        let mut unique_ids = BTreeSet::new();
+        let mut acc = ExtractionAccumulator::new("us-east-1", 1_000);
+        for discoverer in registry.all() {
+            assert!(
+                unique_ids.insert(discoverer.id()),
+                "duplicate discoverer id '{}'",
+                discoverer.id()
+            );
+            discoverer.extract(&mut acc, &discoverer.sample_payload());
+        }
+        let extracted_kinds: BTreeSet<String> = acc
+            .resources
+            .iter()
+            .map(|r| r.resource_kind.clone())
+            .collect();
+
+        assert_eq!(
+            discoverable_caps, extracted_kinds,
+            "aws_live_capabilities() can_discover=true keys must match registered discoverer resource_kinds 1-to-1"
+        );
+        let registered_cap_keys: BTreeSet<String> = registry
+            .capability_keys()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            discoverable_caps, registered_cap_keys,
+            "aws_live_capabilities() can_discover=true keys must match registered discoverer capability_keys 1-to-1"
+        );
+
+        for key in &discoverable_caps {
+            let filter = vec![key.clone()];
+            assert!(
+                registry
+                    .all()
+                    .iter()
+                    .any(|d| discoverer_matches_requested(d.as_ref(), &filter)),
+                "capability key '{key}' does not activate any AwsResourceDiscoverer"
+            );
+        }
+
+        for phantom in ["aurora", "neptune", "fargate"] {
+            assert!(
+                !caps.get(phantom).is_some_and(|m| m.can_discover),
+                "phantom '{phantom}' must not report can_discover=true"
+            );
+        }
+        for non_priced in ["vpc", "subnet", "igw"] {
+            let mat = caps.get(non_priced).unwrap_or_else(|| unreachable!());
+            assert!(!mat.can_price, "'{non_priced}' must report can_price=false");
+            assert!(mat.can_discover);
+        }
+        assert!(caps
+            .get("nat_gateway")
+            .is_some_and(|m| m.can_discover && m.can_price));
+        assert!(caps.get("waf").is_some_and(|m| m.can_discover));
+        assert!(!caps.contains_key("wafv2"));
     }
 }

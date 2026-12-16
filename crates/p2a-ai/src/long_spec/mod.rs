@@ -1,26 +1,29 @@
 //! Pure core 3-stage long-specification analyzer, decomposer, page synthesizer,
 //! and requirements coverage auditor (`B7-0` & `B7-1`).
 
-pub mod analyzer;
 pub mod blueprint;
 pub mod coverage;
 pub mod decomposer;
-pub mod phrase_matcher;
 pub mod planner;
 
 use p2a_validator::ArchitectureValidator;
 
+use crate::budget::{compute_effective_long_spec_budget, MonotonicBudgetTracker, RunClock};
 use crate::error::AiError;
-use crate::healer::{compute_effective_long_spec_budget, MonotonicBudgetTracker, MonotonicClock};
 use crate::progress::{AiProgressEvent, AiProgressStage};
 use crate::prompt::SYSTEM_PROMPT_VERSION;
 
-pub use analyzer::{
+pub use crate::spec::analyzer::{
     analyze_spec, validate_mode_admission, LongSpecMode, SpecAnalysis, SpecSection, SpecTier,
     LONG_HINT_LIMIT, LONG_MAX_CHARS, LONG_MAX_SECTIONS, LONG_SPEC_DEFAULT_OUTPUT_TOKENS,
     MAX_INPUT_BYTES, MAX_INPUT_CHARS, MAX_SECTIONS, MAX_SECTION_BYTES, STANDARD_HINT_LIMIT,
     STANDARD_MAX_CHARS, STANDARD_MAX_SECTIONS, ULTRA_LONG_HINT_LIMIT, ULTRA_LONG_MAX_HINT_LIMIT,
 };
+pub use crate::spec::phrase_matcher::{
+    extract_ngrams, fold_vietnamese_accents, match_bilingual_aws_services, normalize_for_matching,
+    select_section_spread_hints, tokenize_unicode_words, CatalogMatchHit, SectionKeywordBucket,
+};
+pub use crate::spec::{analyzer, phrase_matcher};
 pub use blueprint::{
     parse_and_validate_blueprint, validate_and_normalize_blueprint, ArchitectureBlueprint,
     BlueprintSourceSection, CrossPageLink, LongSpecProvenance, PlannedPage, RequirementPriority,
@@ -35,10 +38,6 @@ pub use coverage::{
 pub use decomposer::{
     build_blueprint_source_sections, build_single_page_fallback_blueprint,
     decompose_spec_to_blueprint, DecomposeInput,
-};
-pub use phrase_matcher::{
-    extract_ngrams, fold_vietnamese_accents, match_bilingual_aws_services, normalize_for_matching,
-    select_section_spread_hints, tokenize_unicode_words, CatalogMatchHit, SectionKeywordBucket,
 };
 pub use planner::{
     synthesize_blueprint_pages, synthesize_blueprint_pages_with_report, PlannerInput,
@@ -84,11 +83,7 @@ pub async fn run_long_spec_synthesis(
         &req.config.admission_policy,
         req.config.deadline_ms,
     );
-    let clock = req
-        .config
-        .clock
-        .clone()
-        .unwrap_or_else(MonotonicClock::platform_start);
+    let clock = RunClock::from_optional(req.config.clock.as_ref());
     let mut tracker = MonotonicBudgetTracker::new(budget);
     let (source_sections, section_manifest_digest) =
         build_blueprint_source_sections(req.user_prompt, &analysis);

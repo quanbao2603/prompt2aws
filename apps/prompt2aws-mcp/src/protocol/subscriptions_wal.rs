@@ -155,12 +155,13 @@ async fn poll_once_and_dispatch(
     };
 
     let svc_wm = Arc::clone(&services);
-    let wm = tokio::task::spawn_blocking(move || svc_wm.workspace_change_watermark())
-        .await
-        .map_err(|e| ApplicationError::InvalidInput {
-            code: "SUBSCRIPTION_JOIN",
-            message: e.to_string(),
-        })??;
+    let wm =
+        tokio::task::spawn_blocking(move || svc_wm.document_queries().workspace_change_watermark())
+            .await
+            .map_err(|e| ApplicationError::InvalidInput {
+                code: "SUBSCRIPTION_JOIN",
+                message: e.to_string(),
+            })??;
 
     let now = unix_now_secs();
     let wm_changed = state.last_watermark != Some(wm);
@@ -385,7 +386,7 @@ fn snapshot_workspace_sync_filtered(
     services: &Arc<AppServices>,
     include_proposals: bool,
 ) -> Result<(WalSnapshot, Option<u64>), ApplicationError> {
-    let docs = services.workspace().list_documents()?;
+    let docs = services.document_queries().list_documents()?;
     let now = unix_now_secs();
     let mut next_expiry: Option<u64> = None;
     let mut proposals_map = BTreeMap::new();
@@ -394,11 +395,13 @@ fn snapshot_workspace_sync_filtered(
         let mut all_summaries: Vec<ProposalSyncSummary> = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..50 {
-            let (page, next_cursor) = services.runtime_runs.list_proposal_sync_summaries_paged(
-                &ALL_PROPOSAL_KINDS,
-                cursor.as_deref(),
-                SUMMARY_PAGE_SIZE,
-            )?;
+            let (page, next_cursor) = services
+                .proposal_workflow()
+                .list_proposal_sync_summaries_paged(
+                    &ALL_PROPOSAL_KINDS,
+                    cursor.as_deref(),
+                    SUMMARY_PAGE_SIZE,
+                )?;
             all_summaries.extend(page);
             match next_cursor {
                 Some(c) if cursor.as_deref() != Some(c.as_str()) => cursor = Some(c),

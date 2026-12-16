@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use p2a_adapters::{DefaultAiProviderFactory, DefaultAiProviderProbe};
 use p2a_application::{ModelProfileService, ResolveAiProviderRequest, SaveModelProfileRequest};
-use p2a_infrastructure::{
-    AppContainer, DefaultAiProviderFactory, DefaultAiProviderProbe, PersistentModelProfileStore,
-};
-use p2a_persistence::SqliteRepository;
+use p2a_infrastructure::{wrap_profile_tuned_provider, AppContainer};
+use p2a_persistence::{PersistentModelProfileStore, SqliteRepository};
 use p2a_ports::{
-    ModelProfileMetadataRepository, ModelProfileStore, ModelStorageMode, PortError, SecretKey,
-    SecretStore, SecretString,
+    AiExecutionHooks, AiProviderFactoryPort, EndpointUrlValidatorPort,
+    ModelProfileMetadataRepository, ModelProfileRepository, ModelStorageMode, PortError, SecretKey,
+    SecretReader, SecretStore, SecretString, SecretWriter, SessionByokStore,
 };
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 
@@ -35,11 +35,13 @@ fn temp_dir(label: &str) -> PathBuf {
 
 struct FailingSecretStore;
 
-impl SecretStore for FailingSecretStore {
+impl SecretReader for FailingSecretStore {
     fn get_secret(&self, _key: &SecretKey) -> Result<Option<SecretString>, PortError> {
         Ok(None)
     }
+}
 
+impl SecretWriter for FailingSecretStore {
     fn set_secret(&self, _key: &SecretKey, _value: &SecretString) -> Result<(), PortError> {
         Err(PortError::not_configured("simulated OS keyring locked"))
     }
@@ -49,17 +51,24 @@ impl SecretStore for FailingSecretStore {
     }
 }
 
-fn build_model_service(
-    store: Arc<dyn ModelProfileStore>,
-    secrets: Arc<dyn SecretStore>,
+fn build_model_service<T: ModelProfileRepository + SessionByokStore + 'static>(
+    store: Arc<T>,
+    secrets: Arc<dyn SecretReader>,
 ) -> ModelProfileService {
     let policy = Arc::new(RwLock::new(None::<OutboundNetPolicy>));
-    let factory = Arc::new(DefaultAiProviderFactory::new(
-        Arc::clone(&secrets),
-        Arc::clone(&policy),
-    ));
+    let factory = Arc::new(
+        DefaultAiProviderFactory::new(Arc::clone(&secrets), Arc::clone(&policy))
+            .with_profile_tuner(wrap_profile_tuned_provider),
+    );
     let probe = Arc::new(DefaultAiProviderProbe::new(Arc::clone(&secrets), policy));
-    ModelProfileService::new(store, factory, probe, secrets)
+    ModelProfileService::new(
+        Arc::clone(&store) as Arc<dyn ModelProfileRepository>,
+        store as Arc<dyn SessionByokStore>,
+        Arc::clone(&factory) as Arc<dyn AiProviderFactoryPort>,
+        factory as Arc<dyn EndpointUrlValidatorPort>,
+        probe,
+        secrets,
+    )
 }
 
 #[test]
@@ -71,12 +80,12 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
     // Boot 1: save custom profile with API key
     {
         let repo = Arc::new(SqliteRepository::open(&db_path)?);
-        let store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+        let store = Arc::new(PersistentModelProfileStore::new(
             Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
             Arc::clone(&shared_secrets) as Arc<dyn SecretStore>,
             ModelStorageMode::Keyring,
         ));
-        let svc = build_model_service(store, Arc::clone(&shared_secrets) as Arc<dyn SecretStore>);
+        let svc = build_model_service(store, Arc::clone(&shared_secrets) as Arc<dyn SecretReader>);
         let (saved, all) = svc.save_profile(
             SaveModelProfileRequest {
                 id: Some("openrouter_prod".to_string()),
@@ -104,12 +113,12 @@ fn persistent_model_profiles_survive_sqlite_reopen_with_shared_secret_store() ->
     // Boot 2: reopen same SQLite file + same SecretStore -> profile + key + provider resolution survive!
     {
         let repo = Arc::new(SqliteRepository::open(&db_path)?);
-        let store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+        let store = Arc::new(PersistentModelProfileStore::new(
             Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
             Arc::clone(&shared_secrets) as Arc<dyn SecretStore>,
             ModelStorageMode::Keyring,
         ));
-        let svc = build_model_service(store, Arc::clone(&shared_secrets) as Arc<dyn SecretStore>);
+        let svc = build_model_service(store, Arc::clone(&shared_secrets) as Arc<dyn SecretReader>);
         let listed = svc.list_profiles()?;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "openrouter_prod");
@@ -187,12 +196,12 @@ fn persistent_model_profile_store_rolls_back_sqlite_when_secret_store_fails() ->
     let db_path = dir.join("rollback.sqlite");
     let repo = Arc::new(SqliteRepository::open(&db_path)?);
     let failing = Arc::new(FailingSecretStore);
-    let store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+    let store = Arc::new(PersistentModelProfileStore::new(
         Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
         Arc::clone(&failing) as Arc<dyn SecretStore>,
         ModelStorageMode::Keyring,
     ));
-    let svc = build_model_service(store, failing);
+    let svc = build_model_service(store, failing as Arc<dyn SecretReader>);
 
     // 1. Failed insert rolls back newly inserted SQLite metadata row
     let err = svc.save_profile(
@@ -343,10 +352,13 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
         }
     }
 
-    impl SecretStore for MockKeyringStore {
+    impl SecretReader for MockKeyringStore {
         fn get_secret(&self, key: &SecretKey) -> Result<Option<SecretString>, PortError> {
             self.inner.get_secret(key)
         }
+    }
+
+    impl SecretWriter for MockKeyringStore {
         fn set_secret(&self, key: &SecretKey, value: &SecretString) -> Result<(), PortError> {
             self.set_calls.fetch_add(1, Ordering::SeqCst);
             self.inner.set_secret(key, value)
@@ -361,46 +373,58 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
     let db_path = dir.join("byok.sqlite");
     let repo = Arc::new(SqliteRepository::open(&db_path)?);
     let mock_keyring = Arc::new(MockKeyringStore::new());
-    let env_store: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::new(false));
-    let layered: Arc<dyn SecretStore> = Arc::new(LayeredSecretStore::new(vec![
-        Box::new(Arc::clone(&mock_keyring)),
-        Box::new(EnvSecretStore::new(false)),
-    ]));
+    let env_store = Arc::new(EnvSecretStore::new(false));
+    let layered = Arc::new(
+        LayeredSecretStore::default()
+            .with_read_write(Arc::clone(&mock_keyring))
+            .with_read_only(Arc::clone(&env_store)),
+    );
     let store = Arc::new(PersistentModelProfileStore::new(
         Arc::clone(&repo) as Arc<dyn ModelProfileMetadataRepository>,
-        Arc::clone(&layered),
+        Arc::clone(&layered) as Arc<dyn SecretStore>,
         ModelStorageMode::Keyring,
     ));
     let policy = Arc::new(RwLock::new(None::<OutboundNetPolicy>));
-    let factory = Arc::new(DefaultAiProviderFactory::new(
-        Arc::clone(&layered),
-        Arc::clone(&policy),
+    let factory = Arc::new(
+        DefaultAiProviderFactory::new(
+            Arc::clone(&layered) as Arc<dyn SecretReader>,
+            Arc::clone(&policy),
+        )
+        .with_profile_tuner(wrap_profile_tuned_provider),
+    );
+    let probe = Arc::new(DefaultAiProviderProbe::new(
+        Arc::clone(&layered) as Arc<dyn SecretReader>,
+        policy,
     ));
-    let probe = Arc::new(DefaultAiProviderProbe::new(Arc::clone(&layered), policy));
     let svc = ModelProfileService::new(
-        Arc::clone(&store) as Arc<dyn ModelProfileStore>,
-        factory,
+        Arc::clone(&store) as Arc<dyn ModelProfileRepository>,
+        Arc::clone(&store) as Arc<dyn SessionByokStore>,
+        Arc::clone(&factory) as Arc<dyn AiProviderFactoryPort>,
+        factory as Arc<dyn EndpointUrlValidatorPort>,
         probe,
-        layered,
+        layered as Arc<dyn SecretReader>,
     )
-    .with_byok_source_stores(Arc::clone(&mock_keyring) as Arc<dyn SecretStore>, env_store);
+    .with_byok_source_stores(
+        Arc::clone(&mock_keyring) as Arc<dyn SecretReader>,
+        env_store as Arc<dyn SecretReader>,
+    );
 
     // 1. Volatile session BYOK writes ONLY to RAM, NEVER to MockKeyring.
     let status = svc.upsert_byok_key("openai", Some("sk-ram-only-session-123"), None)?;
-    assert!(status.providers.openai);
+    assert!(status.providers.is_ready("openai"));
     assert_eq!(status.storage_mode, "memory");
     assert_eq!(status.session_storage_mode, "memory");
-    assert_eq!(status.sources.openai, "memory");
+    assert_eq!(status.sources.source_of("openai"), "memory");
     assert_eq!(mock_keyring.set_calls.load(Ordering::SeqCst), 0);
     assert!(mock_keyring
-        .get_secret(&SecretKey::openai_api_key())?
+        .get_secret(&SecretKey::provider_api_key("openai"))?
         .is_none());
     assert!(store.get_session_provider_secret("openai")?.is_some());
 
     // 2. Clearing via empty string or delete_byok_key wipes RAM immediately without touching MockKeyring.
     let cleared_empty = svc.upsert_byok_key("openai", Some("   "), None)?;
-    assert!(!cleared_empty.providers.openai);
-    assert_eq!(cleared_empty.sources.openai, "none");
+    assert!(!cleared_empty.providers.is_ready("openai"));
+    assert_eq!(cleared_empty.sources.source_of("openai"), "none");
     assert!(store.get_session_provider_secret("openai")?.is_none());
     assert_eq!(mock_keyring.delete_calls.load(Ordering::SeqCst), 0);
 
@@ -410,7 +434,7 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
         Some(Some("https://openrouter.ai/api/v1")),
     )?;
     let cleared_del = svc.delete_byok_key("openai_compatible")?;
-    assert!(!cleared_del.providers.openai_compatible);
+    assert!(!cleared_del.providers.is_ready("openai_compatible"));
     assert!(cleared_del.openai_compatible_base_url.is_none());
     assert!(store
         .get_session_provider_secret("openai_compatible")?
@@ -419,23 +443,23 @@ fn volatile_session_byok_never_touches_mock_keyring_and_reports_truthful_storage
 
     // 3. When a key exists in MockKeyring (e.g. `auth set`), byok_status truthfully reports "keyring".
     mock_keyring.set_secret(
-        &SecretKey::openai_api_key(),
+        &SecretKey::provider_api_key("openai"),
         &SecretString::new("sk-keyring-persisted-789"),
     )?;
     let kr_status = svc.byok_status();
-    assert!(kr_status.providers.openai);
-    assert_eq!(kr_status.sources.openai, "keyring");
+    assert!(kr_status.providers.is_ready("openai"));
+    assert_eq!(kr_status.sources.source_of("openai"), "keyring");
     assert_eq!(kr_status.storage_mode, "keyring");
 
     // Mixing RAM gemini + keyring openai reports "mixed" with exact per-provider sources.
     let mixed = svc.upsert_byok_key("gemini", Some("AIzaSySessionRamKey12345"), None)?;
-    assert_eq!(mixed.sources.openai, "keyring");
-    assert_eq!(mixed.sources.gemini, "memory");
+    assert_eq!(mixed.sources.source_of("openai"), "keyring");
+    assert_eq!(mixed.sources.source_of("gemini"), "memory");
     assert_eq!(mixed.storage_mode, "mixed");
 
     let after_gemini_del = svc.delete_byok_key("gemini")?;
-    assert!(!after_gemini_del.providers.gemini);
-    assert_eq!(after_gemini_del.sources.openai, "keyring");
+    assert!(!after_gemini_del.providers.is_ready("gemini"));
+    assert_eq!(after_gemini_del.sources.source_of("openai"), "keyring");
     assert_eq!(after_gemini_del.storage_mode, "keyring");
 
     // 4. Persistent model profile save / clear_api_key / delete_profile writes & deletes MockKeyring.
@@ -559,22 +583,35 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
         }
     });
 
-    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let secrets = Arc::new(InMemorySecretStore::new());
     let policy = Arc::new(RwLock::new(Some(OutboundNetPolicy::for_loopback_test(
         addr.port(),
     ))));
     let repo = Arc::new(SqliteRepository::open_in_memory()?);
-    let store: Arc<dyn ModelProfileStore> = Arc::new(PersistentModelProfileStore::new(
+    let store = Arc::new(PersistentModelProfileStore::new(
         repo as Arc<dyn ModelProfileMetadataRepository>,
-        Arc::clone(&secrets),
+        Arc::clone(&secrets) as Arc<dyn SecretStore>,
         ModelStorageMode::Memory,
     ));
-    let factory = Arc::new(DefaultAiProviderFactory::new(
-        Arc::clone(&secrets),
-        Arc::clone(&policy),
+    let factory = Arc::new(
+        DefaultAiProviderFactory::new(
+            Arc::clone(&secrets) as Arc<dyn SecretReader>,
+            Arc::clone(&policy),
+        )
+        .with_profile_tuner(wrap_profile_tuned_provider),
+    );
+    let probe = Arc::new(DefaultAiProviderProbe::new(
+        Arc::clone(&secrets) as Arc<dyn SecretReader>,
+        policy,
     ));
-    let probe = Arc::new(DefaultAiProviderProbe::new(Arc::clone(&secrets), policy));
-    let svc = ModelProfileService::new(store, factory, probe, secrets);
+    let svc = ModelProfileService::new(
+        Arc::clone(&store) as Arc<dyn ModelProfileRepository>,
+        store as Arc<dyn SessionByokStore>,
+        Arc::clone(&factory) as Arc<dyn AiProviderFactoryPort>,
+        factory as Arc<dyn EndpointUrlValidatorPort>,
+        probe,
+        secrets as Arc<dyn SecretReader>,
+    );
 
     let (saved, _) = svc.save_profile(
         SaveModelProfileRequest {
@@ -601,7 +638,7 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
 
     let resp = resolved
         .provider
-        .complete_structured_with_observer(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-tuned-1".to_string(),
                 model: None,
@@ -613,8 +650,8 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
-            None,
         )
         .await?;
     assert_eq!(resp.content, "{\"ok\":true}");
@@ -633,7 +670,7 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
     // Verify lower caller budget (4096) is never inflated up to profile cap (12288).
     let resp_low = resolved
         .provider
-        .complete_structured_with_observer(
+        .complete(
             AiCompletionRequest {
                 request_id: "req-tuned-2".to_string(),
                 model: None,
@@ -645,8 +682,8 @@ async fn profile_tuned_ai_provider_injects_reasoning_effort_and_max_output_token
                 image_attachments: Vec::new(),
                 reasoning_effort: None,
             },
+            AiExecutionHooks::default(),
             &NeverCancelled,
-            None,
         )
         .await?;
     assert_eq!(resp_low.content, "{\"ok\":true}");

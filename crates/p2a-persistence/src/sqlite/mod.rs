@@ -1,93 +1,49 @@
-//! Local-first SQLite repository implementing `DocumentRepository`, `VersionRepository`,
-//! `AuditLogPort`, and `RuntimeRunRepository` with WAL mode, backup-before-migrate,
-//! future-version rejection, transactional CAS, and secret redaction (`AGENTS.md` §16.0).
+//! Local-first SQLite persistence (`SqliteDbHandle`, narrow per-port repos, and composite
+//! `SqliteRepository`) with WAL mode, backup-before-migrate, future-version rejection,
+//! transactional CAS, and secret redaction (`AGENTS.md` §16.0, `ADR-023`).
 
 mod audit;
 mod backup;
 mod chat;
+mod composite;
 mod documents;
 mod documents_commits;
 mod drift_intents;
 mod history_cursor;
 mod migrations;
 mod model_profiles;
+mod read_pool;
 mod runs;
-mod runs_queries;
 mod versions;
+mod watermark;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+pub use audit::SqliteAuditRepo;
+pub use chat::SqliteChatRepo;
+pub use documents::SqliteDocumentRepo;
+pub use drift_intents::SqliteDriftIntentRepo;
 pub use migrations::CURRENT_DB_MIGRATION_VERSION;
+pub use model_profiles::SqliteModelProfileRepo;
 pub use p2a_ports::DocumentVersionRecord;
-use p2a_ports::{PortError, WorkspaceWatermarkPort};
+use p2a_ports::PortError;
 use p2a_schema::{
     canonicalize_document, check_document_limits, fingerprint_full, fingerprint_topology,
     to_canonical_json, ArchitectureDocument, DocumentLimits,
 };
+pub use runs::{ProposalCleanupOptions, SqliteProposalRepo};
 use rusqlite::{Connection, OpenFlags};
+pub use versions::SqliteVersionRepo;
+pub use watermark::SqliteWatermarkRepo;
 
 use crate::error::{persistence_error_codes, PersistenceError};
 use migrations::{configure_pragmas, run_migrations};
+use read_pool::ReadOnlyPool;
 
 const READER_POOL_SIZE: usize = 3;
-
-struct ReadOnlyPool {
-    conns: Vec<Mutex<Connection>>,
-    next: AtomicUsize,
-}
-
-impl ReadOnlyPool {
-    fn open(path: &Path, size: usize) -> Result<Self, PersistenceError> {
-        let count = size.clamp(2, 4);
-        let mut conns = Vec::with_capacity(count);
-        for _ in 0..count {
-            let conn = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            conn.execute_batch(
-                "PRAGMA query_only = ON;
-                 PRAGMA foreign_keys = ON;
-                 PRAGMA busy_timeout = 5000;
-                 PRAGMA temp_store = MEMORY;
-                 PRAGMA cache_size = -16000;",
-            )?;
-            conns.push(Mutex::new(conn));
-        }
-        Ok(Self {
-            conns,
-            next: AtomicUsize::new(0),
-        })
-    }
-
-    fn acquire(&self) -> Result<MutexGuard<'_, Connection>, PersistenceError> {
-        let len = self.conns.len();
-        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
-        for offset in 0..len {
-            if let Ok(guard) = self.conns[(start + offset) % len].try_lock() {
-                return Ok(guard);
-            }
-        }
-        self.conns[start].lock().map_err(|_| {
-            PersistenceError::coded(
-                persistence_error_codes::DB_OPEN_FAILED,
-                "SQLite read pool mutex poisoned",
-            )
-        })
-    }
-
-    fn primary(&self) -> Result<MutexGuard<'_, Connection>, PersistenceError> {
-        self.conns[0].lock().map_err(|_| {
-            PersistenceError::coded(
-                persistence_error_codes::DB_OPEN_FAILED,
-                "SQLite read pool mutex poisoned",
-            )
-        })
-    }
-}
 
 /// Canonicalized document paired with its deterministic fingerprints and serialized JSON.
 pub(super) struct PreparedDocument {
@@ -97,23 +53,29 @@ pub(super) struct PreparedDocument {
     pub json: String,
 }
 
-/// Thread-safe local SQLite repository (writer `Mutex` + WAL `ReadOnlyPool`, `CORE-P1-2`).
-pub struct SqliteRepository {
+struct SqliteDbInner {
     readers: Option<ReadOnlyPool>,
-    pub(super) conn: Mutex<Connection>,
-    pub(super) db_path: Option<PathBuf>,
+    conn: Mutex<Connection>,
+    db_path: Option<PathBuf>,
     local_write_epoch: AtomicU64,
 }
 
-impl std::fmt::Debug for SqliteRepository {
+/// Thread-safe shared SQLite handle (`Arc<Mutex<Connection>>` writer + WAL `ReadOnlyPool`)
+/// shared across all narrow per-port repository structs (`ADR-023`).
+#[derive(Clone)]
+pub struct SqliteDbHandle {
+    inner: Arc<SqliteDbInner>,
+}
+
+impl std::fmt::Debug for SqliteDbHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqliteRepository")
-            .field("db_path", &self.db_path)
+        f.debug_struct("SqliteDbHandle")
+            .field("db_path", &self.inner.db_path)
             .finish()
     }
 }
 
-impl SqliteRepository {
+impl SqliteDbHandle {
     /// Opens or creates a SQLite database file, configures WAL + `foreign_keys=ON`,
     /// creates a backup before applying pending migrations, and verifies migration versions.
     pub fn open(path: &Path) -> Result<Self, PersistenceError> {
@@ -133,10 +95,12 @@ impl SqliteRepository {
         run_migrations(&conn, if existed { Some(path) } else { None })?;
         let readers = Some(ReadOnlyPool::open(path, READER_POOL_SIZE)?);
         Ok(Self {
-            readers,
-            conn: Mutex::new(conn),
-            db_path: Some(path.to_path_buf()),
-            local_write_epoch: AtomicU64::new(0),
+            inner: Arc::new(SqliteDbInner {
+                readers,
+                conn: Mutex::new(conn),
+                db_path: Some(path.to_path_buf()),
+                local_write_epoch: AtomicU64::new(0),
+            }),
         })
     }
 
@@ -179,10 +143,12 @@ impl SqliteRepository {
         }
         let readers = Some(ReadOnlyPool::open(path, READER_POOL_SIZE)?);
         Ok(Self {
-            readers,
-            conn: Mutex::new(conn),
-            db_path: Some(path.to_path_buf()),
-            local_write_epoch: AtomicU64::new(0),
+            inner: Arc::new(SqliteDbInner {
+                readers,
+                conn: Mutex::new(conn),
+                db_path: Some(path.to_path_buf()),
+                local_write_epoch: AtomicU64::new(0),
+            }),
         })
     }
 
@@ -212,10 +178,12 @@ impl SqliteRepository {
         configure_pragmas(&conn)?;
         run_migrations(&conn, None)?;
         Ok(Self {
-            readers: None,
-            conn: Mutex::new(conn),
-            db_path: None,
-            local_write_epoch: AtomicU64::new(0),
+            inner: Arc::new(SqliteDbInner {
+                readers: None,
+                conn: Mutex::new(conn),
+                db_path: None,
+                local_write_epoch: AtomicU64::new(0),
+            }),
         })
     }
 
@@ -239,8 +207,12 @@ impl SqliteRepository {
         Ok(())
     }
 
+    pub(super) fn db_path(&self) -> Option<&PathBuf> {
+        self.inner.db_path.as_ref()
+    }
+
     pub(super) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, PersistenceError> {
-        self.conn.lock().map_err(|_| {
+        self.inner.conn.lock().map_err(|_| {
             PersistenceError::coded(
                 persistence_error_codes::DB_OPEN_FAILED,
                 "SQLite repository mutex poisoned",
@@ -253,7 +225,7 @@ impl SqliteRepository {
         E: Into<PortError>,
         F: FnOnce(&Connection) -> Result<T, E>,
     {
-        if let Some(ref pool) = self.readers {
+        if let Some(ref pool) = self.inner.readers {
             let guard = pool.acquire().map_err(PortError::from)?;
             op(&guard).map_err(Into::into)
         } else {
@@ -268,7 +240,7 @@ impl SqliteRepository {
     {
         let guard = self.lock_conn().map_err(PortError::from)?;
         let res = op(&guard).map_err(PortError::from)?;
-        self.local_write_epoch.fetch_add(1, Ordering::Release);
+        self.inner.local_write_epoch.fetch_add(1, Ordering::Release);
         Ok(res)
     }
 
@@ -290,7 +262,7 @@ impl SqliteRepository {
                     .execute_batch("COMMIT;")
                     .map_err(PersistenceError::from)
                     .map_err(PortError::from)?;
-                self.local_write_epoch.fetch_add(1, Ordering::Release);
+                self.inner.local_write_epoch.fetch_add(1, Ordering::Release);
                 Ok(outcome)
             }
             Err(err) => {
@@ -299,11 +271,9 @@ impl SqliteRepository {
             }
         }
     }
-}
 
-impl WorkspaceWatermarkPort for SqliteRepository {
-    fn workspace_change_watermark(&self) -> Result<(u64, u64), PortError> {
-        let data_ver: i64 = if let Some(ref pool) = self.readers {
+    pub(super) fn workspace_change_watermark(&self) -> Result<(u64, u64), PortError> {
+        let data_ver: i64 = if let Some(ref pool) = self.inner.readers {
             let guard = pool.primary().map_err(PortError::from)?;
             guard
                 .query_row("PRAGMA data_version", [], |row| row.get(0))
@@ -316,8 +286,85 @@ impl WorkspaceWatermarkPort for SqliteRepository {
                 .map_err(PersistenceError::from)
                 .map_err(PortError::from)?
         };
-        let epoch = self.local_write_epoch.load(Ordering::Acquire);
+        let epoch = self.inner.local_write_epoch.load(Ordering::Acquire);
         Ok((u64::try_from(data_ver).unwrap_or(0), epoch))
+    }
+}
+
+/// Thin composite wrapper over [`SqliteDbHandle`] exposing cohesive narrow repositories
+/// (`documents()`, `versions()`, `proposals()`, `audit()`, `chat()`, `model_profiles()`,
+/// `drift_intents()`, `watermark()`) while keeping legacy/test delegation intact (`ADR-023`).
+#[derive(Debug, Clone)]
+pub struct SqliteRepository {
+    db: SqliteDbHandle,
+}
+
+impl SqliteRepository {
+    /// Wraps an existing shared [`SqliteDbHandle`].
+    pub fn from_handle(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+
+    /// Returns the underlying shared [`SqliteDbHandle`].
+    pub fn handle(&self) -> &SqliteDbHandle {
+        &self.db
+    }
+
+    pub fn open(path: &Path) -> Result<Self, PersistenceError> {
+        Ok(Self::from_handle(SqliteDbHandle::open(path)?))
+    }
+
+    pub fn open_read_existing(path: &Path) -> Result<Self, PersistenceError> {
+        Ok(Self::from_handle(SqliteDbHandle::open_read_existing(path)?))
+    }
+
+    pub fn probe_schema_version_read_only(path: &Path) -> Result<i64, PersistenceError> {
+        SqliteDbHandle::probe_schema_version_read_only(path)
+    }
+
+    pub fn open_in_memory() -> Result<Self, PersistenceError> {
+        Ok(Self::from_handle(SqliteDbHandle::open_in_memory()?))
+    }
+
+    pub fn migration_version(&self) -> Result<i64, PersistenceError> {
+        self.db.migration_version()
+    }
+
+    #[doc(hidden)]
+    pub fn seed_sql_batch_for_test(path: &Path, sql: &str) -> Result<(), PersistenceError> {
+        SqliteDbHandle::seed_sql_batch_for_test(path, sql)
+    }
+
+    pub fn documents(&self) -> SqliteDocumentRepo {
+        SqliteDocumentRepo::new(self.db.clone())
+    }
+
+    pub fn versions(&self) -> SqliteVersionRepo {
+        SqliteVersionRepo::new(self.db.clone())
+    }
+
+    pub fn proposals(&self) -> SqliteProposalRepo {
+        SqliteProposalRepo::new(self.db.clone())
+    }
+
+    pub fn audit(&self) -> SqliteAuditRepo {
+        SqliteAuditRepo::new(self.db.clone())
+    }
+
+    pub fn chat(&self) -> SqliteChatRepo {
+        SqliteChatRepo::new(self.db.clone())
+    }
+
+    pub fn model_profiles(&self) -> SqliteModelProfileRepo {
+        SqliteModelProfileRepo::new(self.db.clone())
+    }
+
+    pub fn drift_intents(&self) -> SqliteDriftIntentRepo {
+        SqliteDriftIntentRepo::new(self.db.clone())
+    }
+
+    pub fn watermark(&self) -> SqliteWatermarkRepo {
+        SqliteWatermarkRepo::new(self.db.clone())
     }
 }
 

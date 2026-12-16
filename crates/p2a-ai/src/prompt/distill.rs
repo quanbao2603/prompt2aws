@@ -10,10 +10,10 @@ use p2a_security_core::Redactor;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ai_error_codes, AiError};
-use crate::long_spec::{analyze_spec, MAX_INPUT_BYTES, MAX_INPUT_CHARS};
 use crate::progress::{
     complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
 };
+use crate::spec::{analyze_spec, MAX_INPUT_BYTES, MAX_INPUT_CHARS};
 
 use super::distill_extract::{
     detect_services_with_catalog, extract_heading_titles, extract_non_goals,

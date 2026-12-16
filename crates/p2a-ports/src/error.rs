@@ -15,6 +15,7 @@ pub mod port_error_codes {
     pub const NOT_CONFIGURED: &str = "PORT_NOT_CONFIGURED";
     pub const MIGRATION_REQUIRED: &str = "PORT_MIGRATION_REQUIRED";
     pub const NOT_SUPPORTED: &str = "PORT_NOT_SUPPORTED";
+    pub const CAPABILITY_DISABLED: &str = "PORT_CAPABILITY_DISABLED";
     pub const CONFLICT: &str = "PORT_CONFLICT";
     pub const LOCK_BUSY: &str = "PORT_LOCK_BUSY";
     pub const NOT_FOUND: &str = "PORT_NOT_FOUND";
@@ -36,6 +37,7 @@ pub enum PortErrorCategory {
     PolicyDenied,
     NotConfigured,
     NotSupported,
+    CapabilityDisabled,
     Conflict,
     NotFound,
     InvalidInput,
@@ -105,6 +107,15 @@ impl PortError {
         Self::new(
             port_error_codes::NOT_SUPPORTED,
             PortErrorCategory::NotSupported,
+            message,
+            false,
+        )
+    }
+
+    pub fn capability_disabled(message: impl Into<String>) -> Self {
+        Self::new(
+            port_error_codes::CAPABILITY_DISABLED,
+            PortErrorCategory::CapabilityDisabled,
             message,
             false,
         )

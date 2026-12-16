@@ -20,7 +20,8 @@ use p2a_schema::projection::PageProjections;
 use serde_json::Value;
 
 use crate::hcl_validate::MAX_HCL_BYTES;
-use crate::tf_import::{sanitize_stable_id, IacImportPreview};
+use crate::model_helpers::sanitize_stable_id;
+use crate::tf_import::IacImportPreview;
 use crate::IacError;
 use builder::CfnImportBuilder;
 

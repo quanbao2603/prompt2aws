@@ -511,7 +511,7 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
       await assertLogicalGeometryParity(page, rustIconLayout, "icon");
     }
 
-    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+    await page.getByTestId("dock-tools").click();
     for (const themeLabel of ["Light", "Dark", "System"] as const) {
       await page.getByRole("radio", { name: new RegExp(`^${themeLabel}$`) }).click();
       await assertLogicalGeometryParity(page, rustIconLayout, "icon");
@@ -669,7 +669,7 @@ test.describe("DQA-4 Browser Geometry Parity, Edge Description & Accessibility",
     ];
     await assertContainerHeadersFitCleanly(page, expectedHeaders);
 
-    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+    await page.getByTestId("dock-tools").click();
     await page.getByRole("radio", { name: /^Light$/ }).click();
     await page.keyboard.press("Escape");
     await assertContainerHeadersFitCleanly(page, expectedHeaders);

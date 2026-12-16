@@ -27,7 +27,7 @@ pub(super) fn extract_ministack_action(
     let mut emit = |id: String,
                     arn: Option<String>,
                     kind: &str,
-                    cat: Option<&str>,
+                    cloud_kind: Option<(&str, &str)>,
                     name: String,
                     vpc: Option<String>,
                     sub: Option<String>,
@@ -36,11 +36,11 @@ pub(super) fn extract_ministack_action(
             *truncated = true;
             return;
         }
-        out.push(DiscoveredResource {
+        let mut resource = DiscoveredResource {
             resource_id: id,
             arn,
             resource_kind: kind.to_string(),
-            catalog_entry_id: cat.map(str::to_string),
+            catalog_entry_id: None,
             name,
             region: region.to_string(),
             vpc_id: vpc,
@@ -48,7 +48,11 @@ pub(super) fn extract_ministack_action(
             is_public_subnet: pub_sub,
             tags: BTreeMap::new(),
             attributes: BTreeMap::new(),
-        });
+        };
+        if let Some((svc, k)) = cloud_kind {
+            resource.set_cloud_resource_kind(svc, k);
+        }
+        out.push(resource);
     };
 
     match action {
@@ -97,7 +101,7 @@ pub(super) fn extract_ministack_action(
                         format!("s3:{name}"),
                         Some(format!("arn:aws:s3:::{name}")),
                         "s3",
-                        Some("service:storage:amazon-simple-storage-service"),
+                        Some(("s3", "bucket")),
                         name.to_string(),
                         None,
                         None,
@@ -113,7 +117,7 @@ pub(super) fn extract_ministack_action(
                         format!("ddb:{name}"),
                         None,
                         "dynamodb",
-                        Some("service:databases:amazon-dynamodb"),
+                        Some(("dynamodb", "table")),
                         name.to_string(),
                         None,
                         None,
@@ -130,7 +134,7 @@ pub(super) fn extract_ministack_action(
                         url.to_string(),
                         Some(url.to_string()),
                         "sqs",
-                        Some("service:application-integration:amazon-simple-queue-service"),
+                        Some(("sqs", "queue")),
                         name,
                         None,
                         None,
@@ -155,7 +159,7 @@ pub(super) fn extract_ministack_action(
                         id,
                         arn,
                         "lambda",
-                        Some("service:compute:aws-lambda"),
+                        Some(("lambda", "function")),
                         name.to_string(),
                         None,
                         None,
@@ -178,7 +182,7 @@ pub(super) fn extract_ministack_action(
                         arn.to_string(),
                         Some(arn.to_string()),
                         "ecs",
-                        Some("service:containers:amazon-elastic-container-service"),
+                        Some(("ecs", "service")),
                         name,
                         None,
                         None,

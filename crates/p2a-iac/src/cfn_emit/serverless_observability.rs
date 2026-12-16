@@ -5,41 +5,48 @@ use serde_json::{json, Map, Value};
 
 use super::resources::wrap_cfn_resource;
 use super::serverless_events::build_event_rule;
+use crate::descriptors::{by_cfn_type, AwsResourceKey, CfnResourceTemplate};
 use crate::hygiene::redact_untrusted_text;
 use crate::mapping::resolve_ssm_param_type;
+use crate::model_helpers::{find_alarm_lambda_ref, node_str_arg_raw, node_val_arg, PeerLookup};
 use crate::types::IacWarning;
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CfnServerlessCtx<'a> {
+    pub(super) page: &'a ArchitecturePage,
+    pub(super) node_tf_type: &'a BTreeMap<String, String>,
+    pub(super) elem_to_logical: &'a BTreeMap<String, String>,
+    pub(super) params: &'a mut Map<String, Value>,
+    pub(super) warnings: &'a mut Vec<IacWarning>,
+}
+
 pub(super) fn emit_cfn_serverless_resource(
-    page: &ArchitecturePage,
+    ctx: &mut CfnServerlessCtx<'_>,
     node: &Node,
     lid: &str,
     cfn_type: &str,
-    node_tf_type: &BTreeMap<String, String>,
-    elem_to_logical: &BTreeMap<String, String>,
     deps: Option<&BTreeSet<String>>,
-    params: &mut Map<String, Value>,
-    warnings: &mut Vec<IacWarning>,
 ) -> Option<Value> {
-    match cfn_type {
-        "AWS::Events::Rule" => Some(build_event_rule(
-            page,
+    match by_cfn_type(cfn_type).map(|d| d.default_resource_props.cfn) {
+        Some(CfnResourceTemplate::EventRule) => Some(build_event_rule(
+            ctx.page,
             node,
             lid,
-            elem_to_logical,
+            ctx.elem_to_logical,
             deps,
-            warnings,
+            ctx.warnings,
         )),
-        "AWS::CloudWatch::Alarm" => Some(build_metric_alarm(
-            page,
+        Some(CfnResourceTemplate::MetricAlarm) => Some(build_metric_alarm(
+            ctx.page,
             node,
-            node_tf_type,
-            elem_to_logical,
+            ctx.node_tf_type,
+            ctx.elem_to_logical,
             deps,
-            warnings,
+            ctx.warnings,
         )),
-        "AWS::Logs::LogGroup" => Some(build_log_group(node, lid, deps, warnings)),
-        "AWS::SSM::Parameter" => Some(build_ssm_parameter(node, lid, deps, params)),
+        Some(CfnResourceTemplate::LogGroup) => Some(build_log_group(node, lid, deps, ctx.warnings)),
+        Some(CfnResourceTemplate::SsmParameter) => {
+            Some(build_ssm_parameter(node, lid, deps, ctx.params))
+        }
         _ => None,
     }
 }
@@ -53,7 +60,7 @@ fn build_metric_alarm(
     warnings: &mut Vec<IacWarning>,
 ) -> Value {
     let mut props = Map::new();
-    if let Some(name) = arg_str(node, &["alarm_name", "AlarmName"]) {
+    if let Some(name) = node_str_arg_raw(node, &["alarm_name", "AlarmName"]) {
         props.insert("AlarmName".to_string(), json!(redact_untrusted_text(&name)));
     }
     let mut missing = Vec::new();
@@ -63,7 +70,7 @@ fn build_metric_alarm(
         ("namespace", "Namespace"),
         ("statistic", "Statistic"),
     ] {
-        if let Some(v) = arg_str(node, &[tf_k, cfn_k]) {
+        if let Some(v) = node_str_arg_raw(node, &[tf_k, cfn_k]) {
             props.insert(cfn_k.to_string(), json!(redact_untrusted_text(&v)));
         } else {
             missing.push(cfn_k);
@@ -74,26 +81,31 @@ fn build_metric_alarm(
         ("period", "Period"),
         ("threshold", "Threshold"),
     ] {
-        if let Some(v) = arg_val(node, &[tf_k, cfn_k]).filter(|v| v.is_number()) {
+        if let Some(v) = node_val_arg(node, &[tf_k, cfn_k]).filter(|v| v.is_number()) {
             props.insert(cfn_k.to_string(), v);
         } else {
             missing.push(cfn_k);
         }
     }
-    if let Some(tmd) = arg_str(node, &["treat_missing_data", "TreatMissingData"]) {
+    if let Some(tmd) = node_str_arg_raw(node, &["treat_missing_data", "TreatMissingData"]) {
         props.insert(
             "TreatMissingData".to_string(),
             json!(redact_untrusted_text(&tmd)),
         );
     }
-    if let Some(desc) = arg_str(node, &["alarm_description", "AlarmDescription"]) {
+    if let Some(desc) = node_str_arg_raw(node, &["alarm_description", "AlarmDescription"]) {
         props.insert(
             "AlarmDescription".to_string(),
             json!(redact_untrusted_text(&desc)),
         );
     }
 
-    if let Some(dims) = arg_val(node, &["dimensions", "Dimensions"]) {
+    let lookup = PeerLookup {
+        page,
+        node_tf_type,
+        ref_by_id: elem_to_logical,
+    };
+    if let Some(dims) = node_val_arg(node, &["dimensions", "Dimensions"]) {
         if dims.is_array() {
             props.insert("Dimensions".to_string(), dims);
         } else if let Some(obj) = dims.as_object() {
@@ -103,12 +115,17 @@ fn build_metric_alarm(
                 .collect();
             props.insert("Dimensions".to_string(), Value::Array(list));
         }
-    } else if let Some(fn_lid) = find_alarm_lambda_lid(page, node, node_tf_type, elem_to_logical) {
+    } else if let Some(fn_lid) = find_alarm_lambda_ref(
+        &lookup,
+        node,
+        AwsResourceKey::LambdaFunction.tf_type(),
+        AwsResourceKey::LogGroup.tf_type(),
+    ) {
         props.insert(
             "Dimensions".to_string(),
             json!([{ "Name": "FunctionName", "Value": { "Ref": fn_lid } }]),
         );
-    } else if let Some(fn_name) = arg_str(node, &["function_name", "FunctionName"]) {
+    } else if let Some(fn_name) = node_str_arg_raw(node, &["function_name", "FunctionName"]) {
         props.insert(
             "Dimensions".to_string(),
             json!([{ "Name": "FunctionName", "Value": redact_untrusted_text(&fn_name) }]),
@@ -126,7 +143,11 @@ fn build_metric_alarm(
             ),
         });
     }
-    wrap_cfn_resource("AWS::CloudWatch::Alarm", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::MetricAlarm.cfn_type().unwrap_or_default(),
+        props,
+        deps,
+    )
 }
 
 fn build_log_group(
@@ -136,12 +157,13 @@ fn build_log_group(
     warnings: &mut Vec<IacWarning>,
 ) -> Value {
     let mut props = Map::new();
-    let explicit_name = arg_str(node, &["name", "log_group_name", "LogGroupName"]).or_else(|| {
-        node.subtitle
-            .as_deref()
-            .filter(|s| s.trim().starts_with('/'))
-            .map(|s| s.trim().to_string())
-    });
+    let explicit_name = node_str_arg_raw(node, &["name", "log_group_name", "LogGroupName"])
+        .or_else(|| {
+            node.subtitle
+                .as_deref()
+                .filter(|s| s.trim().starts_with('/'))
+                .map(|s| s.trim().to_string())
+        });
     if let Some(name) = explicit_name {
         props.insert(
             "LogGroupName".to_string(),
@@ -154,7 +176,7 @@ fn build_log_group(
         );
     }
     if let Some(days) =
-        arg_val(node, &["retention_in_days", "RetentionInDays"]).and_then(|v| v.as_u64())
+        node_val_arg(node, &["retention_in_days", "RetentionInDays"]).and_then(|v| v.as_u64())
     {
         props.insert("RetentionInDays".to_string(), json!(days));
     } else {
@@ -167,10 +189,14 @@ fn build_log_group(
             ),
         });
     }
-    if let Some(kms) = arg_str(node, &["kms_key_id", "KmsKeyId"]) {
+    if let Some(kms) = node_str_arg_raw(node, &["kms_key_id", "KmsKeyId"]) {
         props.insert("KmsKeyId".to_string(), json!(redact_untrusted_text(&kms)));
     }
-    wrap_cfn_resource("AWS::Logs::LogGroup", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::LogGroup.cfn_type().unwrap_or_default(),
+        props,
+        deps,
+    )
 }
 
 fn build_ssm_parameter(
@@ -181,7 +207,7 @@ fn build_ssm_parameter(
 ) -> Value {
     let ptype = resolve_ssm_param_type(node);
     let mut props = Map::new();
-    if let Some(name) = arg_str(node, &["name", "parameter_name", "Name"]) {
+    if let Some(name) = node_str_arg_raw(node, &["name", "parameter_name", "Name"]) {
         props.insert("Name".to_string(), json!(redact_untrusted_text(&name)));
     } else {
         props.insert(
@@ -200,62 +226,9 @@ fn build_ssm_parameter(
         }),
     );
     props.insert("Value".to_string(), json!({ "Ref": val_param }));
-    wrap_cfn_resource("AWS::SSM::Parameter", props, deps)
-}
-
-fn find_alarm_lambda_lid(
-    page: &ArchitecturePage,
-    alarm_node: &Node,
-    node_tf_type: &BTreeMap<String, String>,
-    elem_to_logical: &BTreeMap<String, String>,
-) -> Option<String> {
-    let mut direct_logs = Vec::new();
-    for e in &page.topology.edges {
-        let peer = if e.from == alarm_node.id {
-            &e.to
-        } else if e.to == alarm_node.id {
-            &e.from
-        } else {
-            continue;
-        };
-        if node_tf_type.get(peer).map(String::as_str) == Some("aws_lambda_function") {
-            return elem_to_logical.get(peer).cloned();
-        }
-        if node_tf_type.get(peer).map(String::as_str) == Some("aws_cloudwatch_log_group") {
-            direct_logs.push(peer.as_str());
-        }
-    }
-    for log_id in direct_logs {
-        for e in &page.topology.edges {
-            let peer = if e.from == log_id {
-                &e.to
-            } else if e.to == log_id {
-                &e.from
-            } else {
-                continue;
-            };
-            if node_tf_type.get(peer).map(String::as_str) == Some("aws_lambda_function") {
-                return elem_to_logical.get(peer).cloned();
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn arg_val(node: &Node, keys: &[&str]) -> Option<Value> {
-    for k in keys {
-        if let Some(v) = node.iac.as_ref().and_then(|s| s.custom_args.get(*k)) {
-            return Some(v.clone());
-        }
-        if let Some(v) = node.metadata.get(*k) {
-            return Some(v.clone());
-        }
-    }
-    None
-}
-
-pub(super) fn arg_str(node: &Node, keys: &[&str]) -> Option<String> {
-    arg_val(node, keys)
-        .and_then(|v| v.as_str().map(str::to_string))
-        .filter(|s| !s.trim().is_empty())
+    wrap_cfn_resource(
+        AwsResourceKey::SsmParameter.cfn_type().unwrap_or_default(),
+        props,
+        deps,
+    )
 }

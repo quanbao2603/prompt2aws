@@ -9,7 +9,8 @@ use std::sync::{Arc, RwLock};
 use p2a_catalog::{CatalogAssetMode, CatalogRegistry};
 use p2a_export::IconAssetProvider;
 use p2a_ports::{
-    CancellationCheck, CatalogSyncPort, CatalogSyncResult, IconAssetResolverPort, PortError,
+    CancellationCheck, CatalogCacheReader, CatalogRemoteSyncer, CatalogSyncResult,
+    IconAssetResolverPort, PortError,
 };
 use p2a_schema::catalog::CatalogIconEntry;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,20 @@ use serde::{Deserialize, Serialize};
 use crate::catalog_metadata::build_catalog_metadata;
 pub use crate::catalog_metadata::{BuiltinContainerMeta, CatalogMetadataResponse};
 use crate::ApplicationError;
+
+/// Lightweight summary of catalog counts, asset mode, and content hash (`S2-2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSummaryInfo {
+    pub asset_mode: String,
+    pub offline_rendering_ready: bool,
+    pub schema_version: u32,
+    pub release_date: Option<String>,
+    pub content_hash: String,
+    pub counts: p2a_schema::catalog::CatalogCounts,
+    pub curated_services: usize,
+    pub coverage_status: String,
+    pub uncovered_services: Vec<String>,
+}
 
 /// Lightweight summary of a verified catalog sync operation (safe for JSON API / CLI responses).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +107,8 @@ impl IconAssetProvider for CatalogIconAssetProvider {
 /// path-safe SVG icon lookup, and atomic official AWS icon synchronization.
 pub struct CatalogService {
     registry: Arc<RwLock<Arc<CatalogRegistry>>>,
-    sync_port: Option<Arc<dyn CatalogSyncPort>>,
+    cache_reader: Option<Arc<dyn CatalogCacheReader>>,
+    remote_syncer: Option<Arc<dyn CatalogRemoteSyncer>>,
     icon_resolver: Arc<dyn IconAssetResolverPort>,
 }
 
@@ -102,7 +118,8 @@ impl std::fmt::Debug for CatalogService {
         f.debug_struct("CatalogService")
             .field("asset_mode", &snap.asset_mode())
             .field("total_icons", &snap.catalog().icons.len())
-            .field("has_sync_port", &self.sync_port.is_some())
+            .field("has_cache_reader", &self.cache_reader.is_some())
+            .field("has_remote_syncer", &self.remote_syncer.is_some())
             .finish()
     }
 }
@@ -110,12 +127,14 @@ impl std::fmt::Debug for CatalogService {
 impl CatalogService {
     pub fn new(
         initial: Arc<CatalogRegistry>,
-        sync_port: Option<Arc<dyn CatalogSyncPort>>,
+        cache_reader: Option<Arc<dyn CatalogCacheReader>>,
+        remote_syncer: Option<Arc<dyn CatalogRemoteSyncer>>,
         icon_resolver: Arc<dyn IconAssetResolverPort>,
     ) -> Self {
         Self {
             registry: Arc::new(RwLock::new(initial)),
-            sync_port,
+            cache_reader,
+            remote_syncer,
             icon_resolver,
         }
     }
@@ -126,13 +145,14 @@ impl CatalogService {
         Ok(Self::new(
             Arc::new(embedded),
             None,
+            None,
             Arc::new(MetadataOnlyIconResolver),
         ))
     }
 
     /// Convenience constructor wrapping an existing `CatalogRegistry` without sync or FS icons.
     pub fn with_registry(initial: Arc<CatalogRegistry>) -> Self {
-        Self::new(initial, None, Arc::new(MetadataOnlyIconResolver))
+        Self::new(initial, None, None, Arc::new(MetadataOnlyIconResolver))
     }
 
     /// Returns an atomic snapshot of the active `CatalogRegistry`.
@@ -203,7 +223,7 @@ impl CatalogService {
         CatalogIconAssetProvider::new(Arc::clone(&self.icon_resolver))
     }
 
-    /// Synchronizes official AWS Architecture Icons via `CatalogSyncPort` and atomically swaps
+    /// Synchronizes official AWS Architecture Icons via `CatalogRemoteSyncer` and atomically swaps
     /// the live `RwLock<Arc<CatalogRegistry>>` so ALL services immediately observe synced icons.
     pub fn sync_official_icons(
         &self,
@@ -212,13 +232,13 @@ impl CatalogService {
         if cancel.is_cancelled() {
             return Err(ApplicationError::Port(PortError::cancelled()));
         }
-        let Some(ref sync_port) = self.sync_port else {
+        let Some(ref remote_syncer) = self.remote_syncer else {
             return Err(ApplicationError::Port(PortError::not_supported(
                 "catalog synchronization is not configured in this runtime",
             )));
         };
 
-        let result = sync_port.sync_official_aws_icons(cancel)?;
+        let result = remote_syncer.sync_official_aws_icons(cancel)?;
         let current_rules = self.snapshot().rules().clone();
         let mode = if result.asset_mode == CatalogAssetMode::WithAssets.as_str() {
             CatalogAssetMode::WithAssets
@@ -232,12 +252,12 @@ impl CatalogService {
         Ok(summary)
     }
 
-    /// Attempts to reload a locally cached catalog via `CatalogSyncPort::load_cached_catalog`.
+    /// Attempts to reload a locally cached catalog via `CatalogCacheReader::load_cached_catalog`.
     pub fn reload_from_cache(&self) -> Result<Option<CatalogSyncSummary>, ApplicationError> {
-        let Some(ref sync_port) = self.sync_port else {
+        let Some(ref cache_reader) = self.cache_reader else {
             return Ok(None);
         };
-        let Some(result) = sync_port.load_cached_catalog()? else {
+        let Some(result) = cache_reader.load_cached_catalog()? else {
             return Ok(None);
         };
         let current_rules = self.snapshot().rules().clone();
@@ -259,5 +279,23 @@ impl CatalogService {
     pub fn metadata(&self) -> CatalogMetadataResponse {
         let snap = self.snapshot();
         build_catalog_metadata(&snap)
+    }
+
+    /// Returns lightweight catalog asset mode, SHA-256 content hash, counts, and curated rule count.
+    pub fn summary(&self) -> CatalogSummaryInfo {
+        let snap = self.snapshot();
+        let c = snap.catalog();
+        let uncovered_services = p2a_catalog::compute_uncovered_services(c, snap.rules());
+        CatalogSummaryInfo {
+            asset_mode: snap.asset_mode().as_str().to_string(),
+            offline_rendering_ready: snap.asset_mode().supports_offline_rendering(),
+            schema_version: c.schema_version,
+            release_date: c.source.release_date.clone(),
+            content_hash: c.content_hash.clone(),
+            counts: c.counts.clone(),
+            curated_services: snap.rules().services.len(),
+            coverage_status: format!("{:?}", snap.coverage_status()),
+            uncovered_services,
+        }
     }
 }

@@ -2,11 +2,11 @@
 
 use p2a_ports::{
     ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort, EntropySourcePort,
-    PortError,
+    PortError, VerifyApprovalTokenRequest,
 };
 use p2a_security_core::{
     constant_time_eq, hmac_sha256, sanitize_untrusted_context, security_error_codes,
-    ApprovalTokenGuard, Redactor, SecretString, SecurityError,
+    ApprovalTokenGuard, ApprovalVerificationRequest, Redactor, SecretString, SecurityError,
 };
 
 #[test]
@@ -91,31 +91,31 @@ fn approval_token_guard_pure_sign_verify_replay_and_nonce_eviction() {
 
     assert!(verifier.sign_token(&mut tok1).is_ok());
     assert!(verifier
-        .verify_and_consume(
-            &tok1,
-            "prop_core_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_core_1",
-            2,
-            "sha256:core_fp",
-            500,
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok1,
+            expected_proposal_id: "prop_core_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_core_1",
+            expected_revision: 2,
+            expected_fingerprint: "sha256:core_fp",
+            now_epoch_secs: 500,
+        })
         .is_ok());
     assert_eq!(guard.consumed_nonce_count(), 1);
 
     // Replay rejected.
     assert!(verifier
-        .verify_and_consume(
-            &tok1,
-            "prop_core_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_core_1",
-            2,
-            "sha256:core_fp",
-            501,
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok1,
+            expected_proposal_id: "prop_core_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_core_1",
+            expected_revision: 2,
+            expected_fingerprint: "sha256:core_fp",
+            now_epoch_secs: 501,
+        })
         .is_err());
 
     // Subsequent verification after tok1 expiry evicts tok1's nonce.
@@ -126,16 +126,16 @@ fn approval_token_guard_pure_sign_verify_replay_and_nonce_eviction() {
     tok2.signature = None;
     assert!(verifier.sign_token(&mut tok2).is_ok());
     assert!(verifier
-        .verify_and_consume(
-            &tok2,
-            "prop_core_1",
-            ApprovalAction::CommitAiProposal,
-            &actor,
-            "doc_core_1",
-            2,
-            "sha256:core_fp",
-            1_000,
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &tok2,
+            expected_proposal_id: "prop_core_1",
+            expected_action: ApprovalAction::CommitAiProposal,
+            expected_actor: &actor,
+            expected_doc_id: "doc_core_1",
+            expected_revision: 2,
+            expected_fingerprint: "sha256:core_fp",
+            now_epoch_secs: 1_000,
+        })
         .is_ok());
     assert_eq!(guard.consumed_nonce_count(), 1);
 }
@@ -244,16 +244,16 @@ fn approval_token_guard_returns_typed_security_errors_with_codes() {
         signature: None,
     };
 
-    let missing_sig = guard.verify_and_consume(
-        &tok,
-        "prop_err_1",
-        ApprovalAction::CommitAiProposal.as_str(),
-        &actor,
-        "doc_err_1",
-        1,
-        "sha256:fp_err",
-        1_000,
-    );
+    let missing_sig = guard.verify_and_consume_request(&ApprovalVerificationRequest {
+        token: &tok,
+        proposal_id: "prop_err_1",
+        action: ApprovalAction::CommitAiProposal.as_str(),
+        actor: &actor,
+        document_id: "doc_err_1",
+        expected_revision: 1,
+        topology_fingerprint: "sha256:fp_err",
+        now_epoch_secs: 1_000,
+    });
     assert_eq!(
         missing_sig.err().map(|e| (e.code(), e.is_retryable())),
         Some((security_error_codes::APPROVAL_TOKEN_INVALID, false))
@@ -261,28 +261,28 @@ fn approval_token_guard_returns_typed_security_errors_with_codes() {
 
     guard.sign(&mut tok);
     assert!(guard
-        .verify_and_consume(
-            &tok,
-            "prop_err_1",
-            ApprovalAction::CommitAiProposal.as_str(),
-            &actor,
-            "doc_err_1",
-            1,
-            "sha256:fp_err",
-            1_000,
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &tok,
+            proposal_id: "prop_err_1",
+            action: ApprovalAction::CommitAiProposal.as_str(),
+            actor: &actor,
+            document_id: "doc_err_1",
+            expected_revision: 1,
+            topology_fingerprint: "sha256:fp_err",
+            now_epoch_secs: 1_000,
+        })
         .is_ok());
 
-    let replay_err = guard.verify_and_consume(
-        &tok,
-        "prop_err_1",
-        ApprovalAction::CommitAiProposal.as_str(),
-        &actor,
-        "doc_err_1",
-        1,
-        "sha256:fp_err",
-        1_001,
-    );
+    let replay_err = guard.verify_and_consume_request(&ApprovalVerificationRequest {
+        token: &tok,
+        proposal_id: "prop_err_1",
+        action: ApprovalAction::CommitAiProposal.as_str(),
+        actor: &actor,
+        document_id: "doc_err_1",
+        expected_revision: 1,
+        topology_fingerprint: "sha256:fp_err",
+        now_epoch_secs: 1_001,
+    });
     assert_eq!(
         replay_err.err().map(|e| (e.code(), e.is_retryable())),
         Some((security_error_codes::APPROVAL_TOKEN_REPLAY, false))
@@ -323,15 +323,15 @@ fn approval_token_guard_from_entropy_hard_fails_when_entropy_unavailable() {
     };
     deterministic.sign(&mut tok);
     assert!(deterministic
-        .verify_and_consume(
-            &tok,
-            "prop_det",
-            ApprovalAction::CommitAiProposal.as_str(),
-            &actor,
-            "doc_det",
-            1,
-            "sha256:det",
-            1_000,
-        )
+        .verify_and_consume_request(&ApprovalVerificationRequest {
+            token: &tok,
+            proposal_id: "prop_det",
+            action: ApprovalAction::CommitAiProposal.as_str(),
+            actor: &actor,
+            document_id: "doc_det",
+            expected_revision: 1,
+            topology_fingerprint: "sha256:det",
+            now_epoch_secs: 1_000,
+        })
         .is_ok());
 }

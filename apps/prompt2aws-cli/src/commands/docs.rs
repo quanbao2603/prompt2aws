@@ -17,7 +17,7 @@ use crate::commands::docs_show::{
     run_docs_list_paged, run_docs_reset_sample, run_docs_show, DocsResetSampleArgs, DocsShowArgs,
 };
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliWorkspaceReadAccess as _};
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum DocPullFormat {
@@ -295,9 +295,10 @@ fn run_create(
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let out = runtime
-        .services
+        .services()
+        .document_commands()
         .create_from_sample_create_only(
             CreateFromSampleRequest {
                 sample_id: sample,
@@ -331,17 +332,20 @@ fn run_pull(
     yes: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    let approved_out = match out.as_deref() {
-        Some(path) => Some(ro.prepare_output_file(path, yes, false, "pull document")?),
-        None => None,
+    let ro = composition::build_read_only_runtime(global)?;
+    let output_writer = out
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
+    let approved_out = match (output_writer.as_ref(), out.as_deref()) {
+        (Some(w), Some(path)) => Some(w.prepare_output_file(path, yes, false, "pull document")?),
+        _ => None,
     };
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let doc = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -350,11 +354,11 @@ fn run_pull(
         DocPullFormat::Json => to_canonical_json(&doc),
     }
     .map_err(|err| CliFailure::runtime(err.to_string()))?;
-    match approved_out.as_deref() {
-        Some(path) => {
-            ro.write_file_atomic(path, rendered.as_bytes())?;
+    match (output_writer.as_ref(), approved_out.as_deref()) {
+        (Some(w), Some(path)) => {
+            w.write_file_atomic(path, rendered.as_bytes())?;
         }
-        None => print!("{rendered}"),
+        _ => print!("{rendered}"),
     }
     Ok(())
 }
@@ -366,17 +370,11 @@ fn run_duplicate(
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let out = runtime
-        .services
-        .samples
-        .save_document_copy(
-            &runtime.services.workspace(),
-            &id,
-            title.as_deref(),
-            &ApprovalActor::CliUser,
-            now,
-        )
+        .services()
+        .document_commands()
+        .save_document_copy(&id, title.as_deref(), &ApprovalActor::CliUser, now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     if json {
         let pretty = serde_json::to_string_pretty(&serde_json::json!({

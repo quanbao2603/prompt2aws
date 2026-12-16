@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
 use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 
-use crate::long_spec::{
+use crate::spec::{
     analyze_spec, extract_ngrams, match_bilingual_aws_services, select_section_spread_hints,
     tokenize_unicode_words,
 };

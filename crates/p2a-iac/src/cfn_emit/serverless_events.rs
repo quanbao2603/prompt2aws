@@ -4,8 +4,9 @@ use p2a_schema::{ArchitecturePage, Node};
 use serde_json::{json, Map, Value};
 
 use super::resources::wrap_cfn_resource;
-use super::serverless_observability::{arg_str, arg_val};
+use crate::descriptors::AwsResourceKey;
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{has_alarm_trigger_evidence, node_str_arg_raw, node_val_arg};
 use crate::types::IacWarning;
 
 pub(super) fn build_event_rule(
@@ -17,29 +18,29 @@ pub(super) fn build_event_rule(
     warnings: &mut Vec<IacWarning>,
 ) -> Value {
     let mut props = Map::new();
-    if let Some(name) = arg_str(node, &["name", "Name", "rule_name"]) {
+    if let Some(name) = node_str_arg_raw(node, &["name", "Name", "rule_name"]) {
         props.insert("Name".to_string(), json!(redact_untrusted_text(&name)));
     }
-    if let Some(desc) = arg_str(node, &["description", "Description"]) {
+    if let Some(desc) = node_str_arg_raw(node, &["description", "Description"]) {
         props.insert(
             "Description".to_string(),
             json!(redact_untrusted_text(&desc)),
         );
     }
-    if let Some(bus) = arg_str(node, &["event_bus_name", "EventBusName"]) {
+    if let Some(bus) = node_str_arg_raw(node, &["event_bus_name", "EventBusName"]) {
         props.insert(
             "EventBusName".to_string(),
             json!(redact_untrusted_text(&bus)),
         );
     }
-    let sched = arg_str(node, &["schedule_expression", "ScheduleExpression"]);
+    let sched = node_str_arg_raw(node, &["schedule_expression", "ScheduleExpression"]);
     if let Some(ref s) = sched {
         props.insert(
             "ScheduleExpression".to_string(),
             json!(redact_untrusted_text(s)),
         );
     }
-    if let Some(pat) = arg_val(node, &["event_pattern", "EventPattern"]) {
+    if let Some(pat) = node_val_arg(node, &["event_pattern", "EventPattern"]) {
         props.insert("EventPattern".to_string(), pat);
     } else if has_alarm_trigger_evidence(page, node) {
         props.insert(
@@ -108,7 +109,11 @@ pub(super) fn build_event_rule(
         props.insert("Targets".to_string(), Value::Array(targets));
     }
     let _ = lid;
-    wrap_cfn_resource("AWS::Events::Rule", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::EventRule.cfn_type().unwrap_or_default(),
+        props,
+        deps,
+    )
 }
 
 fn attach_cfn_retry_and_dlq(
@@ -123,7 +128,9 @@ fn attach_cfn_retry_and_dlq(
                 .or_else(|| rp.get("maximum_event_age_in_seconds"))
         })
         .and_then(Value::as_u64)
-        .or_else(|| arg_val(rule_node, &["maximum_event_age_in_seconds"]).and_then(|v| v.as_u64()));
+        .or_else(|| {
+            node_val_arg(rule_node, &["maximum_event_age_in_seconds"]).and_then(|v| v.as_u64())
+        });
     let max_retries = matched
         .and_then(|t| t.get("RetryPolicy").or_else(|| t.get("retry_policy")))
         .and_then(|rp| {
@@ -131,7 +138,7 @@ fn attach_cfn_retry_and_dlq(
                 .or_else(|| rp.get("maximum_retry_attempts"))
         })
         .and_then(Value::as_u64)
-        .or_else(|| arg_val(rule_node, &["maximum_retry_attempts"]).and_then(|v| v.as_u64()));
+        .or_else(|| node_val_arg(rule_node, &["maximum_retry_attempts"]).and_then(|v| v.as_u64()));
     if max_age.is_some() || max_retries.is_some() {
         let mut rp = Map::new();
         if let Some(age) = max_age {
@@ -150,40 +157,11 @@ fn attach_cfn_retry_and_dlq(
         .and_then(|d| d.get("Arn").or_else(|| d.get("arn")))
         .and_then(Value::as_str)
         .map(str::to_string)
-        .or_else(|| arg_str(rule_node, &["dlq_arn", "dead_letter_arn"]));
+        .or_else(|| node_str_arg_raw(rule_node, &["dlq_arn", "dead_letter_arn"]));
     if let Some(arn) = dlq {
         target_obj.insert(
             "DeadLetterConfig".to_string(),
             json!({ "Arn": redact_untrusted_text(&arn) }),
         );
     }
-}
-
-fn has_alarm_trigger_evidence(page: &ArchitecturePage, rule_node: &Node) -> bool {
-    let text = format!(
-        "{} {}",
-        rule_node.label.to_ascii_lowercase(),
-        rule_node
-            .subtitle
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    );
-    if text.contains("alarm") {
-        return true;
-    }
-    page.topology.edges.iter().any(|e| {
-        e.to == rule_node.id
-            && (e
-                .label
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .contains("alarm")
-                || e.description
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .contains("alarm"))
-    })
 }

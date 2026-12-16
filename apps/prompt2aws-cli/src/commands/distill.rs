@@ -11,11 +11,13 @@ use p2a_application::DistillSpecRequest;
 use p2a_ports::{ApprovalActor, CancellationCheck};
 
 use crate::commands::ai::AiProviderArg;
-use crate::commands::ai_long_spec::{resolve_cli_prompt, resolve_provider_opts};
+use crate::commands::ai_long_spec::{
+    resolve_cli_prompt, resolve_provider_opts, CliProviderResolveRequest,
+};
 use crate::commands::models::ReasoningEffortArg;
 use crate::commands::progress::{run_cancellable_async, StderrProgressSink};
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliReadAccess as _};
 
 #[derive(Debug, Args)]
 pub struct DistillArgs {
@@ -67,26 +69,30 @@ pub fn run_distill(
     global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
-    let approved_out = match args.out.as_deref() {
-        Some(path) => Some(runtime.prepare_output_file(
-            path,
-            args.yes,
-            false,
-            "write distilled specification",
-        )?),
-        None => None,
+    let runtime = composition::build_read_only_runtime(global)?;
+    let output_writer = args
+        .out
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
+    let approved_out = match (output_writer.as_ref(), args.out.as_deref()) {
+        (Some(w), Some(path)) => {
+            Some(w.prepare_output_file(path, args.yes, false, "write distilled specification")?)
+        }
+        _ => None,
     };
 
     let resolved_prompt = resolve_cli_prompt(args.prompt, args.prompt_file.as_deref())?;
     let resolved = resolve_provider_opts(
         &runtime,
-        args.profile,
-        args.provider,
-        args.model,
-        args.ollama_endpoint,
-        args.base_url,
-        args.region,
+        CliProviderResolveRequest {
+            profile: args.profile,
+            provider: args.provider,
+            model: args.model,
+            ollama_endpoint: args.ollama_endpoint,
+            base_url: args.base_url,
+            region: args.region,
+        },
     )?;
 
     let now = unix_now_secs();
@@ -105,24 +111,25 @@ pub fn run_distill(
 
     let progress = StderrProgressSink::new(runtime.is_quiet());
     let (resp, _, _) = run_cancellable_async(tokio_rt, args.deadline_ms, |cancel| {
-        let services = &runtime.services;
+        let rt_ref = &runtime;
         let provider = resolved.provider.as_ref();
         let req_ref = &req;
         let progress_ref = &progress;
         async move {
             let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-            services
+            rt_ref
+                .read_services()
                 .distill_spec_with_progress(provider, req_ref, cancel_ref, progress_ref)
                 .await
         }
     })?;
 
-    if let Some(target) = approved_out.as_deref() {
+    if let (Some(w), Some(target)) = (output_writer.as_ref(), approved_out.as_deref()) {
         let mut content = resp.brief_markdown.clone();
         if !content.ends_with('\n') {
             content.push('\n');
         }
-        runtime.write_file_atomic(target, content.as_bytes())?;
+        w.write_file_atomic(target, content.as_bytes())?;
     }
 
     if args.json {

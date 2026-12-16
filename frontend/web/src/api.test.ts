@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAiApi } from "./api/aiApi";
 import { triggerArtifactDownload } from "./api/artifactDownload";
-import { ApiClientError, LocalCanvasApiClient } from "./api/client";
+import { ApiClientError, createLocalCanvasApiClient, LocalCanvasApiClient } from "./api/client";
 import { createDocumentApi } from "./api/documentApi";
 import { createGovernanceApi } from "./api/governanceApi";
 import {
@@ -128,11 +128,15 @@ describe("prompt2aws-web thin client & security invariants", () => {
       "http://127.0.0.1:47831/api/v1/documents/doc_1/commands/auto-layout"
     );
 
-    const raw = client as unknown as Record<string, unknown>;
-    expect(raw.getByokStatus).toBeUndefined();
-    expect(raw.setByokKey).toBeUndefined();
-    expect(raw.testByokProvider).toBeUndefined();
-    expect(raw.clearIconCache).toBeUndefined();
+    const aiPort = (await client.getAiPort()) as unknown as Record<string, unknown>;
+    expect(aiPort.getByokStatus).toBeUndefined();
+    expect(aiPort.setByokKey).toBeUndefined();
+    expect(aiPort.testByokProvider).toBeUndefined();
+    const catalogPort = client.getCatalogPort() as unknown as Record<string, unknown>;
+    expect(catalogPort.clearIconCache).toBeUndefined();
+    await expect(
+      (client as unknown as Record<string, () => Promise<unknown>>).getByokStatus()
+    ).rejects.toThrow(TypeError);
   });
 
   it("aligns timeout constants (CRUD=15s, Simulation=30s, Discovery=135s, AI=360s) per WL-1", async () => {
@@ -143,10 +147,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
     expect(LONG_TIMEOUT_MS).toBe(AI_REQUEST_TIMEOUT_MS);
 
     const requestJson = vi.fn().mockResolvedValue({});
-    const mockTransport = {
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
-    };
+    const mockTransport = { requestJson };
     const aiApi = createAiApi(mockTransport);
     const workbenchApi = createWorkbenchApi(mockTransport);
 
@@ -180,10 +181,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       credential_source: "shared_credentials_file",
       redacted_status: "ok"
     });
-    const workbenchApi = createWorkbenchApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
-    });
+    const workbenchApi = createWorkbenchApi({ requestJson });
 
     const targets = await workbenchApi.getDiscoveryTargets();
     expect(targets.aws_profiles).toEqual(["p2a-readonly"]);
@@ -225,10 +223,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       },
       models: []
     });
-    const aiApi = createAiApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
-    });
+    const aiApi = createAiApi({ requestJson });
 
     const saved = await aiApi.saveSessionModel({
       id: "m_kr_1",
@@ -338,10 +333,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       answer_markdown: "# Architecture\n- ALB routes to ECS",
       prompt_redactions: 0
     });
-    const aiApi = createAiApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
-    });
+    const aiApi = createAiApi({ requestJson });
     const controller = new AbortController();
 
     const res = await aiApi.askAiQuestion("doc/1", "How does traffic flow?", {
@@ -381,7 +373,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
     expect(findDropTargetContainer({ x: 700, y: 500, w: 64, h: 64 }, containers)).toBeNull();
 
     const requestJson = vi.fn().mockResolvedValue({ document: {}, layouts: [], summary: {} });
-    const docApi = createDocumentApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+    const docApi = createDocumentApi({ requestJson });
     await docApi.moveNodeParentAtomic("doc 1", {
       expected_document_revision: 4,
       page_id: "page_1",
@@ -409,7 +401,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       files: [{ rel_path: "infra/main.tf", size_bytes: 128, extension: "tf" }],
       outcome: { direction: "iac_to_diagram", written_files: [] }
     });
-    const transport = { requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) };
+    const transport = { requestJson };
     const wbApi = createWorkbenchApi(transport);
     const govApi = createGovernanceApi(transport);
 
@@ -541,10 +533,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
         }
       });
 
-    const docApi = createDocumentApi({
-      requestJson,
-      fetchIconDataUrl: vi.fn().mockResolvedValue(null)
-    });
+    const docApi = createDocumentApi({ requestJson });
 
     await docApi.saveCopy("doc_1", "Copy Title");
     expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/documents/doc_1/save-copy", {
@@ -571,7 +560,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
 
   it("calls MCP proposal list/preview/decide endpoints and forwards WAL SSE events cleanly (WLP-3)", async () => {
     const requestJson = vi.fn().mockResolvedValue({});
-    const wbApi = createWorkbenchApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+    const wbApi = createWorkbenchApi({ requestJson });
 
     await wbApi.listMcpProposals("doc_1");
     expect(requestJson).toHaveBeenNthCalledWith(1, "/api/v1/documents/doc_1/mcp-proposals", {
@@ -724,7 +713,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       page_layouts: [],
       layout_unavailable_reason: "Validation blocked layout"
     });
-    const govApi = createGovernanceApi({ requestJson, fetchIconDataUrl: vi.fn() });
+    const govApi = createGovernanceApi({ requestJson });
     const iacRes = await govApi.importIacPreview({
       source_kind: "terraform",
       source_id: "main",
@@ -757,7 +746,7 @@ describe("prompt2aws-web thin client & security invariants", () => {
       storage_mode: "memory",
       session_storage_mode: "memory"
     });
-    const aiApi = createAiApi({ requestJson, fetchIconDataUrl: vi.fn().mockResolvedValue(null) });
+    const aiApi = createAiApi({ requestJson });
 
     await aiApi.getSessionByokStatus();
     await aiApi.setSessionByok("openai", "sk-session-test");
@@ -775,5 +764,88 @@ describe("prompt2aws-web thin client & security invariants", () => {
     expect(requestJson).toHaveBeenNthCalledWith(3, "/api/v1/session/byok/openai", {
       method: "DELETE"
     });
+  });
+
+  it("injects segregated { json, binary, events } transports into LocalCanvasApiClient without HttpTransport and exposes lazy domain port getters (S1-4)", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const requestJson = vi.fn().mockResolvedValue({ status: "ok", network_state: "local-only", models: [] });
+    const requestArrayBuffer = vi.fn().mockResolvedValue(new Uint8Array([0x50, 0x4b]).buffer);
+    const unsubSpy = vi.fn();
+    const subscribeEvents = vi.fn(() => unsubSpy);
+    const fetchIconDataUrl = vi.fn().mockResolvedValue("data:image/svg+xml;utf8,<svg/>");
+
+    const client = new LocalCanvasApiClient({
+      json: { requestJson },
+      binary: { requestArrayBuffer },
+      events: { subscribeEvents },
+      icons: { fetchIconDataUrl }
+    });
+
+    await client.getHealth();
+    expect(requestJson).toHaveBeenCalledWith("/api/v1/health");
+
+    const blob = await client.exportBundle("doc_inj", { format: "svg_zip" });
+    expect(blob).toBeInstanceOf(Blob);
+    expect(requestArrayBuffer).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/documents/doc_inj/export-bundle",
+      expect.objectContaining({ method: "POST" })
+    );
+
+    const iacZip = await client.downloadIacBundleZip("doc_inj", "terraform");
+    expect(iacZip).toBeInstanceOf(Blob);
+    expect(requestArrayBuffer).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/documents/doc_inj/iac/bundle.zip",
+      expect.objectContaining({ timeoutMs: DISCOVERY_TIMEOUT_MS })
+    );
+
+    const unsub = client.subscribeEvents(vi.fn());
+    expect(subscribeEvents).toHaveBeenCalledTimes(1);
+    unsub();
+    expect(unsubSpy).toHaveBeenCalledTimes(1);
+
+    expect(await client.fetchIconDataUrl("icons/s3.svg")).toBe("data:image/svg+xml;utf8,<svg/>");
+
+    // Lazy domain port getters memoize each port instance without hitting fetch.
+    const [aiA, aiB, docWrite, gov, wb, doc] = await Promise.all([
+      client.getAiPort(),
+      client.getAiPort(),
+      client.getDocumentWritePort(),
+      client.getGovernancePort(),
+      client.getWorkbenchPort(),
+      client.getDocumentPort()
+    ]);
+    expect(aiA).toBe(aiB);
+    expect(typeof docWrite.exportBundle).toBe("function");
+    expect(typeof gov.listWorkspaceWaivers).toBe("function");
+    expect(typeof wb.downloadIacBundleZip).toBe("function");
+    expect(typeof doc.getHealth).toBe("function");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("throws typed ApiClientError(501, TRANSPORT_BINARY_UNSUPPORTED) consistently across documentWriteApi and workbenchApi when binary transport is absent (S1-4)", async () => {
+    const requestJson = vi.fn();
+    const docApi = createDocumentApi({ requestJson });
+    const wbApi = createWorkbenchApi({ requestJson });
+    const clientNoBinary = createLocalCanvasApiClient({
+      json: { requestJson },
+      events: { subscribeEvents: vi.fn(() => () => undefined) }
+    });
+
+    for (const call of [
+      () => docApi.exportBundle("doc_1"),
+      () => wbApi.downloadIacBundleZip("doc_1"),
+      () => clientNoBinary.exportBundle("doc_1"),
+      () => clientNoBinary.downloadIacBundleZip("doc_1")
+    ]) {
+      await expect(call()).rejects.toMatchObject({
+        name: "ApiClientError",
+        status: 501,
+        code: "TRANSPORT_BINARY_UNSUPPORTED"
+      } satisfies Partial<ApiClientError>);
+    }
   });
 });

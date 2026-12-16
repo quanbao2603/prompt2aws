@@ -1,4 +1,6 @@
-export const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+import { ALLOWED_IMPORT_EXTS, MAX_IMPORT_BYTES } from "../api/limits";
+
+export { ALLOWED_IMPORT_EXTS, MAX_IMPORT_BYTES };
 
 export type ImportFileKind =
   | "p2a_canonical"

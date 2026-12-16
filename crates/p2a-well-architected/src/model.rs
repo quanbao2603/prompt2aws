@@ -20,6 +20,16 @@ pub enum WellArchitectedPillar {
 }
 
 impl WellArchitectedPillar {
+    /// Canonical evaluation and reporting order of all 6 AWS Well-Architected pillars.
+    pub const ALL: [Self; 6] = [
+        Self::OperationalExcellence,
+        Self::Security,
+        Self::Reliability,
+        Self::PerformanceEfficiency,
+        Self::CostOptimization,
+        Self::Sustainability,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::OperationalExcellence => "operational_excellence",

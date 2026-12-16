@@ -1,428 +1,193 @@
 //! Single Composition Root bridge for `prompt2aws-cli` (`AGENTS.md` §16.0, `P0-6`, `P1-7`).
 //!
-//! ONLY this module imports `p2a_infrastructure::AppContainer`. All CLI commands receive
-//! `Arc<AppServices>` and never import concrete outbound adapters or persistence directly.
+//! ONLY this module imports `p2a_infrastructure::AppContainer`.
+//! Exposes compile-time separated [`ComputeCliRuntime`], [`ReadOnlyCliRuntime`],
+//! [`WritableCliRuntime`], and explicit [`CliOutputWriter`] (`S1-5`).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use p2a_application::AppServices;
+pub(crate) use p2a_infrastructure::{
+    default_icon_cache_dir, log_redacted_stderr as redacted_stderr_logger,
+};
 use p2a_infrastructure::{
-    default_icon_cache_dir, log_redacted_stderr, write_staged_catalog, AppContainer,
-    AppContainerConfig, P2aConfig, ReadExistingContainer, ReadExistingDbState,
-    WorkspaceProjectStore, CURRENT_DB_MIGRATION_VERSION, GENERATED_CATALOG_FILENAME,
-};
-use prompt2aws_mcp::{ExportWriteFn, ToolProfile, ToolToolset};
-use prompt2aws_server::cli_args::ServerArgs;
-use prompt2aws_server::WorkspaceBytesWriteFn;
-
-use crate::commands::multicall::{execute_mcp_session, execute_serve_session};
-use crate::commands::output::{
-    preflight_output_path, validate_and_confirm_output, OutputTargetKind,
-};
-use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition_opts::resolve_runtime_paths;
-pub use crate::composition_opts::{CliDbState, CliRuntimeMode, CliRuntimeOptions};
-use crate::composition_profiles::sync_icons_with_writer;
-pub use crate::composition_profiles::{official_aws_icons_page_url, LocalArchiveSyncSummary};
-use crate::composition_ws_fs::{
-    canonical_workspace_path, prepare_output_store_parent, read_regular_file_bounded,
-    read_workspace_rel_bounded, remove_workspace_rel_if_exists, user_cli_config_candidates,
-    validate_workspace_relative_str,
+    AppContainer, AppContainerConfig, P2aConfig, ReadExistingContainer, ReadExistingDbState,
+    WorkspaceBytesWriter, CURRENT_DB_MIGRATION_VERSION,
 };
 
-impl From<&ReadExistingDbState> for CliDbState {
-    fn from(state: &ReadExistingDbState) -> Self {
-        match state {
-            ReadExistingDbState::Ready { version } => Self::Ready { version: *version },
-            ReadExistingDbState::NotInitialized => Self::NotInitialized,
-            ReadExistingDbState::MigrationRequired { current, expected } => {
-                Self::MigrationRequired {
-                    current: *current,
-                    expected: *expected,
-                }
-            }
-            ReadExistingDbState::FutureMigration { current, expected } => Self::FutureMigration {
-                current: *current,
-                expected: *expected,
-            },
-        }
-    }
-}
+use crate::commands::CliFailure;
+pub use crate::composition_access::CliReadAccess;
+pub(crate) use crate::composition_opts::build_workspace_inspect_runtime;
+pub use crate::composition_opts::{
+    build_auth_read_runtime, build_auth_write_runtime, build_compute_runtime,
+    build_compute_runtime_with_iac, build_icon_status_runtime, build_icon_sync_runtime,
+    build_read_only_runtime, build_writable_runtime, CliDbState,
+};
+use crate::composition_opts::{CliDbMeta, CliRuntimeMeta, CliRuntimeOptions, ResolvedCliPaths};
+pub use crate::composition_profiles::{
+    official_aws_icons_page_url, resolve_default_icon_cache_dir,
+};
+pub use crate::composition_writer::{build_output_writer, CliOutputWriter};
+pub use crate::composition_ws_access::CliWorkspaceReadAccess;
 
+/// Stateless / in-memory compute CLI runtime (zero write methods, zero write container backing).
 #[derive(Debug)]
-enum RuntimeBacking {
-    Writable(#[allow(dead_code)] AppContainer),
-    ReadExisting(#[allow(dead_code)] ReadExistingContainer),
+pub struct ComputeCliRuntime {
+    services: Arc<AppServices>,
+    _backing: ReadExistingContainer,
+    meta: CliRuntimeMeta,
 }
 
-/// Constructed CLI runtime exposing `Arc<AppServices>` and atomic output writers.
+/// Zero-write read-existing workspace & DB CLI runtime (zero write methods, zero `AppContainer`).
 #[derive(Debug)]
-pub struct CliRuntime {
-    pub services: Arc<AppServices>,
-    #[allow(dead_code)]
-    backing: RuntimeBacking,
-    catalog_origin: String,
-    #[allow(dead_code)]
-    db_state: CliDbState,
-    cwd: PathBuf,
-    workspace_dir: PathBuf,
-    #[allow(dead_code)]
-    db_path: PathBuf,
-    quiet: bool,
-    #[allow(dead_code)]
-    mode: CliRuntimeMode,
+pub struct ReadOnlyCliRuntime {
+    services: Arc<AppServices>,
+    _backing: ReadExistingContainer,
+    meta: CliRuntimeMeta,
+    db: CliDbMeta,
 }
 
-impl CliRuntime {
-    pub fn catalog_origin(&self) -> &str {
-        &self.catalog_origin
-    }
-    pub fn is_quiet(&self) -> bool {
-        self.quiet
-    }
-    #[allow(dead_code)]
-    pub fn db_state(&self) -> &CliDbState {
-        &self.db_state
-    }
-    #[allow(dead_code)]
-    pub fn is_db_ready(&self) -> bool {
-        matches!(self.db_state, CliDbState::Ready { .. })
-    }
-    #[allow(dead_code)]
-    pub fn workspace_dir(&self) -> &Path {
-        &self.workspace_dir
-    }
-    #[allow(dead_code)]
-    pub fn db_path(&self) -> &Path {
-        &self.db_path
+/// Full writable workspace DB, workspace FS, keyring, and catalog-sync CLI runtime.
+#[derive(Debug)]
+pub struct WritableCliRuntime {
+    services: Arc<AppServices>,
+    _backing: AppContainer,
+    output_writer: CliOutputWriter,
+    meta: CliRuntimeMeta,
+    db: CliDbMeta,
+}
+
+crate::composition_access::impl_cli_read_access!(
+    ComputeCliRuntime, ReadOnlyCliRuntime, WritableCliRuntime; services, meta
+);
+crate::composition_ws_access::impl_cli_workspace_read_access!(
+    ReadOnlyCliRuntime, WritableCliRuntime; services, db
+);
+
+impl WritableCliRuntime {
+    pub fn services(&self) -> &Arc<AppServices> {
+        &self.services
     }
 
-    pub fn canonical_workspace_dir(&self) -> Result<PathBuf, CliFailure> {
-        canonical_workspace_path(&self.cwd, &self.workspace_dir)
+    pub fn output_writer(&self) -> &CliOutputWriter {
+        &self.output_writer
     }
 
-    pub fn read_workspace_rel_bounded(
-        &self,
-        rel_path: &str,
-        max_bytes: usize,
-        label: &str,
-    ) -> Result<Option<String>, CliFailure> {
-        read_workspace_rel_bounded(&self.cwd, &self.workspace_dir, rel_path, max_bytes, label)
-    }
-
-    pub fn read_first_user_config_bounded(
-        &self,
-        max_bytes: usize,
-    ) -> Result<Option<(PathBuf, String)>, CliFailure> {
-        for cand in user_cli_config_candidates() {
-            if let Some(raw) =
-                read_regular_file_bounded(&self.cwd, &cand, max_bytes, "user CLI config")?
-            {
-                return Ok(Some((cand, raw)));
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn write_workspace_cli_config(
-        &self,
-        rel_path: &str,
-        bytes: &[u8],
-    ) -> Result<PathBuf, CliFailure> {
-        let clean_rel = validate_workspace_relative_str(rel_path, "CLI config")?;
-        let target = self.workspace_dir.join(clean_rel);
-        self.write_file_atomic(&target, bytes)
-    }
-
-    pub fn remove_workspace_cli_config(&self, rel_path: &str) -> Result<bool, CliFailure> {
-        remove_workspace_rel_if_exists(&self.cwd, &self.workspace_dir, rel_path, "CLI config")
-    }
-
-    pub fn preflight_output_file(&self, target: &Path) -> Result<PathBuf, CliFailure> {
-        preflight_output_path(target, &self.cwd, OutputTargetKind::File)
-    }
-
-    pub fn preflight_output_dir(&self, target: &Path) -> Result<PathBuf, CliFailure> {
-        preflight_output_path(target, &self.cwd, OutputTargetKind::Directory)
-    }
-
-    pub fn write_workspace_rel_guarded(
-        &self,
-        rel_path: &str,
-        bytes: &[u8],
-        yes: bool,
-        always_confirm: bool,
-        action_desc: &str,
-    ) -> Result<PathBuf, CliFailure> {
-        let clean_rel = validate_workspace_relative_str(rel_path, action_desc)?;
-        let target = self.workspace_dir.join(clean_rel);
-        self.write_file_guarded(&target, bytes, yes, always_confirm, action_desc)
-    }
-
-    pub fn prepare_output_file(
-        &self,
-        target: &Path,
-        yes: bool,
-        always_confirm: bool,
-        action_desc: &str,
-    ) -> Result<PathBuf, CliFailure> {
-        validate_and_confirm_output(
-            target,
-            &self.cwd,
-            &self.workspace_dir,
-            OutputTargetKind::File,
-            yes,
-            always_confirm,
-            action_desc,
+    pub(crate) fn into_multicall_parts(self) -> (Arc<AppServices>, PathBuf, WorkspaceBytesWriter) {
+        (
+            self.services,
+            self._backing.workspace_root().to_path_buf(),
+            self._backing.workspace_bytes_writer(),
         )
     }
+}
 
-    pub fn prepare_output_dir(
-        &self,
-        target: &Path,
-        yes: bool,
-        always_confirm: bool,
-        action_desc: &str,
-    ) -> Result<PathBuf, CliFailure> {
-        validate_and_confirm_output(
-            target,
-            &self.cwd,
-            &self.workspace_dir,
-            OutputTargetKind::Directory,
-            yes,
-            always_confirm,
-            action_desc,
-        )
-    }
+pub(crate) fn infra_write_bytes(
+    parent: &Path,
+    rel: &Path,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    AppContainer::write_scoped_bytes_atomic(parent, rel, bytes).map_err(|e| e.to_string())
+}
 
-    fn resolve_output_store_and_rel(
-        &self,
-        target: &Path,
-    ) -> Result<(WorkspaceProjectStore, PathBuf), CliFailure> {
-        let (canon_parent, rel) = prepare_output_store_parent(&self.cwd, target)?;
-        let scoped = WorkspaceProjectStore::new(&canon_parent).map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed opening output store '{}': {err}",
-                canon_parent.display()
-            ))
-        })?;
-        Ok((scoped, rel))
-    }
+pub(crate) fn infra_write_dir(
+    parent: &Path,
+    rel: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    AppContainer::write_scoped_directory_staged(parent, rel, files).map_err(|e| e.to_string())
+}
 
-    pub fn write_file_atomic(&self, target: &Path, bytes: &[u8]) -> Result<PathBuf, CliFailure> {
-        let (store, rel) = self.resolve_output_store_and_rel(target)?;
-        store.write_bytes_atomic(&rel, bytes).map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed writing output '{}': {err}",
-                target.display()
-            ))
-        })
-    }
-
-    pub fn write_file_guarded(
-        &self,
-        target: &Path,
-        bytes: &[u8],
-        yes: bool,
-        always_confirm: bool,
-        action_desc: &str,
-    ) -> Result<PathBuf, CliFailure> {
-        let approved = self.prepare_output_file(target, yes, always_confirm, action_desc)?;
-        self.write_file_atomic(&approved, bytes)
-    }
-
-    pub fn write_directory_staged(
-        &self,
-        target_dir: &Path,
-        files: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<(), CliFailure> {
-        let (store, rel) = self.resolve_output_store_and_rel(target_dir)?;
-        store.write_directory_staged(&rel, files).map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed writing staged directory '{}': {err}",
-                target_dir.display()
-            ))
-        })
+fn map_db_state(state: &ReadExistingDbState) -> CliDbState {
+    match *state {
+        ReadExistingDbState::Ready { version } => CliDbState::Ready { version },
+        ReadExistingDbState::NotInitialized => CliDbState::NotInitialized,
+        ReadExistingDbState::MigrationRequired { current, expected } => {
+            CliDbState::MigrationRequired { current, expected }
+        }
+        ReadExistingDbState::FutureMigration { current, expected } => {
+            CliDbState::FutureMigration { current, expected }
+        }
     }
 }
 
-fn read_catalog_root(lock: &std::sync::RwLock<Option<PathBuf>>) -> Option<PathBuf> {
-    lock.read().unwrap_or_else(|p| p.into_inner()).clone()
+fn prepare_cfg(
+    opts: CliRuntimeOptions,
+    temp_ws: bool,
+) -> Result<(AppContainerConfig, ResolvedCliPaths), CliFailure> {
+    let paths = opts.resolve_paths()?;
+    let cfg = AppContainerConfig {
+        config: P2aConfig {
+            workspace_dir: paths.container_workspace(temp_ws && opts.use_in_memory_db),
+            db_path: paths.db_path.clone(),
+            catalog_dir: paths.catalog_dir.clone(),
+            ..P2aConfig::default()
+        },
+        iac_cli_binary: opts.iac_cli_binary,
+        outbound_net_policy_override: None,
+        use_in_memory_db: opts.use_in_memory_db,
+        use_embedded_catalog_only: opts.use_embedded_catalog_only,
+        disable_os_keyring: opts.disable_os_keyring,
+    };
+    Ok((cfg, paths))
 }
 
-/// Builds the single `AppContainer` (or `ReadExistingContainer`) for this CLI invocation.
-pub fn build_cli_runtime(opts: CliRuntimeOptions) -> Result<CliRuntime, CliFailure> {
-    let cwd = std::env::current_dir()
-        .map_err(|err| CliFailure::runtime(format!("failed resolving working directory: {err}")))?;
-    let paths = resolve_runtime_paths(&cwd, &opts);
-    let had_explicit_catalog = paths.catalog_dir.is_some();
+fn build_ro(
+    opts: CliRuntimeOptions,
+) -> Result<(ReadExistingContainer, CliRuntimeMeta, CliDbMeta), CliFailure> {
+    let (quiet, use_in_memory) = (opts.quiet, opts.use_in_memory_db);
+    let (cfg, paths) = prepare_cfg(opts, false)?;
+    let ro = AppContainer::build_read_existing(cfg).map_err(|e| {
+        CliFailure::runtime(format!("failed initializing read-existing container: {e}"))
+    })?;
+    let disk_state = map_db_state(ro.db_state());
+    let (meta, db) = paths.into_meta_and_db(&ro.catalog_root, quiet, use_in_memory, disk_state);
+    Ok((ro, meta, db))
+}
 
-    let (container_workspace, use_in_memory_db) = match opts.mode {
-        CliRuntimeMode::ComputeOnly => (std::env::temp_dir(), true),
-        CliRuntimeMode::ReadExisting | CliRuntimeMode::WorkspaceWrite => {
-            (paths.workspace_dir.clone(), false)
-        }
-    };
-
-    let cfg = P2aConfig {
-        workspace_dir: container_workspace,
-        db_path: paths.db_path.clone(),
-        catalog_dir: paths.catalog_dir.clone(),
-        ..P2aConfig::default()
-    };
-    let mut container_cfg = AppContainerConfig::from_p2a_config(cfg);
-    container_cfg.iac_cli_binary = opts.iac_cli_binary;
-    container_cfg.use_in_memory_db = use_in_memory_db;
-    container_cfg.use_embedded_catalog_only = opts.use_embedded_catalog_only;
-    container_cfg.disable_os_keyring = opts.disable_os_keyring;
-
-    let (services, backing, loaded_root, db_state) = match opts.mode {
-        CliRuntimeMode::ReadExisting => {
-            let ro = AppContainer::build_read_existing(container_cfg).map_err(|err| {
-                CliFailure::runtime(format!(
-                    "failed initializing read-existing container: {err}"
-                ))
-            })?;
-            let (s, r, d) = (
-                ro.services(),
-                read_catalog_root(&ro.catalog_root),
-                CliDbState::from(ro.db_state()),
-            );
-            (s, RuntimeBacking::ReadExisting(ro), r, d)
-        }
-        CliRuntimeMode::ComputeOnly | CliRuntimeMode::WorkspaceWrite => {
-            let container = AppContainer::build(container_cfg).map_err(|err| {
-                CliFailure::runtime(format!("failed initializing application container: {err}"))
-            })?;
-            let (s, r) = (
-                container.services(),
-                read_catalog_root(&container.catalog_root),
-            );
-            let d = if use_in_memory_db {
-                CliDbState::InMemory
-            } else {
-                CliDbState::Ready {
-                    version: CURRENT_DB_MIGRATION_VERSION,
-                }
-            };
-            (s, RuntimeBacking::Writable(container), r, d)
-        }
-    };
-
-    let catalog_origin = match loaded_root {
-        Some(dir) if had_explicit_catalog => format!("explicit directory ({})", dir.display()),
-        Some(dir) => format!("local cache ({})", dir.display()),
-        None => "embedded metadata snapshot".to_string(),
-    };
-
-    Ok(CliRuntime {
-        services,
-        backing,
-        catalog_origin,
-        db_state,
-        cwd: paths.cwd,
-        workspace_dir: paths.workspace_dir,
-        db_path: paths.db_path,
-        quiet: opts.quiet,
-        mode: opts.mode,
+pub(crate) fn build_writable(opts: CliRuntimeOptions) -> Result<WritableCliRuntime, CliFailure> {
+    let (quiet, use_in_memory) = (opts.quiet, opts.use_in_memory_db);
+    let (cfg, paths) = prepare_cfg(opts, true)?;
+    let c = AppContainer::build(cfg).map_err(|e| {
+        CliFailure::runtime(format!("failed initializing application container: {e}"))
+    })?;
+    let output_writer = paths.output_writer();
+    let (meta, db) = paths.into_writable_meta_and_db(
+        &c.catalog_root,
+        quiet,
+        use_in_memory,
+        CURRENT_DB_MIGRATION_VERSION,
+    );
+    Ok(WritableCliRuntime {
+        services: c.services(),
+        _backing: c,
+        output_writer,
+        meta,
+        db,
     })
 }
 
-pub fn resolve_default_icon_cache_dir() -> Result<PathBuf, String> {
-    default_icon_cache_dir()
-        .ok_or_else(|| "cannot resolve home directory (USERPROFILE/HOME unset)".to_string())
-}
-
-/// Resolves the target catalog directory (`Some((dir, is_explicit))`) for `icons status`.
-/// Returns `Ok(None)` when neither an explicit `--catalog`/`P2A_CATALOG_DIR` nor a local cache exists.
-pub fn resolve_catalog_dir_for_status(
-    global: &crate::commands::GlobalCliArgs,
-) -> Result<Option<(PathBuf, bool)>, CliFailure> {
-    let cwd = std::env::current_dir()
-        .map_err(|err| CliFailure::runtime(format!("failed resolving working directory: {err}")))?;
-    let paths = resolve_runtime_paths(&cwd, &CliRuntimeOptions::compute_only(global));
-    if let Some(explicit) = paths.catalog_dir {
-        return Ok(Some((explicit, true)));
-    }
-    if let Some(cache_dir) = default_icon_cache_dir() {
-        let gen_file = cache_dir.join(GENERATED_CATALOG_FILENAME);
-        if fs::symlink_metadata(&gen_file).is_ok() {
-            return Ok(Some((cache_dir, false)));
-        }
-    }
-    Ok(None)
-}
-
-pub fn sync_icons_from_local_archive(
-    archive_path: &Path,
-    target_dir: &Path,
-) -> Result<LocalArchiveSyncSummary, String> {
-    sync_icons_with_writer(archive_path, target_dir, |dir, output| {
-        write_staged_catalog(dir, output).map_err(|e| e.to_string())
+pub(crate) fn build_compute(opts: CliRuntimeOptions) -> Result<ComputeCliRuntime, CliFailure> {
+    let (ro, meta, _) = build_ro(opts)?;
+    Ok(ComputeCliRuntime {
+        services: ro.services(),
+        _backing: ro,
+        meta,
     })
 }
 
-pub struct McpMulticallConfig {
-    pub read_only: bool,
-    pub enabled_toolsets: BTreeSet<ToolToolset>,
-    pub tool_profile: ToolProfile,
-    pub max_active: u16,
-    pub deadline_secs: u64,
-    pub enable_mcp_apps: bool,
-}
-
-fn build_multicall_container(global: &GlobalCliArgs) -> Result<AppContainer, CliFailure> {
-    let cwd = std::env::current_dir()
-        .map_err(|err| CliFailure::runtime(format!("failed resolving working directory: {err}")))?;
-    let paths = resolve_runtime_paths(&cwd, &CliRuntimeOptions::workspace_write(global));
-    let mut cfg = P2aConfig::default().with_env_overrides();
-    cfg.workspace_dir = paths.workspace_dir;
-    cfg.db_path = paths.db_path;
-    cfg.catalog_dir = paths.catalog_dir;
-    AppContainer::build(AppContainerConfig::from_p2a_config(cfg)).map_err(|err| {
-        CliFailure::runtime(format!("failed initializing application container: {err}"))
+pub(crate) fn build_read_only(opts: CliRuntimeOptions) -> Result<ReadOnlyCliRuntime, CliFailure> {
+    let (ro, meta, db) = build_ro(opts)?;
+    Ok(ReadOnlyCliRuntime {
+        services: ro.services(),
+        _backing: ro,
+        meta,
+        db,
     })
 }
 
-/// Runs `prompt2aws mcp` stdio JSON-RPC server through the single CLI composition root (`ADR-021`).
-pub fn run_multicall_mcp(
-    global: &GlobalCliArgs,
-    cfg_in: McpMulticallConfig,
-) -> Result<(), CliFailure> {
-    let container = build_multicall_container(global)?;
-    let ws_fs = container.workspace_fs.clone();
-    let ws_root = ws_fs.root().to_path_buf();
-    let writer: ExportWriteFn = Arc::new(move |rel, bytes| {
-        ws_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
-    execute_mcp_session(container.services(), ws_root, writer, cfg_in)
-}
-
-/// Runs `prompt2aws serve` via `prompt2aws_server::run_server_with_services` (`ADR-021`, Gate 2).
-pub fn run_multicall_serve(
-    global: &GlobalCliArgs,
-    server_args: ServerArgs,
-) -> Result<(), CliFailure> {
-    let _ = prompt2aws_server::preflight_server_startup(&server_args, log_redacted_stderr)
-        .map_err(CliFailure::usage)?;
-    let container = build_multicall_container(global)?;
-    let ws_fs = container.workspace_fs.clone();
-    let ws_root = ws_fs.root().to_path_buf();
-    let writer: WorkspaceBytesWriteFn = Arc::new(move |rel, bytes| {
-        ws_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
-    execute_serve_session(
-        server_args,
-        container.services(),
-        ws_root,
-        writer,
-        log_redacted_stderr,
-    )
-}
+#[cfg(test)]
+#[path = "composition_runtime_test.rs"]
+mod runtime_tests;

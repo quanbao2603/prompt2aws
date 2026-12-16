@@ -13,7 +13,8 @@ use p2a_schema::{
     BorderStyle, Container, ContainerIacSlot, ContainerKind, Edge, EdgeDirection, EdgeRelation,
     Node, NodeIacSlot, NodeKind, NodePricingSlot, NodeSimProfile,
 };
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::OsEntropySource;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -25,7 +26,7 @@ fn setup_server(tag: &str) -> (axum::Router, Arc<ServerState>, String, std::path
     let container = AppContainer::in_memory_with_workspace(&dir)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let token = generate_session_token()
+    let token = generate_session_token_with(&OsEntropySource)
         .ok()
         .unwrap_or_else(|| unreachable!());
     let state = ServerState::new(container.services(), token.clone(), None);
@@ -221,7 +222,10 @@ async fn server_duplicate_command_preserves_canonical_fields_single_revision_and
     .await;
     assert_eq!(st_dup, StatusCode::OK);
     assert_eq!(dup_body["summary"]["document_revision"], 1);
-    let versions = state.services.workspace().list_versions("r17_b1_srv_doc")?;
+    let versions = state
+        .app
+        .version_history()
+        .list_versions("r17_b1_srv_doc")?;
     assert_eq!(versions.len(), 2);
 
     let n_copy_id = dup_body["id_map"]["n_rich"]
@@ -258,8 +262,8 @@ async fn server_duplicate_command_preserves_canonical_fields_single_revision_and
     assert_eq!(st_stale, StatusCode::CONFLICT);
     assert_eq!(
         state
-            .services
-            .workspace()
+            .app
+            .version_history()
             .list_versions("r17_b1_srv_doc")?
             .len(),
         2
@@ -267,9 +271,9 @@ async fn server_duplicate_command_preserves_canonical_fields_single_revision_and
 
     // Authoritative Rust 409 APP_DUPLICATE_EDGE
     let latest = state
-        .services
-        .workspace()
-        .open_document("r17_b1_srv_doc")?
+        .app
+        .document_queries()
+        .get_document("r17_b1_srv_doc")?
         .ok_or("missing doc")?;
     let topo_fp = fingerprint_topology(&latest)?;
     let (st_edge_dup, edge_dup_body) = post_json(

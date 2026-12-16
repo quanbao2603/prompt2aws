@@ -1,6 +1,7 @@
 //! Evidence-gated Auto-Fix proposals for GenAI (`SEC-BEDROCK-GUARDRAILS-001`,
 //! `OPS-BEDROCK-LOGGING-001`). Never fabricates ARNs, secrets, or nodes.
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::patch::TopologyOperation;
 use p2a_schema::{ArchitectureDocument, ArchitecturePage, Edge, EdgeDirection, EdgeRelation, Node};
 use serde_json::json;
@@ -73,6 +74,7 @@ fn resolve_guardrail_evidence<'a>(
     doc: &'a ArchitectureDocument,
     page: &'a ArchitecturePage,
     node: &'a Node,
+    catalog: &CatalogRegistry,
 ) -> Option<(String, Option<&'a Node>)> {
     if node.metadata.contains_key("guardrail_placeholder") {
         return None;
@@ -90,13 +92,14 @@ fn resolve_guardrail_evidence<'a>(
         return Some((id.to_string(), None));
     }
     let connected = page.topology.nodes.iter().find(|g| {
-        is_bedrock_guardrail_node(g)
+        is_bedrock_guardrail_node(g, catalog)
             && !g.metadata.contains_key("guardrail_placeholder")
             && has_edge_between(page, &node.id, &g.id)
     });
     let target = connected.or_else(|| {
         page.topology.nodes.iter().find(|g| {
-            is_bedrock_guardrail_node(g) && !g.metadata.contains_key("guardrail_placeholder")
+            is_bedrock_guardrail_node(g, catalog)
+                && !g.metadata.contains_key("guardrail_placeholder")
         })
     })?;
     let gr_ref = target
@@ -121,17 +124,18 @@ pub(crate) fn can_fix_bedrock_guardrails(
     doc: &ArchitectureDocument,
     finding: &ArchitectureFinding,
     node: &Node,
+    catalog: &CatalogRegistry,
 ) -> bool {
     matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown)
         && find_page_for_node(doc, &node.id)
-            .is_some_and(|page| resolve_guardrail_evidence(doc, page, node).is_some())
+            .is_some_and(|page| resolve_guardrail_evidence(doc, page, node, catalog).is_some())
 }
 
 pub(crate) fn fix_bedrock_guardrails(
     ctx: &AutoFixContext<'_>,
 ) -> Result<AutoFixPlan, WellArchitectedError> {
     let (page, node) = ctx.target_node()?;
-    let (gr_ref, opt_gr_node) = resolve_guardrail_evidence(ctx.doc, page, node).ok_or_else(|| {
+    let (gr_ref, opt_gr_node) = resolve_guardrail_evidence(ctx.doc, page, node, ctx.catalog).ok_or_else(|| {
         WellArchitectedError::InvalidInput {
             reason: "no existing Bedrock Guardrail node or selected_guardrail_id found; refusing to fabricate guardrail".to_string(),
         }
@@ -165,7 +169,7 @@ pub(crate) fn fix_bedrock_guardrails(
     ))
 }
 
-fn log_destination_ref(dest: &Node) -> String {
+fn log_destination_ref(dest: &Node, catalog: &CatalogRegistry) -> String {
     dest.aws_ref
         .as_ref()
         .and_then(|r| r.arn.as_deref())
@@ -179,7 +183,11 @@ fn log_destination_ref(dest: &Node) -> String {
                 .map(str::to_string)
         })
         .or_else(|| {
-            let attr = if is_s3(dest) { "bucket" } else { "name" };
+            let attr = if is_s3(dest, catalog) {
+                "bucket"
+            } else {
+                "name"
+            };
             iac_attr_ref(dest, attr)
         })
         .unwrap_or_else(|| dest.id.clone())
@@ -189,6 +197,7 @@ fn resolve_bedrock_log_evidence<'a>(
     doc: &'a ArchitectureDocument,
     page: &'a ArchitecturePage,
     node: &'a Node,
+    catalog: &CatalogRegistry,
 ) -> Option<(String, Option<&'a Node>)> {
     if let Some(sel_id) = meta_str(&node.metadata, &["selected_log_destination_id"]).or_else(|| {
         doc_policy_str(
@@ -200,9 +209,9 @@ fn resolve_bedrock_log_evidence<'a>(
             .topology
             .nodes
             .iter()
-            .find(|n| n.id == sel_id && is_log_destination_node(n))
+            .find(|n| n.id == sel_id && is_log_destination_node(n, catalog))
         {
-            return Some((log_destination_ref(dest), Some(dest)));
+            return Some((log_destination_ref(dest, catalog), Some(dest)));
         }
     }
     if let Some(dest_str) = meta_str(
@@ -225,14 +234,14 @@ fn resolve_bedrock_log_evidence<'a>(
         page.topology
             .nodes
             .iter()
-            .find(|n| n.id == peer_id && is_bedrock_log_edge_target(e, n))
+            .find(|n| n.id == peer_id && is_bedrock_log_edge_target(e, n, catalog))
     });
     if let Some(dest) = connected {
-        return Some((log_destination_ref(dest), Some(dest)));
+        return Some((log_destination_ref(dest, catalog), Some(dest)));
     }
     let page_log = page.topology.nodes.iter().find(|n| {
-        is_log_group(n)
-            || (is_s3(n) && {
+        is_log_group(n, catalog)
+            || (is_s3(n, catalog) && {
                 let hay = format!(
                     "{} {} {}",
                     n.id,
@@ -243,24 +252,25 @@ fn resolve_bedrock_log_evidence<'a>(
                 hay.contains("log") || hay.contains("audit")
             })
     })?;
-    Some((log_destination_ref(page_log), Some(page_log)))
+    Some((log_destination_ref(page_log, catalog), Some(page_log)))
 }
 
 pub(crate) fn can_fix_bedrock_logging(
     doc: &ArchitectureDocument,
     finding: &ArchitectureFinding,
     node: &Node,
+    catalog: &CatalogRegistry,
 ) -> bool {
     matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown)
         && find_page_for_node(doc, &node.id)
-            .is_some_and(|page| resolve_bedrock_log_evidence(doc, page, node).is_some())
+            .is_some_and(|page| resolve_bedrock_log_evidence(doc, page, node, catalog).is_some())
 }
 
 pub(crate) fn fix_bedrock_logging(
     ctx: &AutoFixContext<'_>,
 ) -> Result<AutoFixPlan, WellArchitectedError> {
     let (page, node) = ctx.target_node()?;
-    let (dest_ref, opt_dest) = resolve_bedrock_log_evidence(ctx.doc, page, node).ok_or_else(|| {
+    let (dest_ref, opt_dest) = resolve_bedrock_log_evidence(ctx.doc, page, node, ctx.catalog).ok_or_else(|| {
         WellArchitectedError::InvalidInput {
             reason: "no existing CloudWatch Log Group or S3 logging destination found; refusing to fabricate destination".to_string(),
         }

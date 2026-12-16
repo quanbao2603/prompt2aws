@@ -22,9 +22,7 @@ fn setup_v6(label: &str) -> (McpSession, Arc<AppServices>, std::path::PathBuf) {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let services = container.services();
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::new(Arc::clone(&services), writer);
     let _ = call(
         &mut session,
@@ -111,6 +109,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_else(|| unreachable!());
     let topo_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
     let (_sum, ver0) = services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "seed", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -160,6 +159,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_default()
         .to_string();
     let summary_1 = services
+        .proposal_workflow()
         .get_proposal_summary(&prop_id, None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -174,22 +174,25 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
     );
 
     // Human-reviewer guard rejects McpAgent
-    let guard_err = services.decide_proposal_cas(DecideProposalCasRequest {
-        proposal_id: prop_id.clone(),
-        document_id: None,
-        decision: McpProposalDecision::MarkApproved {
-            nonce: "bad-reviewer-nonce".to_string(),
-        },
-        reviewer_actor: ApprovalActor::McpAgent {
-            client: "mcp1-agent".to_string(),
-        },
-        expected_document_revision: Some(0),
-        expected_state_revision: Some(0),
-        now_epoch_secs: now,
-    });
+    let guard_err = services
+        .proposal_workflow()
+        .decide_proposal_cas(DecideProposalCasRequest {
+            proposal_id: prop_id.clone(),
+            document_id: None,
+            decision: McpProposalDecision::MarkApproved {
+                nonce: "bad-reviewer-nonce".to_string(),
+            },
+            reviewer_actor: ApprovalActor::McpAgent {
+                client: "mcp1-agent".to_string(),
+            },
+            expected_document_revision: Some(0),
+            expected_state_revision: Some(0),
+            now_epoch_secs: now,
+        });
     assert!(guard_err.is_err());
 
     let marked = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: prop_id.clone(),
             document_id: None,
@@ -247,6 +250,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_default()
         .to_string();
     let gen_sum = services
+        .proposal_workflow()
         .get_proposal_summary(&gen_pid, None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -258,6 +262,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
     );
 
     let _ = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: gen_pid.clone(),
             document_id: None,
@@ -338,6 +343,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_default()
         .to_string();
     let rst_sum = services
+        .proposal_workflow()
         .get_proposal_summary(&rst_pid, None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -351,6 +357,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
     )
     .is_ok());
     let drift_out = services
+        .governance_drift()
         .compare_drift_directional_from_workspace_path(&DriftCompareDirectionalRequest {
             base: DriftComparePathRequest {
                 document_id: "golden_aws_workload_discovery".to_string(),
@@ -370,7 +377,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_else(|| unreachable!());
 
     let del_rec = services
-        .runtime_runs
+        .proposal_workflow()
         .create_delete_request_proposal(CreateDeleteRequestProposal {
             proposal_id: "prop_del_m1".to_string(),
             document_id: "golden_aws_workload_discovery".to_string(),
@@ -387,6 +394,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
 
     // Verify all 5 kinds are queryable via list_proposals_paged
     let (all_items, _) = services
+        .proposal_workflow()
         .list_proposals_paged(
             &ProposalQueryFilter {
                 document_id: None,
@@ -417,6 +425,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
 
     // Approve and execute delete -> terminal receipt survives cascade!
     let _ = services
+        .proposal_workflow()
         .decide_proposal_cas(DecideProposalCasRequest {
             proposal_id: del_rec.run_id.clone(),
             document_id: Some("golden_aws_workload_discovery".to_string()),
@@ -432,6 +441,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .ok()
         .unwrap_or_else(|| unreachable!());
     let after_del = services
+        .proposal_workflow()
         .get_proposal_summary(&del_rec.run_id, None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -443,6 +453,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .unwrap_or_else(|| unreachable!());
     doc_m.meta.id = "mcp_save_guard_doc".to_string();
     services
+        .document_commands()
         .save_document(None, &doc_m, &ApprovalActor::CliUser, "seed", None, now + 1)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -457,7 +468,7 @@ fn mcp1_five_kind_lifecycle_pre_doc_draft_and_delete_receipt() {
         .topology
         .edges
         .retain(|e| e.from != drop_id && e.to != drop_id);
-    let mcp_destructive = services.save_document(
+    let mcp_destructive = services.document_commands().save_document(
         Some(0),
         &destructive_m,
         &ApprovalActor::McpAgent {

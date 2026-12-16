@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use p2a_ports::{
-    AiCompletionRequest, AiProviderPort, CancellationCheck, PortError, PortErrorCategory,
-    ReasoningEffort, SecretKey, SecretStore,
+    AiCompletionRequest, AiExecutionHooks, AiProviderPort, CancellationCheck, PortError,
+    PortErrorCategory, ReasoningEffort, SecretKey, SecretReader,
 };
 use p2a_security::{OutboundNetPolicy, Redactor};
 use serde::{Deserialize, Serialize};
 
-use crate::ai::http_transport::{get_secret_nonblocking, AiHttpConfig};
+use crate::shared::http_transport::{get_secret_nonblocking, AiHttpConfig};
 
 pub const OLLAMA_PROBE_TIMEOUT_SECS: u64 = 3;
 pub const CLOUD_PROBE_TIMEOUT_SECS: u64 = 10;
@@ -26,16 +26,26 @@ pub struct AiProbeResult {
     pub latency_ms: u64,
 }
 
-pub(super) struct ProbeContext<'a> {
-    pub(super) model: Option<String>,
-    pub(super) secret_store: Arc<dyn SecretStore>,
-    pub(super) policy_override: Option<OutboundNetPolicy>,
-    pub(super) cancel: &'a dyn CancellationCheck,
-    pub(super) started: Instant,
+/// Shared bounded execution context passed into registered AI provider probe handlers.
+pub struct ProbeContext<'a> {
+    pub model: Option<String>,
+    pub secret_store: Arc<dyn SecretReader>,
+    pub policy_override: Option<OutboundNetPolicy>,
+    pub cancel: &'a dyn CancellationCheck,
+    pub started: Instant,
+}
+
+impl std::fmt::Debug for ProbeContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeContext")
+            .field("model", &self.model)
+            .field("has_policy_override", &self.policy_override.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProbeContext<'_> {
-    pub(super) fn result(
+    pub fn result(
         &self,
         provider: &str,
         ok: bool,
@@ -51,7 +61,7 @@ impl ProbeContext<'_> {
         }
     }
 
-    pub(super) fn classify_error(&self, provider: &str, err: &PortError) -> AiProbeResult {
+    pub(crate) fn classify_error(&self, provider: &str, err: &PortError) -> AiProbeResult {
         let status = match err.category {
             PortErrorCategory::Auth => "auth_failed",
             PortErrorCategory::NotConfigured => "missing_key",
@@ -61,7 +71,7 @@ impl ProbeContext<'_> {
         self.result(provider, false, status, redact_message(&err.message))
     }
 
-    pub(super) async fn check_key(
+    pub(crate) async fn check_key(
         &self,
         key: SecretKey,
         provider: &str,
@@ -81,14 +91,17 @@ impl ProbeContext<'_> {
         Ok(None)
     }
 
-    pub(super) async fn run_adapter(
+    pub(crate) async fn run_adapter(
         &self,
         provider: &str,
         connected_prefix: &str,
         adapter: &dyn AiProviderPort,
     ) -> AiProbeResult {
         let req = build_tiny_probe_request(provider, self.model.clone());
-        match adapter.complete_structured(req, self.cancel).await {
+        match adapter
+            .complete(req, AiExecutionHooks::default(), self.cancel)
+            .await
+        {
             Ok(resp) => self.result(
                 provider,
                 true,
@@ -100,17 +113,7 @@ impl ProbeContext<'_> {
     }
 }
 
-pub(super) struct CompatibleProbeSpec<'a> {
-    pub(super) provider: &'static str,
-    pub(super) connected_prefix: &'static str,
-    pub(super) missing_key_message: &'static str,
-    pub(super) secret_key: SecretKey,
-    pub(super) raw_base_url: Option<&'a str>,
-    pub(super) default_endpoint: &'static str,
-    pub(super) normalize_fn: fn(&str) -> String,
-}
-
-pub(super) fn redact_message(raw: &str) -> String {
+pub(crate) fn redact_message(raw: &str) -> String {
     let redactor = Redactor::new();
     let (clean, _) = redactor.redact_text(raw);
     clean
@@ -140,7 +143,7 @@ pub fn cloud_probe_http_cfg() -> AiHttpConfig {
     }
 }
 
-pub(super) fn derive_ollama_tags_url(ollama_endpoint: Option<&str>) -> String {
+pub(crate) fn derive_ollama_tags_url(ollama_endpoint: Option<&str>) -> String {
     let Some(raw) = ollama_endpoint.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_OLLAMA_TAGS_URL.to_string();
     };

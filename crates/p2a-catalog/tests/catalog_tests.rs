@@ -985,6 +985,26 @@ fn non_aws_external_tools_return_none_while_aws_ses_and_chatbot_resolve() -> Tes
 
     assert!(!is_non_aws_external_tool("Amazon Simple Email Service"));
     assert!(!is_non_aws_external_tool("AWS Chatbot"));
+    assert!(is_non_aws_external_tool("Simulated IoT Telemetry"));
+    assert!(is_non_aws_external_tool("Synthetic Sensor Feed"));
+    assert!(is_non_aws_external_tool("Traffic Simulator"));
+    assert!(is_non_aws_external_tool("External Webhook"));
+    assert!(is_non_aws_external_tool("GitLab Runner"));
+    for icon in &embedded.catalog().icons {
+        if icon.kind == p2a_schema::CatalogEntryKind::Service {
+            assert!(
+                !is_non_aws_external_tool(&icon.name),
+                "embedded AWS service '{}' must not be classified as non-AWS",
+                icon.name
+            );
+            if let Some(full) = icon.full_name.as_deref() {
+                assert!(
+                    !is_non_aws_external_tool(full),
+                    "embedded AWS service full_name '{full}' must not be classified as non-AWS"
+                );
+            }
+        }
+    }
 
     let ses = embedded
         .resolve_smart_with_subtitle(None, None, "Amazon Simple Email Service", None)

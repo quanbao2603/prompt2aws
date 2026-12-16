@@ -7,9 +7,9 @@ use p2a_schema::{canonicalize_document, to_canonical_yaml};
 
 use crate::commands::docs_history::check_db_ready;
 use crate::commands::input::load_document_from_path;
-use crate::commands::output::confirm_or_require_yes;
+use crate::commands::output_prompt::confirm_or_require_yes;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliWorkspaceReadAccess as _};
 
 pub(super) fn run_delete(
     id: String,
@@ -18,13 +18,12 @@ pub(super) fn run_delete(
     json: bool,
     global: &GlobalCliArgs,
 ) -> Result<(), CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     if !check_db_ready(&ro)? {
         return Err(CliFailure::runtime(format!("document '{id}' not found")));
     }
     let doc = ro
-        .services
-        .workspace()
+        .workspace_read_services()
         .open_document(&id)
         .map_err(|err| CliFailure::from_application_error(&err))?
         .ok_or_else(|| CliFailure::runtime(format!("document '{id}' not found")))?;
@@ -40,13 +39,15 @@ pub(super) fn run_delete(
     )?;
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let challenge = runtime
-        .services
+        .services()
+        .document_commands()
         .request_delete_document_approval(&id, expected_revision, ApprovalActor::CliUser, now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     let deleted = runtime
-        .services
+        .services()
+        .document_commands()
         .delete_document_approved(
             expected_revision,
             &id,
@@ -92,10 +93,9 @@ pub(super) fn run_push(
         doc.meta.id = override_id;
     }
 
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     let existing = if check_db_ready(&ro)? {
-        ro.services
-            .workspace()
+        ro.workspace_read_services()
             .open_document(&doc.meta.id)
             .map_err(|err| CliFailure::from_application_error(&err))?
     } else {
@@ -141,10 +141,11 @@ pub(super) fn run_push(
     }
 
     let now = unix_now_secs();
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::workspace_write(global))?;
+    let runtime = composition::build_writable_runtime(global)?;
     let sum_text = summary.unwrap_or_default();
     let (doc_summary, version, validation) = runtime
-        .services
+        .services()
+        .document_commands()
         .import_or_replace_document(
             doc,
             expected_revision,

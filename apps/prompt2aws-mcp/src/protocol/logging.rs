@@ -1,7 +1,5 @@
 //! MCP `logging/setLevel` handler and redacted, rate-limited `notifications/message` emitter (`MCP-6`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use serde_json::{json, Value};
 
 use crate::protocol::budget::sanitize_mcp_value;
@@ -55,7 +53,6 @@ impl McpLogLevel {
     }
 }
 
-static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
 const LOG_MIN_INTERVAL_MS: u64 = 125;
 
 pub(crate) fn apply_logging_set_level(
@@ -79,16 +76,18 @@ pub fn format_log_notification(
     logger: &str,
     mut data: Value,
 ) -> Option<String> {
-    let min_level = shared.control.lock().ok().map(|c| c.min_log_level)?;
+    let min_level = shared.policy().min_log_level()?;
     if level < min_level {
         return None;
     }
     let now_ms = unix_now_secs().saturating_mul(1000);
-    let prev = LAST_LOG_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev) < LOG_MIN_INTERVAL_MS && level < McpLogLevel::Error {
+    if !shared.progress().try_claim_log_window(
+        now_ms,
+        LOG_MIN_INTERVAL_MS,
+        level >= McpLogLevel::Error,
+    ) {
         return None;
     }
-    LAST_LOG_MS.store(now_ms, Ordering::Relaxed);
 
     sanitize_mcp_value(&mut data);
     let frame = json!({
@@ -110,7 +109,7 @@ pub fn emit_mcp_log_notification(
     logger: &str,
     data: Value,
 ) {
-    let Some(tx) = shared.stdio_notify_sender() else {
+    let Some(tx) = shared.progress().stdio_notify_sender() else {
         return;
     };
     if let Some(frame) = format_log_notification(shared, level, logger, data) {

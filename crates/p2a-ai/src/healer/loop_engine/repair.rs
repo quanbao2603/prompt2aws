@@ -3,6 +3,7 @@
 use p2a_ports::{AiCompletionResponse, PortErrorCategory};
 use p2a_schema::{apply_topology_patch, ArchitectureDocument, PatchApplyOutcome, TopologyPatch};
 
+use crate::budget::usage_token_count;
 use crate::error::{ai_error_codes, AiError};
 use crate::healer::catalog_canonicalize::canonicalize_patch_catalog_refs;
 use crate::healer::topology_hygiene::{
@@ -10,13 +11,11 @@ use crate::healer::topology_hygiene::{
     NormalizationReport,
 };
 use crate::healer::vision_audit::{run_vision_audit_if_needed, VisionAuditResult};
-use crate::healer::{
-    usage_token_count, HealLoopState, HealRoundOutcome, HealRunCtx, Pass1Candidate,
-};
-use crate::long_spec::LongSpecMode;
+use crate::healer::{HealLoopState, HealRoundOutcome, HealRunCtx, Pass1Candidate};
 use crate::parser::extract_and_parse_wire_patch;
 use crate::progress::{complete_structured_with_progress, AiProgressStage};
 use crate::prompt::{build_completion_request, PromptBuildInput};
+use crate::spec::LongSpecMode;
 
 use super::diagnostics::{
     build_conflict_outcome, enrich_budget_or_deadline_error, finalize_valid_pass_or_refine,

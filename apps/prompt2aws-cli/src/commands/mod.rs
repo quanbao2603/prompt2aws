@@ -1,7 +1,8 @@
 //! Modular CLI subcommand handlers (`AGENTS.md` §3.2 & §10).
 //!
-//! All handlers delegate business rules to `p2a_application::AppServices` constructed via
-//! `crate::composition::CliRuntime` — ZERO `p2a_infrastructure` imports exist under `commands/`.
+//! All handlers delegate business rules to `p2a_application::AppServices` through
+//! `crate::composition::{ComputeCliRuntime, ReadOnlyCliRuntime, WritableCliRuntime}` —
+//! ZERO `p2a_infrastructure` imports exist under `commands/`.
 
 pub mod ai;
 pub mod ai_commit;
@@ -24,9 +25,7 @@ mod eca_autofix;
 pub mod eca_batch;
 pub mod eca_iac;
 mod eca_iac_list;
-mod eca_pr_comment;
 pub mod eca_review;
-pub mod eca_sarif;
 pub mod eca_sync;
 mod eca_sync_apply;
 pub mod format_utils;
@@ -47,6 +46,7 @@ pub(crate) mod models_global;
 mod models_update;
 pub mod multicall;
 pub mod output;
+pub mod output_prompt;
 pub mod patch;
 pub mod policy;
 pub mod policy_budget;

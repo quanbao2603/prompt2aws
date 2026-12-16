@@ -1,12 +1,13 @@
 //! Document CRUD, layout rendering, layout override patching, and manual topology patching routes.
 
-use std::sync::Arc;
-
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use p2a_application::{ApplicationError, RenderArchitectureRequest};
+use p2a_application::{
+    ApplicationError, ApplyTopologyPatchWithApprovalRequest, RenderArchitectureRequest,
+    SaveDocumentWithApprovalRequest,
+};
 use p2a_ports::ApprovalActor;
 use p2a_schema::{fingerprint_full, fingerprint_topology};
 
@@ -16,13 +17,13 @@ use crate::dto::{
     DeleteDocumentQuery, SaveDocumentRequestDto, API_CONTRACT_VERSION,
 };
 use crate::routes::{doc_not_found_error, server_join_error, unix_now_secs, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 pub async fn list_documents_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let docs = tokio::task::spawn_blocking(move || services.workspace().list_documents())
+    let services = app.services_arc();
+    let docs = tokio::task::spawn_blocking(move || services.document_queries().list_documents())
         .await
         .map_err(server_join_error)?
         .map_err(ApiError::from_app)?;
@@ -34,11 +35,11 @@ pub async fn list_documents_handler(
 }
 
 pub async fn get_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let doc = tokio::task::spawn_blocking(move || services.workspace().open_document(&id))
+    let services = app.services_arc();
+    let doc = tokio::task::spawn_blocking(move || services.document_queries().get_document(&id))
         .await
         .map_err(server_join_error)?
         .map_err(ApiError::from_app)?
@@ -52,19 +53,21 @@ pub async fn get_document_handler(
 
 /// `POST /api/v1/documents/{id}/delete-approval` — Mints a one-time HMAC `ApprovalToken` for deleting `{id}` at `expected_document_revision`.
 pub async fn request_delete_approval_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<DeleteApprovalRequestDto>,
 ) -> Result<Json<DeleteApprovalResponseDto>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let now = unix_now_secs();
     let challenge = tokio::task::spawn_blocking(move || {
-        services.request_delete_document_approval(
-            &id,
-            req.expected_document_revision,
-            ApprovalActor::WebUser,
-            now,
-        )
+        services
+            .document_commands()
+            .request_delete_document_approval(
+                &id,
+                req.expected_document_revision,
+                ApprovalActor::WebUser,
+                now,
+            )
     })
     .await
     .map_err(server_join_error)?
@@ -81,7 +84,8 @@ pub async fn request_delete_approval_handler(
 
 /// `DELETE /api/v1/documents/{id}` — Deletes a persisted document atomically after CAS + HMAC approval token verification.
 pub async fn delete_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DeleteDocumentQuery>,
     headers: HeaderMap,
@@ -97,25 +101,25 @@ pub async fn delete_document_handler(
         ));
     };
 
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let deleted = tokio::task::spawn_blocking(move || {
-        let deleted = services.delete_document_approved(
+        let deleted = services.document_commands().delete_document_approved(
             expected_revision,
             &id,
             &ApprovalActor::WebUser,
             Some(&token),
             now,
         )?;
-        state_blocking.record_internal_doc_revision(&deleted.id, deleted.document_revision);
+        sse_blocking.record_internal_doc_revision(&deleted.id, deleted.document_revision);
         Ok::<_, ApplicationError>(deleted)
     })
     .await
     .map_err(server_join_error)?
     .map_err(ApiError::from_app)?;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "document_deleted",
         serde_json::json!({
             "document_id": deleted.id,
@@ -129,31 +133,33 @@ pub async fn delete_document_handler(
 }
 
 pub async fn save_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     Json(req): Json<SaveDocumentRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let now = unix_now_secs();
     let (summary, version) = tokio::task::spawn_blocking(move || {
         let (summary, version) = services
-            .save_document_with_approval(
-                req.expected_document_revision,
-                &req.document,
-                &ApprovalActor::WebUser,
-                req.summary.as_deref().unwrap_or("Saved from local canvas"),
-                req.approve_destructive,
-                req.approval_token.as_ref(),
-                now,
-            )
+            .document_commands()
+            .save_document_with_approval(SaveDocumentWithApprovalRequest {
+                expected_revision: req.expected_document_revision,
+                doc: &req.document,
+                actor: &ApprovalActor::WebUser,
+                summary: req.summary.as_deref().unwrap_or("Saved from local canvas"),
+                approve_destructive: req.approve_destructive,
+                approval_token: req.approval_token.as_ref(),
+                now_epoch_secs: now,
+            })
             .map_err(ApiError::from_app)?;
-        state_blocking.record_internal_doc_revision(&summary.id, summary.document_revision);
+        sse_blocking.record_internal_doc_revision(&summary.id, summary.document_revision);
         Ok::<_, ApiError>((summary, version))
     })
     .await
     .map_err(server_join_error)??;
 
-    state.emit_event(
+    sse_hub.emit_event(
         "document_saved",
         serde_json::json!({ "document_id": summary.id, "revision": summary.document_revision }),
     );
@@ -171,7 +177,7 @@ pub struct LayoutDocumentQuery {
 }
 
 pub async fn layout_document_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(id): AxumPath<String>,
     Query(q): Query<LayoutDocumentQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -179,11 +185,11 @@ pub async fn layout_document_handler(
         .page_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let rendered = tokio::task::spawn_blocking(move || {
-        let Some(doc) = services.workspace().open_document(&id)? else {
+        let Some(doc) = services.document_queries().get_document(&id)? else {
             return Ok(None);
         };
         if let Some(ref pid) = page_id {
@@ -193,7 +199,7 @@ pub async fn layout_document_handler(
                 });
             }
         }
-        let res = services.render_architecture(
+        let res = services.render_export().render_architecture(
             &doc,
             &RenderArchitectureRequest {
                 page_id,
@@ -226,25 +232,26 @@ pub async fn layout_document_handler(
 }
 
 pub async fn apply_layout_patch_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ApplyLayoutPatchRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
-        let res = services.workspace().apply_layout_command(
+        let res = services.document_commands().apply_layout_command(
             &id,
             req.expected_document_revision,
             &req.patch,
             &ApprovalActor::WebUser,
             now,
         )?;
-        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
-        let rendered = services.render_architecture(
+        sse_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        let rendered = services.render_export().render_architecture(
             &res.document,
             &RenderArchitectureRequest {
                 page_id: Some(req.patch.target_page_id.clone()),
@@ -260,7 +267,7 @@ pub async fn apply_layout_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
-    state.emit_event(
+    sse_hub.emit_event(
         "layout_updated",
         serde_json::json!({
             "document_id": applied.summary.id,
@@ -280,29 +287,32 @@ pub async fn apply_layout_patch_handler(
 
 /// `POST /api/v1/documents/{id}/topology-patch` — Applies a manual semantic `TopologyPatch` via `AppServices` CAS + live validator.
 pub async fn apply_topology_patch_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ApplyTopologyPatchRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
-    let state_blocking = Arc::clone(&state);
+    let services = app.services_arc();
+    let sse_blocking = sse_hub.clone();
     let cancel_guard = CancelOnDrop::new();
     let cancel = cancel_guard.arc();
     let now = unix_now_secs();
     let (applied, layout) = tokio::task::spawn_blocking(move || {
         let res = services
-            .apply_topology_patch_with_approval(
-                &id,
-                req.expected_document_revision,
-                &req.patch,
-                &ApprovalActor::CanvasUser,
-                req.approve_destructive,
-                req.approval_token.as_ref(),
-                now,
-            )
+            .document_commands()
+            .apply_topology_patch_with_approval(ApplyTopologyPatchWithApprovalRequest {
+                document_id: &id,
+                expected_revision: req.expected_document_revision,
+                patch: &req.patch,
+                actor: &ApprovalActor::CanvasUser,
+                approve_destructive: req.approve_destructive,
+                approval_token: req.approval_token.as_ref(),
+                now_epoch_secs: now,
+            })
             .map_err(ApiError::from_app)?;
-        state_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
+        sse_blocking.record_internal_doc_revision(&res.summary.id, res.summary.document_revision);
         let layout = services
+            .render_export()
             .render_architecture(
                 &res.document,
                 &RenderArchitectureRequest {
@@ -319,7 +329,7 @@ pub async fn apply_topology_patch_handler(
 
     let topo_fp = fingerprint_topology(&applied.document).unwrap_or_default();
     let full_fp = fingerprint_full(&applied.document).unwrap_or_default();
-    state.emit_event(
+    sse_hub.emit_event(
         "topology_updated",
         serde_json::json!({
             "document_id": applied.summary.id,

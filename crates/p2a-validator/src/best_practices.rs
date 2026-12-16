@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_schema::{
@@ -9,19 +10,14 @@ use crate::codes::validator_codes;
 use crate::context::PageContext;
 use crate::quality_checks;
 
-const FALLBACK_DATABASE_ENTRY_IDS: &[&str] = &[
-    "service:databases:amazon-rds",
-    "service:databases:amazon-aurora",
-    "service:databases:amazon-neptune",
-    "service:databases:amazon-elasticache",
-    "service:databases:amazon-documentdb",
-    "service:analytics:amazon-redshift",
-];
+static BASELINE_CATALOG: OnceLock<Result<CatalogRegistry, String>> = OnceLock::new();
 
-const FALLBACK_EGRESS_GATEWAY_ENTRY_IDS: &[&str] = &[
-    "resource:networking-content-delivery:amazon-vpc-nat-gateway",
-    "resource:networking-content-delivery:amazon-vpc-endpoints",
-];
+pub(crate) fn baseline_catalog() -> Option<&'static CatalogRegistry> {
+    BASELINE_CATALOG
+        .get_or_init(|| CatalogRegistry::from_embedded().map_err(|e| format!("{}: {e}", e.code())))
+        .as_ref()
+        .ok()
+}
 
 /// Layer 4 (shared): Emits non-blocking diagram-quality warnings that apply across both
 /// logical and AWS pages (`VALIDATOR_BP_EMPTY_CONTAINER`, `VALIDATOR_BP_VERBOSE_*`,
@@ -32,88 +28,57 @@ pub fn validate_shared_best_practices(
     page_path: &str,
     report: &mut ValidationReport,
 ) {
-    quality_checks::validate_shared_quality_checks(ctx, page_path, report);
+    if let Some(reg) = baseline_catalog() {
+        quality_checks::validate_shared_quality_checks(ctx, page_path, reg, report);
+    }
 }
 
-/// Layer 4 (AWS): Emits non-blocking AWS best-practice warnings (never blocking errors)
-/// using static fallback identifiers when no `CatalogRegistry` is supplied.
+/// Layer 4 (shared): Registry-injected entrypoint avoiding embedded catalog fallback.
+pub fn validate_shared_best_practices_with_registry(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    registry: &CatalogRegistry,
+    report: &mut ValidationReport,
+) {
+    quality_checks::validate_shared_quality_checks(ctx, page_path, registry, report);
+}
+
+/// Layer 4 (AWS): Emits non-blocking AWS best-practice warnings using the baseline embedded catalog.
 pub fn validate_best_practices(
     ctx: &PageContext<'_>,
     page_path: &str,
     report: &mut ValidationReport,
 ) {
-    validate_best_practices_inner(ctx, page_path, None, report);
+    if let Some(reg) = baseline_catalog() {
+        validate_best_practices_with_registry(ctx, page_path, reg, report);
+    }
 }
 
 /// Layer 4 (AWS): Emits non-blocking AWS best-practice warnings consulting `registry` semantic tags
-/// (`"database"`, `"private-egress"`) and curated `Regional` boundary rules as the canonical source of truth.
+/// (`"database"`, `"private-egress"`) and `AwsServiceDescriptor` classifications as the canonical SSOT.
 pub fn validate_best_practices_with_registry(
     ctx: &PageContext<'_>,
     page_path: &str,
     registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
-    validate_best_practices_inner(ctx, page_path, Some(registry), report);
-}
-
-fn validate_best_practices_inner(
-    ctx: &PageContext<'_>,
-    page_path: &str,
-    registry: Option<&CatalogRegistry>,
-    report: &mut ValidationReport,
-) {
     check_public_databases(ctx, page_path, registry, report);
     check_private_subnet_egress(ctx, page_path, registry, report);
     check_isolated_nodes(ctx, page_path, report);
-    check_cw_logs_to_alarm_edges(ctx, page_path, report);
-    quality_checks::validate_iam_hygiene(ctx, page_path, report);
-    if let Some(reg) = registry {
-        quality_checks::validate_orphan_aws_nodes(ctx, page_path, reg, report);
-        quality_checks::check_global_services_inside_region(ctx, page_path, reg, report);
-    }
+    check_cw_logs_to_alarm_edges(ctx, page_path, registry, report);
+    quality_checks::validate_iam_hygiene(ctx, page_path, registry, report);
+    quality_checks::validate_orphan_aws_nodes(ctx, page_path, registry, report);
+    quality_checks::check_global_services_inside_region(ctx, page_path, registry, report);
 }
 
-fn is_database_node(node: &Node, registry: Option<&CatalogRegistry>) -> bool {
-    if node.kind == NodeKind::Database {
-        return true;
-    }
-    let Some(cref) = node.catalog_ref.as_ref() else {
-        return false;
-    };
-    if let Some(reg) = registry {
-        if reg.has_semantic_tag(&cref.entry_id, "database") {
-            return true;
-        }
-        if reg.curated_rule(&cref.entry_id).is_some() {
-            return false;
-        }
-    }
-    FALLBACK_DATABASE_ENTRY_IDS.contains(&cref.entry_id.as_str())
-}
-
-fn is_private_egress_node(node: &Node, registry: Option<&CatalogRegistry>) -> bool {
-    let Some(cref) = node.catalog_ref.as_ref() else {
-        return false;
-    };
-    if let Some(reg) = registry {
-        if reg.has_semantic_tag(&cref.entry_id, "private-egress") {
-            return true;
-        }
-        if reg.curated_rule(&cref.entry_id).is_some() {
-            return false;
-        }
-    }
-    FALLBACK_EGRESS_GATEWAY_ENTRY_IDS.contains(&cref.entry_id.as_str())
-}
-
-fn check_public_databases(
+pub(crate) fn check_public_databases(
     ctx: &PageContext<'_>,
     page_path: &str,
-    registry: Option<&CatalogRegistry>,
+    registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if is_database_node(node, registry)
+        if registry.is_database_node(node)
             && ctx.has_ancestor_kind(node.parent.as_deref(), &ContainerKind::PublicSubnet)
         {
             report.push(ValidationIssue::warning(
@@ -128,16 +93,16 @@ fn check_public_databases(
     }
 }
 
-fn check_private_subnet_egress(
+pub(crate) fn check_private_subnet_egress(
     ctx: &PageContext<'_>,
     page_path: &str,
-    registry: Option<&CatalogRegistry>,
+    registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     // Track which VPCs already include a NAT Gateway or VPC Endpoint.
     let mut vpcs_with_egress: HashSet<&str> = HashSet::new();
     for node in &ctx.page.topology.nodes {
-        if is_private_egress_node(node, registry) {
+        if registry.is_private_egress_node(node) {
             if let Some(vpc_id) = ctx.enclosing_vpc_id(node.parent.as_deref()) {
                 vpcs_with_egress.insert(vpc_id);
             }
@@ -185,7 +150,11 @@ fn check_private_subnet_egress(
     }
 }
 
-fn check_isolated_nodes(ctx: &PageContext<'_>, page_path: &str, report: &mut ValidationReport) {
+pub(crate) fn check_isolated_nodes(
+    ctx: &PageContext<'_>,
+    page_path: &str,
+    report: &mut ValidationReport,
+) {
     if ctx.page.topology.nodes.len() <= 1 {
         return;
     }
@@ -228,68 +197,6 @@ pub(crate) fn has_ascii_token(text: &str, targets: &[&str]) -> bool {
         .any(|tok| targets.contains(&tok))
 }
 
-fn is_eventbridge_node(label: &str, sub: &str, slug: &str, entry_id: &str) -> bool {
-    slug.contains("eventbridge")
-        || entry_id.contains("eventbridge")
-        || label.contains("eventbridge")
-        || sub.contains("eventbridge")
-}
-
-pub(crate) fn has_logs_keyword(text: &str) -> bool {
-    has_ascii_token(text, &["log", "logs"])
-        || text.contains("log group")
-        || text.contains("log-group")
-        || text.contains("log_group")
-}
-
-/// Heuristic check (`CloudWatch Logs` and `CloudWatch Metric Alarm` share slug `amazon-cloudwatch`).
-fn is_cw_logs_node(node: &Node) -> bool {
-    let (label, sub, slug, entry_id) = node_lower_fields(node);
-    if is_eventbridge_node(&label, &sub, &slug, &entry_id)
-        || label.contains("alarm")
-        || sub.contains("alarm")
-        || slug.contains("alarm")
-        || entry_id.contains("alarm")
-    {
-        return false;
-    }
-    if node.catalog_ref.is_some() {
-        let is_cw_catalog = slug.contains("cloudwatch")
-            || entry_id.contains("cloudwatch")
-            || has_logs_keyword(&slug)
-            || has_logs_keyword(&entry_id);
-        if !is_cw_catalog {
-            return false;
-        }
-    } else if !label.contains("cloudwatch") && !has_logs_keyword(&label) {
-        return false;
-    }
-    has_logs_keyword(&slug)
-        || has_logs_keyword(&entry_id)
-        || has_logs_keyword(&label)
-        || has_logs_keyword(&sub)
-}
-
-/// Heuristic check excluding EventBridge rules whose subtitle may mention `"Alarm"`.
-fn is_cw_alarm_node(node: &Node) -> bool {
-    let (label, sub, slug, entry_id) = node_lower_fields(node);
-    if is_eventbridge_node(&label, &sub, &slug, &entry_id) {
-        return false;
-    }
-    if node.catalog_ref.is_some()
-        && !slug.contains("cloudwatch")
-        && !entry_id.contains("cloudwatch")
-        && !slug.contains("alarm")
-        && !entry_id.contains("alarm")
-    {
-        return false;
-    }
-    label.contains("alarm")
-        || sub.contains("alarm")
-        || slug.contains("alarm")
-        || entry_id.contains("alarm")
-}
-
 fn edge_mentions_log_filter(edge: &Edge) -> bool {
     const FILTER_PHRASES: &[&str] = &["metric filter", "subscription filter", "log filter"];
     let matches = |text: &str| {
@@ -299,9 +206,10 @@ fn edge_mentions_log_filter(edge: &Edge) -> bool {
     edge.label.as_deref().is_some_and(matches) || edge.description.as_deref().is_some_and(matches)
 }
 
-fn check_cw_logs_to_alarm_edges(
+pub(crate) fn check_cw_logs_to_alarm_edges(
     ctx: &PageContext<'_>,
     page_path: &str,
+    registry: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     for (idx, edge) in ctx.page.topology.edges.iter().enumerate() {
@@ -311,10 +219,10 @@ fn check_cw_logs_to_alarm_edges(
         ) else {
             continue;
         };
-        let connects_logs_to_alarm = (is_cw_logs_node(src) && is_cw_alarm_node(dst))
-            || (edge.direction == EdgeDirection::Bidirectional
-                && is_cw_logs_node(dst)
-                && is_cw_alarm_node(src));
+        let is_logs = |n: &Node| registry.node_has_classification(n, "log_group");
+        let is_alarm = |n: &Node| registry.node_has_classification(n, "cw_alarm");
+        let connects_logs_to_alarm = (is_logs(src) && is_alarm(dst))
+            || (edge.direction == EdgeDirection::Bidirectional && is_logs(dst) && is_alarm(src));
         if connects_logs_to_alarm && !edge_mentions_log_filter(edge) {
             report.push(ValidationIssue::warning(
                 validator_codes::BP_CW_LOGS_TO_ALARM_WITHOUT_FILTER,

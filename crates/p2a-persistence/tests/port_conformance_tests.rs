@@ -1,13 +1,14 @@
-//! Shared Port Conformance Test Suite (`F-R17-11`).
+//! Shared Port Conformance Test Suite (`F-R17-11`, `ADR-023`).
 //!
 //! Runs a shared trait-level conformance harness over:
-//! - `SqliteRepository` (`:memory:` and file-backed WAL DB) implementing `DocumentRepository`,
-//!   `VersionRepository`, `AuditLogPort`, and `RuntimeRunRepository`
-//! - `WorkspaceProjectStore` implementing `WorkspaceIacFilePort`
+//! - `SqliteRepository` (`:memory:` and file-backed WAL DB) implementing `DocumentReadPort`,
+//!   `DocumentWritePort`, `HistoryCursorPort`, `VersionSnapshotPort`, `AuditLogPort`,
+//!   `RuntimeRunStore`, `ProposalLifecyclePort`, and `ProposalQueryPort`
+//! - `WorkspaceProjectStore` implementing `WorkspaceIacReader` and `WorkspaceIacWriter`
 //!
 //! Verifies v6/v7 CAS revision conflict, `state_revision` increment, atomic receipt persistence
 //! across document deletion (`ON DELETE CASCADE`), `apply_history_cursor_transition_atomic`,
-//! `RuntimeRunRepository` CAS + paged queries + retention purge, and `write_iac_files_atomic`
+//! proposal CAS + paged queries + retention purge, and `write_iac_files_atomic`
 //! full staging + rollback on error.
 
 use std::error::Error;
@@ -17,10 +18,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use p2a_persistence::{SqliteRepository, WorkspaceProjectStore};
 use p2a_ports::{
-    AuditEventRecord, AuditLogPort, DocumentHistoryCursor, DocumentRepository,
-    DocumentVersionRecord, PortErrorCategory, ProposalQueryFilter, ProposalRecord,
-    ProposalTerminalReceipt, RunCasSpec, RunStateCasUpdate, RuntimeRunRepository,
-    VersionRepository, WorkspaceIacFilePort, MAX_IAC_FILE_BYTES,
+    AuditEventRecord, AuditLogPort, DocumentHistoryCursor, DocumentReadPort, DocumentVersionRecord,
+    DocumentWritePort, HistoryCursorPort, PortErrorCategory, ProposalLifecyclePort,
+    ProposalQueryFilter, ProposalQueryPort, ProposalRecord, ProposalTerminalReceipt, RunCasSpec,
+    RunStateCasUpdate, RuntimeRunStore, VersionSnapshotPort, WorkspaceIacReader,
+    WorkspaceIacWriter, MAX_IAC_FILE_BYTES,
 };
 use p2a_schema::{canonicalize_document, parse_yaml, ArchitectureDocument};
 use serde_json::json;
@@ -65,12 +67,17 @@ fn audit_evt(event_id: &str, doc_id: &str, action: &str, ts: u64) -> AuditEventR
 
 fn run_document_and_history_conformance<R>(repo: &R) -> TestResult
 where
-    R: DocumentRepository + VersionRepository + AuditLogPort + RuntimeRunRepository,
+    R: DocumentReadPort
+        + DocumentWritePort
+        + HistoryCursorPort
+        + VersionSnapshotPort
+        + AuditLogPort
+        + ProposalLifecyclePort,
 {
     let doc_id = "conf_doc_1";
     let v0_doc = sample_doc(doc_id, 0, "Conformance v0")?;
 
-    // 1. Pre-document draft proposal linked atomically via `commit_document_change_with_cas_v6`.
+    // 1. Pre-document draft proposal linked atomically via `commit_atomic`.
     let draft = ProposalRecord {
         run_id: "prop_v6_create".to_string(),
         target_document_id: doc_id.to_string(),
@@ -91,7 +98,7 @@ where
 
     // Stale state_revision on proposal MUST reject and roll back document creation.
     let stale_prop_err = repo
-        .commit_document_change_with_cas_v6(
+        .commit_atomic(
             &v0_doc,
             None,
             Some(&DocumentVersionRecord {
@@ -133,7 +140,7 @@ where
         decided_at_epoch_secs: 1_010,
         retain_until_epoch_secs: 1_010 + 7 * 86_400,
     };
-    let s0 = repo.commit_document_change_with_cas_v6(
+    let s0 = repo.commit_atomic(
         &v0_doc,
         None,
         Some(&DocumentVersionRecord {
@@ -164,7 +171,7 @@ where
 
     // 2. Second version v1 + stale expected_rev CAS rejection.
     let v1_doc = sample_doc(doc_id, 1, "Conformance v1")?;
-    let s1 = repo.commit_document_change_with_cas_v6(
+    let s1 = repo.commit_atomic(
         &v1_doc,
         Some(0),
         Some(&DocumentVersionRecord {
@@ -181,7 +188,7 @@ where
 
     let stale_doc = sample_doc(doc_id, 1, "Stale overwrite")?;
     let stale_rev_err = repo
-        .commit_document_change_with_cas_v6(&stale_doc, Some(0), None, None, None)
+        .commit_atomic(&stale_doc, Some(0), None, None, None)
         .err()
         .ok_or("expected stale document revision conflict")?;
     assert_eq!(stale_rev_err.category, PortErrorCategory::Conflict);
@@ -333,10 +340,14 @@ where
 
 fn run_runtime_proposals_conformance<R>(repo: &R) -> TestResult
 where
-    R: DocumentRepository + RuntimeRunRepository,
+    R: DocumentReadPort
+        + DocumentWritePort
+        + RuntimeRunStore
+        + ProposalLifecyclePort
+        + ProposalQueryPort,
 {
     let doc = sample_doc("conf_runs_doc", 0, "Runs Conformance")?;
-    repo.save_document(None, &doc, 2_000)?;
+    repo.commit_atomic(&doc, None, None, None, None)?;
 
     for (idx, status) in ["pending_approval", "pending_approval", "pending_approval"]
         .iter()
@@ -462,10 +473,10 @@ where
     Ok(())
 }
 
-fn run_iac_atomic_conformance(
-    store: &dyn WorkspaceIacFilePort,
-    root: &std::path::Path,
-) -> TestResult {
+fn run_iac_atomic_conformance<S>(store: &S, root: &std::path::Path) -> TestResult
+where
+    S: WorkspaceIacReader + WorkspaceIacWriter,
+{
     store.write_iac_files_atomic(&[
         ("main.tf".to_string(), "initial = 1\n".to_string()),
         ("vars.tfvars".to_string(), "env = \"dev\"\n".to_string()),

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use p2a_schema::Node;
 use serde_json::Value;
 
+use crate::autofix::{iam_ssm_fixes, AutoFixContext, AutoFixPlan};
+use crate::error::WellArchitectedError;
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
@@ -12,7 +14,9 @@ use crate::rules::helpers::{
     doc_policy_bool, is_compute_caller, is_ssm_parameter, meta_bool, meta_str, rule_def,
     SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 fn ssm_param_type(node: &Node) -> Option<&str> {
     meta_str(&node.metadata, &["parameter_type", "type", "ssm_type"])
@@ -74,11 +78,33 @@ impl WellArchitectedRule for SsmSecureStringKmsRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes.iter().any(|(_, n)| is_ssm_parameter(n))
+        ctx.all_nodes
+            .iter()
+            .any(|(_, n)| is_ssm_parameter(n, ctx.catalog))
+    }
+
+    fn supports_autofix(&self) -> bool {
+        true
+    }
+
+    fn can_autofix(&self, ctx: &AutoFixEligibilityContext<'_>) -> bool {
+        ctx.target_node
+            .is_some_and(|n| iam_ssm_fixes::can_fix_ssm_securestring(ctx.doc, ctx.finding, n))
+    }
+
+    fn autofix(
+        &self,
+        ctx: &AutoFixContext<'_>,
+    ) -> Option<Result<AutoFixPlan, WellArchitectedError>> {
+        Some(iam_ssm_fixes::fix_ssm_securestring_kms(ctx))
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_ssm_parameter(n)) {
+        for (_, n) in ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_ssm_parameter(n, ctx.catalog))
+        {
             let Some(ptype) = ssm_param_type(n) else {
                 out.push(
                     SingleElementFinding {
@@ -195,7 +221,7 @@ fn find_ssm_decrypt_targets<'a>(ctx: &'a RuleEvalContext<'a>) -> Vec<(&'a Node, 
             ) else {
                 continue;
             };
-            if is_compute_caller(src) && is_ssm_parameter(dst) {
+            if is_compute_caller(src, ctx.catalog) && is_ssm_parameter(dst, ctx.catalog) {
                 let ptype = ssm_param_type(dst);
                 let needs_decrypt = ptype.is_none()
                     || ptype.is_some_and(|t| t.eq_ignore_ascii_case("SecureString"));
@@ -207,7 +233,7 @@ fn find_ssm_decrypt_targets<'a>(ctx: &'a RuleEvalContext<'a>) -> Vec<(&'a Node, 
         }
         for n in &page.topology.nodes {
             if !seen_callers.contains(n.id.as_str())
-                && is_compute_caller(n)
+                && is_compute_caller(n, ctx.catalog)
                 && (caller_with_decryption(n).is_some()
                     || meta_bool(&n.metadata, &["reads_ssm_secure_string"]).unwrap_or(false))
             {

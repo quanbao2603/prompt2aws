@@ -24,10 +24,13 @@ use p2a_ai::{
     MAX_SECTIONS, MAX_SECTION_BYTES,
 };
 use p2a_application::{
-    AiArchitectureService, ApplicationError, ArchitectureGovernanceService, CatalogService,
-    CommitProposalRequest, DefaultApprovalPolicy, ExportArchitectureRequest, ExportFormat,
-    GenerateTopologyRequest, IacService, IacTargetFormat, PureAppServices, RuntimeRunService,
-    SimulationService, WorkspaceDocumentService,
+    AiArchitectureService, AiLongSpecRunConfig, AiLongSpecRunCoordinator, ApplicationError,
+    ApplyTopologyCommandRequest, ApprovalTokenService, ArchitectureGovernanceService,
+    AuditSequenceCounter, CanvasEditService, CatalogService, CommitProposalRequest,
+    DefaultApprovalPolicy, DocumentLifecycleService, ExportArchitectureRequest, ExportFormat,
+    GenerateTopologyRequest, IacService, IacTargetFormat, IssueActionTokenRequest,
+    ProposalPreviewService, PureAppServices, RestoreVersionRequest, SimulationService,
+    VersionHistoryService,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_drift::SourceOfTruthPolicy;
@@ -35,19 +38,19 @@ use p2a_drift::SourceOfTruthPolicy;
 use p2a_export::ExportError;
 use p2a_export::{DrawioImportOptions, EXPORT_FIDELITY_EDGE_DESCRIPTION_OMITTED};
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities, AiProviderPort,
-    ApprovalAction, ApprovalActor, AtomicCancelFlag, AuditEventRecord, AuditLogPort, BoxFuture,
-    CancellationCheck, DocumentRepository, DocumentSummary, DocumentVersionRecord,
-    DocumentVersionSnapshot, DocumentVersionSummary, NetworkState, NeverCancelled, PortError,
-    ProposalQueryFilter, ProposalRecord, RunCasSpec, RunStateCasUpdate, RuntimeRunRecord,
-    RuntimeRunRepository, RuntimeRunSyncSummary, TokenUsage, VersionRepository,
+    AiCompletionRequest, AiCompletionResponse, AiExecutionHooks, AiProviderCapabilities,
+    AiProviderPort, ApprovalAction, ApprovalActor, AtomicCancelFlag, AuditEventRecord,
+    AuditLogPort, BoxFuture, CancellationCheck, DocumentReadPort, DocumentSummary,
+    DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary, DocumentWritePort,
+    HistoryCursorPort, NetworkState, NeverCancelled, PortError, ProposalLifecyclePort,
+    ProposalQueryFilter, ProposalQueryPort, ProposalRecord, RunCasSpec, RunStateCasUpdate,
+    RuntimeRunRecord, RuntimeRunStore, RuntimeRunSyncSummary, TokenUsage, VersionSnapshotPort,
 };
 use p2a_schema::layout::{EdgeLayoutOverride, NodeLayoutOverride, Point2D};
 use p2a_schema::patch::{EdgeChanges, PatchActor, PatchSource, TopologyOperation, TopologyPatch};
 use p2a_schema::projection::ExportFidelity;
 use p2a_schema::{
-    canonicalize_document, fingerprint_full, fingerprint_topology, parse_yaml,
-    ArchitectureDocument, AWS_CATALOG_ID,
+    fingerprint_full, fingerprint_topology, parse_yaml, ArchitectureDocument, AWS_CATALOG_ID,
 };
 use p2a_security_core::ApprovalTokenGuard;
 use p2a_simulation::SimulationConfig;
@@ -89,19 +92,8 @@ impl InMemoryWorkspace {
             proposals: Mutex::new(BTreeMap::new()),
         })
     }
-}
 
-impl DocumentRepository for InMemoryWorkspace {
-    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
-        Ok(self
-            .docs
-            .lock()
-            .map_err(|_| PortError::conflict("lock poisoned"))?
-            .get(id)
-            .cloned())
-    }
-
-    fn save_document(
+    fn save_doc_inner(
         &self,
         expected_revision: Option<u64>,
         doc: &ArchitectureDocument,
@@ -133,36 +125,55 @@ impl DocumentRepository for InMemoryWorkspace {
             updated_at_epoch_secs,
         })
     }
+}
 
-    fn commit_document_change_atomic(
+impl DocumentReadPort for InMemoryWorkspace {
+    fn get_document(&self, id: &str) -> Result<Option<ArchitectureDocument>, PortError> {
+        Ok(self
+            .docs
+            .lock()
+            .map_err(|_| PortError::conflict("lock poisoned"))?
+            .get(id)
+            .cloned())
+    }
+
+    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+impl DocumentWritePort for InMemoryWorkspace {
+    fn commit_atomic(
         &self,
         doc: &ArchitectureDocument,
         expected_rev: Option<u64>,
         version_snapshot: Option<&DocumentVersionRecord>,
         audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<(&str, &str, &str, u64)>,
+        run_cas: Option<RunCasSpec<'_>>,
     ) -> Result<DocumentSummary, PortError> {
-        if let Some((run_id, expected_status, new_status, ts)) = run_cas {
+        if let Some(cas) = run_cas {
             let mut pg = self
                 .proposals
                 .lock()
                 .map_err(|_| PortError::conflict("lock poisoned"))?;
             let rec = pg
-                .get_mut(run_id)
+                .get_mut(cas.run_id)
                 .ok_or_else(|| PortError::not_found("proposal not found"))?;
-            if rec.status != expected_status {
+            if rec.status != cas.expected_status
+                || rec.state_revision != cas.expected_state_revision
+            {
                 return Err(PortError::conflict("proposal CAS conflict"));
             }
-            rec.status = new_status.to_string();
+            rec.status = cas.new_status.to_string();
             rec.state_revision = rec.state_revision.saturating_add(1);
-            rec.updated_at_epoch_secs = Some(ts);
+            rec.updated_at_epoch_secs = Some(cas.now_epoch_secs);
             rec.document_id = Some(doc.meta.id.clone());
             rec.is_pre_document_draft = false;
         }
         let ts = version_snapshot
             .map(|v| v.created_at_epoch_secs)
             .unwrap_or(0);
-        let summary = self.save_document(expected_rev, doc, ts)?;
+        let summary = self.save_doc_inner(expected_rev, doc, ts)?;
         if let Some(ver) = version_snapshot {
             let mut vg = self
                 .versions
@@ -191,22 +202,6 @@ impl DocumentRepository for InMemoryWorkspace {
             self.record_event(ev)?;
         }
         Ok(summary)
-    }
-
-    fn commit_document_change_with_cas_v6(
-        &self,
-        doc: &ArchitectureDocument,
-        expected_rev: Option<u64>,
-        version_snapshot: Option<&DocumentVersionRecord>,
-        audit_event: Option<&AuditEventRecord>,
-        run_cas: Option<RunCasSpec<'_>>,
-    ) -> Result<DocumentSummary, PortError> {
-        let legacy = run_cas.map(|c| (c.run_id, c.expected_status, c.new_status, c.now_epoch_secs));
-        self.commit_document_change_atomic(doc, expected_rev, version_snapshot, audit_event, legacy)
-    }
-
-    fn list_documents(&self) -> Result<Vec<DocumentSummary>, PortError> {
-        Ok(Vec::new())
     }
 
     fn delete_document(&self, expected_revision: u64, id: &str) -> Result<(), PortError> {
@@ -252,6 +247,20 @@ impl DocumentRepository for InMemoryWorkspace {
         self.delete_document(expected_revision, id)?;
         self.record_event(audit_event)
     }
+}
+
+impl HistoryCursorPort for InMemoryWorkspace {
+    fn get_history_cursor(
+        &self,
+        document_id: &str,
+    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
+        let list = self.list_versions(document_id)?;
+        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
+            document_id: document_id.to_string(),
+            current_version_id: Some(v.version_id.clone()),
+            redo_stack: Vec::new(),
+        }))
+    }
 
     fn apply_history_cursor_transition_atomic(
         &self,
@@ -261,13 +270,13 @@ impl DocumentRepository for InMemoryWorkspace {
         audit_event: &AuditEventRecord,
         now_epoch_secs: u64,
     ) -> Result<DocumentSummary, PortError> {
-        let sum = self.save_document(Some(expected_rev), doc, now_epoch_secs)?;
+        let sum = self.save_doc_inner(Some(expected_rev), doc, now_epoch_secs)?;
         self.record_event(audit_event)?;
         Ok(sum)
     }
 }
 
-impl VersionRepository for InMemoryWorkspace {
+impl VersionSnapshotPort for InMemoryWorkspace {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -327,43 +336,6 @@ impl VersionRepository for InMemoryWorkspace {
             .find(|v| v.meta.document_id == document_id && v.meta.version_id == version_id)
             .cloned())
     }
-
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<p2a_ports::DocumentHistoryCursor>, PortError> {
-        let list = self.list_versions(document_id)?;
-        Ok(list.first().map(|v| p2a_ports::DocumentHistoryCursor {
-            document_id: document_id.to_string(),
-            current_version_id: Some(v.version_id.clone()),
-            redo_stack: Vec::new(),
-        }))
-    }
-
-    fn restore_version(
-        &self,
-        expected_revision: u64,
-        document_id: &str,
-        version_id: &str,
-        actor: &str,
-        now_epoch_secs: u64,
-    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
-        let snap = self
-            .get_version_snapshot(document_id, version_id)?
-            .ok_or_else(|| PortError::not_found("version not found"))?;
-        let mut restored = snap.document;
-        restored.document_revision = expected_revision.saturating_add(1);
-        let restored = canonicalize_document(&restored);
-        self.save_document(Some(expected_revision), &restored, now_epoch_secs)?;
-        let ver = self.create_version(
-            &restored,
-            Some(version_id),
-            actor,
-            "restore",
-            now_epoch_secs,
-        )?;
-        Ok((restored, ver))
-    }
 }
 
 impl AuditLogPort for InMemoryWorkspace {
@@ -384,7 +356,7 @@ impl AuditLogPort for InMemoryWorkspace {
     }
 }
 
-impl RuntimeRunRepository for InMemoryWorkspace {
+impl RuntimeRunStore for InMemoryWorkspace {
     fn save_run(&self, run: &RuntimeRunRecord) -> Result<(), PortError> {
         self.runs
             .lock()
@@ -456,7 +428,9 @@ impl RuntimeRunRepository for InMemoryWorkspace {
         out.truncate(capped);
         Ok(out)
     }
+}
 
+impl ProposalLifecyclePort for InMemoryWorkspace {
     fn save_proposal(&self, record: &ProposalRecord) -> Result<(), PortError> {
         self.proposals
             .lock()
@@ -499,6 +473,23 @@ impl RuntimeRunRepository for InMemoryWorkspace {
         Ok(rec.clone())
     }
 
+    fn get_terminal_receipt(
+        &self,
+        _run_id: &str,
+    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
+        Ok(None)
+    }
+
+    fn purge_expired_with_retention(
+        &self,
+        now_epoch_secs: u64,
+        _retention_secs: u64,
+    ) -> Result<usize, PortError> {
+        self.purge_expired_runs(now_epoch_secs)
+    }
+}
+
+impl ProposalQueryPort for InMemoryWorkspace {
     fn query_proposals_paged(
         &self,
         filter: &ProposalQueryFilter,
@@ -553,21 +544,6 @@ impl RuntimeRunRepository for InMemoryWorkspace {
             })
             .collect();
         Ok((items, None))
-    }
-
-    fn get_terminal_receipt(
-        &self,
-        _run_id: &str,
-    ) -> Result<Option<p2a_ports::ProposalTerminalReceipt>, PortError> {
-        Ok(None)
-    }
-
-    fn purge_expired_with_retention(
-        &self,
-        now_epoch_secs: u64,
-        _retention_secs: u64,
-    ) -> Result<usize, PortError> {
-        self.purge_expired_runs(now_epoch_secs)
     }
 }
 
@@ -634,6 +610,7 @@ impl AiProviderPort for StressProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: self.max_context_bytes,
             max_output_tokens: self.max_output_tokens,
             network_state: NetworkState::LocalOnly,
@@ -641,12 +618,16 @@ impl AiProviderPort for StressProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
+            if hooks.require_streaming {
+                return Err(PortError::not_supported("streaming unsupported"));
+            }
             if cancel.is_cancelled() {
                 return Err(PortError::cancelled());
             }
@@ -759,15 +740,28 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
     let verifier = Arc::new(ApprovalTokenGuard::from_key_bytes([0x99u8; 32]));
     let entropy: Arc<dyn p2a_ports::EntropySourcePort> = Arc::new(DeterministicTestEntropy::new());
     let store = InMemoryWorkspace::new();
-    let runtime_runs = RuntimeRunService::new(
+    let audit_seq = Arc::new(AuditSequenceCounter::new());
+    let runtime_runs = AiLongSpecRunCoordinator::from_config(AiLongSpecRunConfig {
+        proposal_lifecycle: store.as_ref(),
+        doc_reads: store.as_ref(),
+        doc_writes: store.as_ref(),
+        history_cursor: store.as_ref(),
+        versions: store.as_ref(),
+        audit: store.as_ref(),
+        policy: policy.as_ref(),
+        verifier: verifier.as_ref(),
+        catalog: &catalog_svc,
+        entropy: entropy.as_ref(),
+        audit_seq: &audit_seq,
+        workspace_lease: None,
+    });
+    let previews = ProposalPreviewService::new(
         store.clone(),
         store.clone(),
         store.clone(),
         store.clone(),
-        policy.clone(),
-        verifier.clone(),
-        catalog_svc,
-        Arc::clone(&entropy),
+        store.clone(),
+        Arc::clone(&catalog_svc),
     );
     let ai_svc = AiArchitectureService::new(&registry, policy.as_ref());
     let pure_services = PureAppServices::from_embedded()?;
@@ -840,7 +834,7 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
 
     // 2. Persist preview -> inspect via MCP inbox & preview bundle (must expose Edge.description, never raw HMAC secret)
     runtime_runs.save_long_spec_preview(&preview)?;
-    let inbox = runtime_runs.list_mcp_proposals_inbox_workspace(
+    let inbox = previews.list_mcp_proposals_inbox_workspace(
         Some("serverless_incident_remediation"),
         1_700_100_005,
         20,
@@ -850,7 +844,7 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
     assert!(!inbox_json.contains("approval_binding"));
     assert!(!inbox_json.contains(&preview.provenance.nonce));
 
-    let mcp_bundle = runtime_runs.preview_mcp_proposal_workspace(
+    let mcp_bundle = previews.preview_mcp_proposal_workspace(
         Some("serverless_incident_remediation"),
         &preview.provenance.proposal_id,
         1_700_100_005,
@@ -914,17 +908,19 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
     assert_eq!(committed_res.document.document_revision, 1);
 
     // Verify EditGateConflict is returned when applying a patch with stale revision against committed rev 1.
-    let stale_cmd_err = WorkspaceDocumentService::new(
+    let stale_cmd_err = CanvasEditService::new(DocumentLifecycleService::new(
+        store.as_ref(),
+        store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
         entropy.as_ref(),
-    )
-    .apply_topology_command(
-        "serverless_incident_remediation",
-        0,
-        &TopologyPatch {
+    ))
+    .apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: "serverless_incident_remediation",
+        expected_revision: 0,
+        patch: &TopologyPatch {
             patch_kind: "topology".to_string(),
             patch_version: 1,
             document_revision: Some(0),
@@ -939,12 +935,12 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
             },
             operations: Vec::new(),
         },
-        &registry,
-        &ApprovalActor::WebUser,
-        None,
-        verifier.as_ref(),
-        1_700_100_012,
-    )
+        catalog: &registry,
+        actor: &ApprovalActor::WebUser,
+        approval_token: None,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 1_700_100_012,
+    })
     .err()
     .ok_or("expected EditGateConflict on stale revision 0 vs live rev 1")?;
     assert!(matches!(
@@ -974,13 +970,17 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
     assert_eq!(replay_err.error_code(), "PROPOSAL_ALREADY_DECIDED");
 
     // 4. Reload from workspace -> inject pinned layout overrides + XML-like untrusted Edge.description -> commit rev 2
-    let ws = WorkspaceDocumentService::new(
+    let ws = DocumentLifecycleService::new(
+        store.as_ref(),
+        store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         store.as_ref(),
         policy.as_ref(),
         entropy.as_ref(),
     );
+    let canvas = CanvasEditService::new(ws.clone());
+    let history = VersionHistoryService::new(ws.clone());
     let reloaded_v1 = ws
         .open_document("serverless_incident_remediation")?
         .ok_or("missing committed doc on reload")?;
@@ -1048,16 +1048,16 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
             },
         }],
     };
-    let res_v2 = ws.apply_topology_command(
-        "serverless_incident_remediation",
-        1,
-        &update_patch,
-        &registry,
-        &ApprovalActor::WebUser,
-        None,
-        verifier.as_ref(),
-        1_700_100_030,
-    )?;
+    let res_v2 = canvas.apply_topology_command(ApplyTopologyCommandRequest {
+        document_id: "serverless_incident_remediation",
+        expected_revision: 1,
+        patch: &update_patch,
+        catalog: &registry,
+        actor: &ApprovalActor::WebUser,
+        approval_token: None,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 1_700_100_030,
+    })?;
     assert_eq!(res_v2.document.document_revision, 2);
 
     // 5. Export via `PureAppServices::export_architecture` across SVG / Draw.io / Mermaid / PNG
@@ -1159,27 +1159,29 @@ fn serverless_full_lifecycle_preview_hmac_cas_export_roundtrip_and_version_resto
 
     // 6. Version Restore: restore ver1_pinned -> original Edge.description and pinned overrides come back!
     let fp_v2 = fingerprint_topology(&res_v2.document)?;
-    let restore_token = WorkspaceDocumentService::issue_signed_action_token(
-        &ver1_pinned.version_id,
-        ApprovalAction::RestoreVersion,
-        ApprovalActor::WebUser,
-        "serverless_incident_remediation",
-        2,
-        &fp_v2,
-        1_700_100_040,
-        300,
-        "restore-dqa5-nonce".to_string(),
+    let restore_token = ApprovalTokenService::issue_signed_action_token_req(
+        IssueActionTokenRequest {
+            proposal_id: &ver1_pinned.version_id,
+            action: ApprovalAction::RestoreVersion,
+            actor: ApprovalActor::WebUser,
+            document_id: "serverless_incident_remediation",
+            expected_revision: 2,
+            topology_fingerprint: &fp_v2,
+            now_epoch_secs: 1_700_100_040,
+            ttl_secs: 300,
+            nonce: "restore-dqa5-nonce".to_string(),
+        },
         verifier.as_ref(),
     )?;
-    let restored = ws.restore_version(
-        "serverless_incident_remediation",
-        &ver1_pinned.version_id,
-        2,
-        &ApprovalActor::WebUser,
-        &restore_token,
-        verifier.as_ref(),
-        1_700_100_040,
-    )?;
+    let restored = history.restore_version(RestoreVersionRequest {
+        document_id: "serverless_incident_remediation",
+        version_id: &ver1_pinned.version_id,
+        expected_revision: 2,
+        actor: &ApprovalActor::WebUser,
+        approval_token: &restore_token,
+        verifier: verifier.as_ref(),
+        now_epoch_secs: 1_700_100_040,
+    })?;
     assert_eq!(restored.document.document_revision, 3);
     assert_eq!(
         restored.document.pages[0]

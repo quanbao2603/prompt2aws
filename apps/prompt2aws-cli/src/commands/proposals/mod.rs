@@ -9,7 +9,7 @@ mod diff;
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{CliDbState, CliRuntime};
+use crate::composition::{CliDbState, CliWorkspaceReadAccess};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum ProposalKindArg {
@@ -136,7 +136,9 @@ pub struct RejectProposalArgs {
     pub json: bool,
 }
 
-pub(crate) fn check_read_existing_db_ready(runtime: &CliRuntime) -> Result<bool, CliFailure> {
+pub(crate) fn check_read_existing_db_ready(
+    runtime: &dyn CliWorkspaceReadAccess,
+) -> Result<bool, CliFailure> {
     match runtime.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => Ok(true),
         CliDbState::NotInitialized => Ok(false),

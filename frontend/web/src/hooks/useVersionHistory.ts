@@ -1,5 +1,5 @@
 /**
- * Version history modal state, Rust-backed logical undo/redo, and keyboard shortcuts (`Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+0`).
+ * Version history modal state, Rust-backed logical undo/redo, and keyboard shortcuts (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+0`).
  */
 
 import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
@@ -72,7 +72,7 @@ export function useVersionHistory({
       const tag = el?.tagName;
       if (!(e.ctrlKey || e.metaKey) || el?.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const k = e.key.toLowerCase();
-      if (k === "z") { e.preventDefault(); if (e.shiftKey) handleRedo(); else handleUndo(); }
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); handleUndo(); }
       else if (k === "y" && !e.shiftKey) { e.preventDefault(); handleRedo(); }
       else if (k === "0") { e.preventDefault(); triggerFit(); }
     };

@@ -4,15 +4,17 @@
 //! - Interactive input uses masked terminal prompt (`rpassword`), or reads piped stdin cleanly.
 //! - NEVER echoes, prints, or logs raw secret material to stdout or stderr.
 
+#[path = "auth_cmd_probe.rs"]
+mod auth_cmd_probe;
+
 use std::io::{self, BufRead, Write};
 
 use clap::{Subcommand, ValueEnum};
-use p2a_application::{AppServices, ProbeModelRequest};
-use p2a_ports::{CancellationCheck, SecretKey, SecretString};
+use p2a_ports::{SecretKey, SecretString};
 
 use crate::commands::input::{read_bounded_secret, read_bounded_secret_from_reader};
-use crate::commands::progress::run_cancellable_async;
-use crate::commands::CliFailure;
+use crate::commands::{CliFailure, GlobalCliArgs};
+use crate::composition::{self, CliWorkspaceReadAccess, ReadOnlyCliRuntime, WritableCliRuntime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AuthProviderArg {
@@ -37,13 +39,7 @@ impl AuthProviderArg {
     }
 
     pub fn secret_key(&self) -> SecretKey {
-        match self {
-            Self::Openai => SecretKey::openai_api_key(),
-            Self::Gemini => SecretKey::gemini_api_key(),
-            Self::Bedrock => SecretKey::bedrock_api_key(),
-            Self::OpenaiCompatible => SecretKey::openai_compatible_api_key(),
-            Self::AnthropicCompatible => SecretKey::anthropic_compatible_api_key(),
-        }
+        SecretKey::provider_api_key(self.as_str())
     }
 }
 
@@ -96,23 +92,26 @@ pub enum AuthCommands {
     },
 }
 
-/// Executes `prompt2aws auth` using the wired application credential facade.
+/// Executes `prompt2aws auth` using read-only or writable runtime according to subcommand.
 pub fn run_auth_cli(
     cmd: AuthCommands,
-    services: &AppServices,
+    global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     match cmd {
         AuthCommands::Set { provider, json } => {
+            let runtime = composition::build_auth_write_runtime(global)?;
             let prompt = format!("Enter {} API key (input hidden): ", provider.as_str());
             let secret = read_bounded_secret(&prompt)?;
             let trimmed = secret.trim();
             if trimmed.is_empty() {
                 return Err(CliFailure::runtime("API key must not be empty"));
             }
-            services
+            runtime
+                .services()
+                .auth_model()
                 .auth_set_secret(provider.as_str(), &SecretString::new(trimmed))
                 .map_err(|e| {
                     CliFailure::runtime(format!(
@@ -138,6 +137,10 @@ pub fn run_auth_cli(
             }
             Ok(())
         }
+        AuthCommands::Status { json } => {
+            let ro = composition::build_auth_read_runtime(global)?;
+            render_auth_status(&ro, json, &mut out).map_err(CliFailure::runtime)
+        }
         AuthCommands::Test {
             provider,
             model,
@@ -145,61 +148,29 @@ pub fn run_auth_cli(
             region,
             deadline_ms,
             json,
-        } => {
-            let (probe, _, _) = run_cancellable_async(tokio_rt, deadline_ms, |cancel| {
-                let models = &services.models;
-                let proto = provider.as_str().to_string();
-                async move {
-                    let cancel_ref: &dyn CancellationCheck = cancel.as_ref();
-                    models
-                        .probe_provider(
-                            ProbeModelRequest {
-                                profile_id: None,
-                                protocol_or_provider: proto,
-                                model_id: model,
-                                base_url,
-                                aws_region: region,
-                                inline_api_key: None,
-                                use_session_byok_fallback: true,
-                            },
-                            cancel_ref,
-                        )
-                        .await
-                }
-            })?;
-            if json {
-                let pretty = serde_json::to_string_pretty(&probe)
-                    .map_err(|e| CliFailure::runtime(e.to_string()))?;
-                let _ = writeln!(out, "{pretty}");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "Probe {}: ok={} latency={}ms | {}",
-                    probe.provider, probe.ok, probe.latency_ms, probe.message
-                );
-            }
-            if !probe.ok {
-                return Err(CliFailure::runtime(format!(
-                    "provider '{}' probe failed: {}",
-                    provider.as_str(),
-                    probe.message
-                )));
-            }
-            Ok(())
+        } => auth_cmd_probe::run_auth_test_cmd(
+            auth_cmd_probe::AuthTestOpts {
+                provider,
+                model,
+                base_url,
+                region,
+                deadline_ms,
+                json,
+            },
+            global,
+            tokio_rt,
+            &mut out,
+        ),
+        other @ AuthCommands::Delete { .. } => {
+            let runtime = composition::build_auth_write_runtime(global)?;
+            run_auth_with_backend(other, &runtime, io::empty(), &mut out, &mut err)
+                .map_err(CliFailure::runtime)
         }
-        other => run_auth_with_backend(other, services, io::empty(), &mut out, &mut err)
-            .map_err(CliFailure::runtime),
     }
 }
 
-trait AuthSecretBackend {
-    fn set_provider_secret(
-        &self,
-        provider: AuthProviderArg,
-        secret: &SecretString,
-    ) -> Result<(), String>;
+trait AuthReadBackend {
     fn is_provider_configured(&self, provider: AuthProviderArg) -> bool;
-    fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String>;
     fn has_env_override(&self, provider: AuthProviderArg) -> bool;
     fn provider_source(&self, provider: AuthProviderArg) -> &'static str {
         match (
@@ -217,62 +188,163 @@ trait AuthSecretBackend {
     }
 }
 
-impl AuthSecretBackend for AppServices {
+trait AuthSecretBackend: AuthReadBackend {
+    fn set_provider_secret(
+        &self,
+        provider: AuthProviderArg,
+        secret: &SecretString,
+    ) -> Result<(), String>;
+    fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String>;
+}
+
+fn read_auth_provider_source<R: CliWorkspaceReadAccess>(
+    runtime: &R,
+    provider: AuthProviderArg,
+) -> &'static str {
+    let byok = runtime.workspace_read_services().byok_status();
+    let src_str = match provider {
+        AuthProviderArg::Openai => byok.sources.source_of("openai"),
+        AuthProviderArg::Gemini => byok.sources.source_of("gemini"),
+        AuthProviderArg::Bedrock => byok.sources.source_of("bedrock"),
+        AuthProviderArg::OpenaiCompatible => byok.sources.source_of("openai_compatible"),
+        AuthProviderArg::AnthropicCompatible => byok.sources.source_of("anthropic_compatible"),
+    };
+    let has_env = auth_cmd_probe::has_active_env_override(&provider.secret_key());
+    match (src_str, has_env) {
+        ("none", true) | ("env", _) => "env",
+        ("none", false) => "none",
+        (_, true) => "keyring+env",
+        ("memory", false) => "memory",
+        (_, false) => "keyring",
+    }
+}
+
+fn read_ollama_readiness<R: CliWorkspaceReadAccess>(runtime: &R) -> (bool, &'static str) {
+    let byok = runtime.workspace_read_services().byok_status();
+    let configured = byok.providers.is_ready("ollama");
+    let src = if byok.sources.source_of("ollama") == "local" {
+        "local"
+    } else {
+        "none"
+    };
+    (configured, src)
+}
+
+macro_rules! impl_workspace_auth_read {
+    ($ty:ty) => {
+        impl AuthReadBackend for $ty {
+            fn is_provider_configured(&self, provider: AuthProviderArg) -> bool {
+                self.workspace_read_services()
+                    .auth_status()
+                    .into_iter()
+                    .find(|(name, _)| *name == provider.as_str())
+                    .is_some_and(|(_, configured)| configured)
+            }
+
+            fn has_env_override(&self, provider: AuthProviderArg) -> bool {
+                auth_cmd_probe::has_active_env_override(&provider.secret_key())
+            }
+
+            fn provider_source(&self, provider: AuthProviderArg) -> &'static str {
+                read_auth_provider_source(self, provider)
+            }
+
+            fn ollama_readiness(&self) -> (bool, &'static str) {
+                read_ollama_readiness(self)
+            }
+        }
+    };
+}
+
+impl_workspace_auth_read!(ReadOnlyCliRuntime);
+impl_workspace_auth_read!(WritableCliRuntime);
+
+impl AuthSecretBackend for WritableCliRuntime {
     fn set_provider_secret(
         &self,
         provider: AuthProviderArg,
         secret: &SecretString,
     ) -> Result<(), String> {
-        self.auth_set_secret(provider.as_str(), secret)
+        self.services()
+            .auth_model()
+            .auth_set_secret(provider.as_str(), secret)
             .map_err(|e| format!("failed saving {} credential: {e}", provider.as_str()))
     }
 
-    fn is_provider_configured(&self, provider: AuthProviderArg) -> bool {
-        self.auth_status()
-            .into_iter()
-            .find(|(name, _)| *name == provider.as_str())
-            .is_some_and(|(_, configured)| configured)
-    }
-
     fn delete_provider_secret(&self, provider: AuthProviderArg) -> Result<bool, String> {
-        self.auth_delete_secret(provider.as_str())
+        self.services()
+            .auth_model()
+            .auth_delete_secret(provider.as_str())
             .map(|out| out.still_present_in_store)
             .map_err(|e| format!("failed deleting {} credential: {e}", provider.as_str()))
     }
+}
 
-    fn has_env_override(&self, provider: AuthProviderArg) -> bool {
-        has_active_env_override(&provider.secret_key())
+fn render_auth_status<B: AuthReadBackend + ?Sized, W: Write>(
+    backend: &B,
+    json: bool,
+    out: &mut W,
+) -> Result<(), String> {
+    let providers = [
+        AuthProviderArg::Openai,
+        AuthProviderArg::Gemini,
+        AuthProviderArg::Bedrock,
+        AuthProviderArg::OpenaiCompatible,
+        AuthProviderArg::AnthropicCompatible,
+    ];
+    let mut rows: Vec<(&'static str, bool, &'static str)> = Vec::with_capacity(providers.len() + 1);
+    for p in providers {
+        rows.push((
+            p.as_str(),
+            backend.is_provider_configured(p),
+            backend.provider_source(p),
+        ));
     }
-
-    fn provider_source(&self, provider: AuthProviderArg) -> &'static str {
-        let byok = self.models.byok_status();
-        let src_str = match provider {
-            AuthProviderArg::Openai => byok.sources.openai.as_str(),
-            AuthProviderArg::Gemini => byok.sources.gemini.as_str(),
-            AuthProviderArg::Bedrock => byok.sources.bedrock.as_str(),
-            AuthProviderArg::OpenaiCompatible => byok.sources.openai_compatible.as_str(),
-            AuthProviderArg::AnthropicCompatible => byok.sources.anthropic_compatible.as_str(),
-        };
-        let has_env = self.has_env_override(provider);
-        match (src_str, has_env) {
-            ("none", true) | ("env", _) => "env",
-            ("none", false) => "none",
-            (_, true) => "keyring+env",
-            ("memory", false) => "memory",
-            (_, false) => "keyring",
+    let (ollama_ready, ollama_src) = backend.ollama_readiness();
+    rows.push(("ollama", ollama_ready, ollama_src));
+    if json {
+        let mut map = serde_json::Map::new();
+        let mut details = serde_json::Map::new();
+        for &(name, configured, source) in &rows {
+            let status = if configured {
+                "configured"
+            } else {
+                "not-configured"
+            };
+            map.insert(
+                name.to_string(),
+                serde_json::Value::String(status.to_string()),
+            );
+            details.insert(
+                name.to_string(),
+                serde_json::json!({
+                    "configured": configured,
+                    "status": status,
+                    "source": source,
+                }),
+            );
+        }
+        map.insert("details".to_string(), serde_json::Value::Object(details));
+        let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+            .map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "{pretty}");
+    } else {
+        let width = rows
+            .iter()
+            .map(|(n, _, _)| n.len())
+            .max()
+            .unwrap_or(20)
+            .saturating_add(2);
+        for (name, configured, source) in rows {
+            let status = if configured {
+                "configured"
+            } else {
+                "not-configured"
+            };
+            let _ = writeln!(out, "{name:<width$} {status:<15} (source: {source})");
         }
     }
-
-    fn ollama_readiness(&self) -> (bool, &'static str) {
-        let byok = self.models.byok_status();
-        let configured = byok.providers.ollama;
-        let src = if byok.sources.ollama == "local" {
-            "local"
-        } else {
-            "none"
-        };
-        (configured, src)
-    }
+    Ok(())
 }
 
 fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W2: Write>(
@@ -308,69 +380,7 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
             }
             Ok(())
         }
-        AuthCommands::Status { json } => {
-            let providers = [
-                AuthProviderArg::Openai,
-                AuthProviderArg::Gemini,
-                AuthProviderArg::Bedrock,
-                AuthProviderArg::OpenaiCompatible,
-                AuthProviderArg::AnthropicCompatible,
-            ];
-            let mut rows: Vec<(&'static str, bool, &'static str)> =
-                Vec::with_capacity(providers.len() + 1);
-            for p in providers {
-                rows.push((
-                    p.as_str(),
-                    backend.is_provider_configured(p),
-                    backend.provider_source(p),
-                ));
-            }
-            let (ollama_ready, ollama_src) = backend.ollama_readiness();
-            rows.push(("ollama", ollama_ready, ollama_src));
-            if json {
-                let mut map = serde_json::Map::new();
-                let mut details = serde_json::Map::new();
-                for &(name, configured, source) in &rows {
-                    let status = if configured {
-                        "configured"
-                    } else {
-                        "not-configured"
-                    };
-                    map.insert(
-                        name.to_string(),
-                        serde_json::Value::String(status.to_string()),
-                    );
-                    details.insert(
-                        name.to_string(),
-                        serde_json::json!({
-                            "configured": configured,
-                            "status": status,
-                            "source": source,
-                        }),
-                    );
-                }
-                map.insert("details".to_string(), serde_json::Value::Object(details));
-                let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(map))
-                    .map_err(|e| e.to_string())?;
-                let _ = writeln!(out, "{pretty}");
-            } else {
-                let width = rows
-                    .iter()
-                    .map(|(n, _, _)| n.len())
-                    .max()
-                    .unwrap_or(20)
-                    .saturating_add(2);
-                for (name, configured, source) in rows {
-                    let status = if configured {
-                        "configured"
-                    } else {
-                        "not-configured"
-                    };
-                    let _ = writeln!(out, "{name:<width$} {status:<15} (source: {source})");
-                }
-            }
-            Ok(())
-        }
+        AuthCommands::Status { json } => render_auth_status(backend, json, out),
         AuthCommands::Delete { provider, json } => {
             let still_present = backend.delete_provider_secret(provider)?;
             if still_present {
@@ -408,27 +418,6 @@ fn run_auth_with_backend<B: AuthSecretBackend + ?Sized, R: BufRead, W1: Write, W
             Err("auth test requires application runtime probe service".to_string())
         }
     }
-}
-
-fn has_active_env_override(key: &SecretKey) -> bool {
-    let upper_account: String = key
-        .account
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    [format!("P2A_{upper_account}"), upper_account]
-        .into_iter()
-        .any(|var| {
-            std::env::var(&var)
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty())
-        })
 }
 
 #[cfg(test)]

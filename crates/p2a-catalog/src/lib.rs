@@ -4,6 +4,10 @@
 
 pub mod acronym;
 pub mod archive;
+mod descriptor_assets;
+mod descriptor_index;
+mod descriptor_lookup;
+pub mod descriptors;
 pub mod error;
 pub mod registry;
 pub mod resolver;
@@ -25,6 +29,13 @@ pub use archive::{
     compute_catalog_content_hash, discover_aws_icon_archive_url, release_date_from_url,
     validate_archive_entry_path, ArchiveParseOptions, ArchiveProvenance, SyncedCatalogOutput,
     GENERATED_CATALOG_SCHEMA_VERSION, OFFICIAL_AWS_ICONS_PAGE_URL,
+};
+pub use descriptors::{
+    embedded_descriptor_document, parse_service_descriptors_yaml, AwsServiceDescriptor,
+    ClassifierRules, CloudPlacementHint, CloudResourceMapping, ContainerGroupKind,
+    ContainerGroupSpec, FallbackIconRole, ServiceDescriptorDocument, ServiceRole,
+    SimulationProfileDefaults, EMBEDDED_SERVICE_DESCRIPTORS_YAML,
+    SUPPORTED_DESCRIPTOR_SCHEMA_VERSION,
 };
 pub use error::{catalog_error_codes, CatalogError};
 pub use p2a_schema::catalog::CatalogServiceMetadata;

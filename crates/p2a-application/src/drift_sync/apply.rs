@@ -1,10 +1,12 @@
 //! Approval-gated drift sync execution with source digest recheck and immutable direction/target
 //! binding (`ADR-013`, `ADR-017`).
 
+use std::sync::Arc;
+
 use p2a_ports::{
     ApprovalAction, ApprovalActor, NeverCancelled, ProposalRecord, ProposalTerminalReceipt,
-    ProposedAction, RunCasSpec, WorkspaceLeaseGuard, DEFAULT_WORKSPACE_LEASE_TTL_SECS,
-    MAX_IAC_FILE_BYTES,
+    ProposedAction, RunCasSpec, VerifyApprovalTokenRequest, WorkspaceLeaseGuard,
+    DEFAULT_WORKSPACE_LEASE_TTL_SECS, MAX_IAC_FILE_BYTES,
 };
 use p2a_schema::patch::{apply_topology_patch, PatchApplyOutcome, TopologyPatch};
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
@@ -15,8 +17,8 @@ use super::{
     sha256_prefixed, DriftSyncApplyOutcome, DriftSyncApplyRequest, DriftSyncDeps,
     DriftSyncDirection, DRIFT_SYNC_PROPOSAL_RUN_KIND,
 };
-use crate::render_export_service::{LayoutService, RenderArchitectureRequest};
-use crate::workspace_service::{AtomicCommitSpec, WorkspaceDocumentService};
+use crate::render_export::{LayoutService, RenderArchitectureRequest};
+use crate::workspace_service::{AtomicCommitSpec, DocumentLifecycleService};
 use crate::ApplicationError;
 
 pub(crate) fn apply_drift_sync(
@@ -48,13 +50,13 @@ pub(crate) fn apply_drift_sync_with_lease(
         });
     }
 
-    let run =
-        deps.runs
-            .get_proposal(&req.proposal_id)?
-            .ok_or_else(|| ApplicationError::NotFound {
-                code: "PROPOSAL_NOT_FOUND",
-                message: format!("drift proposal '{}' not found", req.proposal_id),
-            })?;
+    let run = deps
+        .proposal_lifecycle
+        .get_proposal(&req.proposal_id)?
+        .ok_or_else(|| ApplicationError::NotFound {
+            code: "PROPOSAL_NOT_FOUND",
+            message: format!("drift proposal '{}' not found", req.proposal_id),
+        })?;
     if run.kind != DRIFT_SYNC_PROPOSAL_RUN_KIND || run.target_document_id != req.document_id {
         return Err(ApplicationError::NotFound {
             code: "PROPOSAL_NOT_FOUND",
@@ -83,15 +85,19 @@ pub(crate) fn apply_drift_sync_with_lease(
     verify_immutable_drift_binding(&run, req)?;
     verify_live_source_digest(deps, &run)?;
 
-    let ws = WorkspaceDocumentService::new(
-        deps.docs,
+    let lifecycle = DocumentLifecycleService::new(
+        deps.doc_reads,
+        deps.doc_writes,
+        deps.history_cursor,
         deps.versions,
         deps.audit,
         deps.policy,
         deps.entropy,
-    );
+    )
+    .with_audit_counter(Arc::clone(deps.audit_seq));
     let live_doc =
-        ws.open_document(&req.document_id)?
+        lifecycle
+            .open_document(&req.document_id)?
             .ok_or_else(|| ApplicationError::NotFound {
                 code: "DOC_NOT_FOUND",
                 message: format!("document '{}' not found", req.document_id),
@@ -131,22 +137,24 @@ pub(crate) fn apply_drift_sync_with_lease(
     }
 
     deps.verifier
-        .verify_and_consume(
-            &req.approval_token,
-            &req.proposal_id,
-            ApprovalAction::DriftSyncApply,
-            &req.approval_token.actor,
-            &req.document_id,
-            req.expected_document_revision,
-            &req.base_topology_fingerprint,
-            req.now_epoch_secs,
-        )
+        .verify_and_consume(&VerifyApprovalTokenRequest {
+            token: &req.approval_token,
+            expected_proposal_id: &req.proposal_id,
+            expected_action: ApprovalAction::DriftSyncApply,
+            expected_actor: &req.approval_token.actor,
+            expected_doc_id: &req.document_id,
+            expected_revision: req.expected_document_revision,
+            expected_fingerprint: &req.base_topology_fingerprint,
+            now_epoch_secs: req.now_epoch_secs,
+        })
         .map_err(|err| ApplicationError::ApprovalRejected {
             reason: err.message,
         })?;
 
     match req.direction {
-        DriftSyncDirection::IacToDiagram => apply_iac_to_diagram(deps, &ws, &run, &live_doc, req),
+        DriftSyncDirection::IacToDiagram => {
+            apply_iac_to_diagram(deps, &lifecycle, &run, &live_doc, req)
+        }
         DriftSyncDirection::DiagramToIac => {
             apply_diagram_to_iac(deps, &run, &live_doc, &live_fp, req, lease)
         }
@@ -207,7 +215,7 @@ fn verify_live_source_digest(
         return Ok(());
     };
     let content = deps
-        .workspace_iac
+        .iac_reader
         .read_bounded_iac_file(rel_path, MAX_IAC_FILE_BYTES)
         .map_err(|err| ApplicationError::Conflict {
             code: "DRIFT_SOURCE_STALE",
@@ -227,7 +235,7 @@ fn verify_live_source_digest(
 
 fn apply_iac_to_diagram(
     deps: &DriftSyncDeps<'_>,
-    ws: &WorkspaceDocumentService<'_>,
+    lifecycle: &DocumentLifecycleService<'_>,
     run: &ProposalRecord,
     live_doc: &ArchitectureDocument,
     req: &DriftSyncApplyRequest,
@@ -300,7 +308,7 @@ fn apply_iac_to_diagram(
         decided_at_epoch_secs: req.now_epoch_secs,
         retain_until_epoch_secs: req.now_epoch_secs.saturating_add(7 * 86_400),
     };
-    let (summary, version) = ws.commit_document_atomic_with_v6_run_cas(
+    let (summary, version) = lifecycle.commit_document_atomic_with_v6_run_cas(
         AtomicCommitSpec {
             expected_revision: Some(live_doc.document_revision),
             document: &next_doc,

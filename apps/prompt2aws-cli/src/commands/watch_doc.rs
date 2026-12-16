@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use p2a_application::redact_chat_text;
+use p2a_application::{redact_chat_text, WorkspaceWatchPollOutcome, WorkspaceWatchPollState};
 use p2a_ports::{AtomicCancelFlag, CancellationCheck};
 use p2a_schema::{fingerprint_full, ArchitectureDocument};
 use tokio::sync::Notify;
@@ -13,7 +13,7 @@ use crate::commands::format_utils::format_utc_iso;
 use crate::commands::input::InputTarget;
 use crate::commands::output::load_document_with_global;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition::{self, CliWorkspaceReadAccess as _};
 
 pub fn run_doc_watch_with_ctrl_c<F>(
     doc_id: &str,
@@ -39,11 +39,15 @@ where
             }
         });
 
-        let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+        let ro = composition::build_read_only_runtime(global)?;
         let initial_doc = load_document_with_global(InputTarget::Doc(doc_id), global)?;
         let mut last_rev = initial_doc.document_revision;
         let mut last_fp = fingerprint_full(&initial_doc).unwrap_or_default();
-        let mut last_watermark = ro.services.workspace_change_watermark().ok();
+        let watch_svc = ro.workspace_read_services().watch_service();
+        let mut watch_state = WorkspaceWatchPollState::default();
+        if let Some(ref svc) = watch_svc {
+            let _ = svc.step_watch(&mut watch_state, unix_now_secs(), 0);
+        }
 
         let t0 = Instant::now();
         if let Err(err) = on_doc(&initial_doc) {
@@ -83,11 +87,15 @@ where
             if cancel.is_cancelled() {
                 break Err(CliFailure::cancelled("[watch] stopped by signal"));
             }
-            let cur_wm = ro.services.workspace_change_watermark().ok();
-            if cur_wm.is_some() && cur_wm == last_watermark {
-                continue;
+            if let Some(ref svc) = watch_svc {
+                match svc.step_watch(&mut watch_state, unix_now_secs(), 0) {
+                    Ok(WorkspaceWatchPollOutcome::Unchanged { .. })
+                    | Ok(WorkspaceWatchPollOutcome::Debouncing { .. }) => continue,
+                    Ok(WorkspaceWatchPollOutcome::Initialized { .. })
+                    | Ok(WorkspaceWatchPollOutcome::Changed { .. })
+                    | Err(_) => {}
+                }
             }
-            last_watermark = cur_wm;
             match load_document_with_global(InputTarget::Doc(doc_id), global) {
                 Ok(doc) => {
                     let fp = fingerprint_full(&doc).unwrap_or_default();

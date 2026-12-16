@@ -2,7 +2,7 @@
  * AI Architect proposal/generate/commit and RAM-only session model profile API port.
  */
 
-import { AI_REQUEST_TIMEOUT_MS, docUrl, postJson, SIMULATION_TIMEOUT_MS, type TransportPort } from "./transport";
+import { AI_REQUEST_TIMEOUT_MS, docUrl, postJson, SIMULATION_TIMEOUT_MS, type JsonTransportPort } from "./transport";
 import type {
   AiImageAttachment,
   AiProposalDto,
@@ -110,7 +110,7 @@ function normalizeProposal(raw: AiProposalDto): AiProposalDto {
 const omitU = (o: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ""));
 
-export function createAiApi(transport: TransportPort): AiApiPort {
+export function createAiApi(transport: JsonTransportPort): AiApiPort {
   const postAi = <T>(path: string, payload: Record<string, unknown>, signal?: AbortSignal, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<T> =>
     postJson<T>(transport, path, payload, { timeoutMs, ...(signal ? { signal } : {}) });
   const runAi = async (path: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<AiProposalDto> =>

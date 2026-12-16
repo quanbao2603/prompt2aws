@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{ArchitectureDocument, ArchitecturePage, EdgeRelation, Node};
 use serde_json::{json, Value};
 
@@ -78,6 +79,7 @@ fn resolve_oac_evidence<'a>(
     doc: &'a ArchitectureDocument,
     page: &'a ArchitecturePage,
     cf: &'a Node,
+    catalog: &CatalogRegistry,
 ) -> Option<(String, Option<&'a Node>)> {
     if let Some(existing) = meta_str(
         &cf.metadata,
@@ -103,12 +105,12 @@ fn resolve_oac_evidence<'a>(
         .topology
         .nodes
         .iter()
-        .find(|n| is_cloudfront_oac_node(n) && has_edge_between(page, &cf.id, &n.id))
+        .find(|n| is_cloudfront_oac_node(n, catalog) && has_edge_between(page, &cf.id, &n.id))
         .or_else(|| {
             page.topology
                 .nodes
                 .iter()
-                .find(|n| is_cloudfront_oac_node(n))
+                .find(|n| is_cloudfront_oac_node(n, catalog))
         })?;
     let oac_ref = oac_node
         .aws_ref
@@ -139,6 +141,7 @@ pub(crate) fn can_fix_cloudfront_oac(
     doc: &ArchitectureDocument,
     finding: &ArchitectureFinding,
     cf: &Node,
+    catalog: &CatalogRegistry,
 ) -> bool {
     if !matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown) {
         return false;
@@ -152,10 +155,10 @@ pub(crate) fn can_fix_cloudfront_oac(
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    let s3_targets = cloudfront_s3_targets(page, cf, &by_id);
+    let s3_targets = cloudfront_s3_targets(page, cf, &by_id, catalog);
     !s3_targets.is_empty()
         && s3_targets.iter().all(|s| s3_has_bucket_posture_evidence(s))
-        && resolve_oac_evidence(doc, page, cf).is_some()
+        && resolve_oac_evidence(doc, page, cf, catalog).is_some()
 }
 
 pub(crate) fn fix_cloudfront_oac(
@@ -168,7 +171,7 @@ pub(crate) fn fix_cloudfront_oac(
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    let s3_targets = cloudfront_s3_targets(page, cf, &by_id);
+    let s3_targets = cloudfront_s3_targets(page, cf, &by_id, ctx.catalog);
     if s3_targets.is_empty() || !s3_targets.iter().all(|s| s3_has_bucket_posture_evidence(s)) {
         return Err(WellArchitectedError::InvalidInput {
             reason:
@@ -176,7 +179,7 @@ pub(crate) fn fix_cloudfront_oac(
                     .to_string(),
         });
     }
-    let (oac_ref, opt_oac_node) = resolve_oac_evidence(ctx.doc, page, cf).ok_or_else(|| {
+    let (oac_ref, opt_oac_node) = resolve_oac_evidence(ctx.doc, page, cf, ctx.catalog).ok_or_else(|| {
         WellArchitectedError::InvalidInput {
             reason: "no existing CloudFront OAC resource or selected_oac_id found; refusing to invent OAC".to_string(),
         }
@@ -223,31 +226,38 @@ pub(crate) fn fix_cloudfront_oac(
     ))
 }
 
-fn find_connected_waf<'a>(page: &'a ArchitecturePage, cf: &Node) -> Option<&'a Node> {
+fn find_connected_waf<'a>(
+    page: &'a ArchitecturePage,
+    cf: &Node,
+    catalog: &CatalogRegistry,
+) -> Option<&'a Node> {
     let by_id: BTreeMap<&str, &Node> = page
         .topology
         .nodes
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    connected_waf_nodes(page, cf, &by_id).into_iter().next()
+    connected_waf_nodes(page, cf, &by_id, catalog)
+        .into_iter()
+        .next()
 }
 
 pub(crate) fn can_fix_cloudfront_waf(
     doc: &ArchitectureDocument,
     finding: &ArchitectureFinding,
     cf: &Node,
+    catalog: &CatalogRegistry,
 ) -> bool {
     matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown)
         && find_page_for_node(doc, &cf.id)
-            .is_some_and(|page| find_connected_waf(page, cf).is_some())
+            .is_some_and(|page| find_connected_waf(page, cf, catalog).is_some())
 }
 
 pub(crate) fn fix_cloudfront_waf(
     ctx: &AutoFixContext<'_>,
 ) -> Result<AutoFixPlan, WellArchitectedError> {
     let (page, cf) = ctx.target_node()?;
-    let waf_node = find_connected_waf(page, cf).ok_or_else(|| WellArchitectedError::InvalidInput {
+    let waf_node = find_connected_waf(page, cf, ctx.catalog).ok_or_else(|| WellArchitectedError::InvalidInput {
         reason: "no existing AWS WAF node is connected to CloudFront via a graph edge; refusing to fabricate WebACL".to_string(),
     })?;
     let web_acl_ref = waf_node

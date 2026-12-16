@@ -8,8 +8,7 @@ use std::time::Duration;
 use p2a_ports::{port_error_codes, PortError, PortErrorCategory};
 use p2a_security::{OutboundNetPolicy, Redactor};
 
-use crate::ai::http_transport::{build_http_client, AiHttpConfig};
-use crate::cloud::sigv4::{resolve_aws_credentials_async, AwsCredentials};
+use crate::shared::aws_sigv4::{resolve_aws_credentials_async, AwsCredentials};
 
 pub(super) const PER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const TOTAL_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -200,28 +199,6 @@ pub fn aws_percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-pub(super) fn build_aws_http_client() -> Result<reqwest::Client, String> {
-    build_http_client(&AiHttpConfig {
-        connect_timeout: Duration::from_secs(5),
-        total_timeout: PER_REQUEST_TIMEOUT,
-        ..AiHttpConfig::default()
-    })
-    .map_err(|e| e.to_string())
-}
-
-pub(super) fn unwrap_pooled_client(
-    client: &Result<reqwest::Client, String>,
-) -> Result<&reqwest::Client, PortError> {
-    client.as_ref().map_err(|msg| {
-        PortError::new(
-            port_error_codes::INTERNAL,
-            PortErrorCategory::Internal,
-            format!("failed to construct AWS HTTP client: {msg}"),
-            false,
-        )
-    })
 }
 
 pub(super) fn redact_reqwest_error(context: &str, err: &reqwest::Error) -> PortError {

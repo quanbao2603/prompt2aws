@@ -1,8 +1,8 @@
-//! `VersionRepository` implementation and immutable snapshot/restore helpers.
+//! `VersionSnapshotPort` implementation and immutable snapshot/restore helpers (`ADR-023`).
 
 use p2a_ports::{
     DocumentHistoryCursor, DocumentVersionRecord, DocumentVersionSnapshot, DocumentVersionSummary,
-    PortError, VersionRepository,
+    PortError, VersionSnapshotPort,
 };
 use p2a_schema::{parse_json, parse_json_with_report, ArchitectureDocument};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -10,8 +10,21 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
+use super::documents::{verify_revision_cas, MissingRevisionPolicy};
 use super::history_cursor::{read_history_cursor_row, upsert_history_cursor_row};
-use super::{prepare_document, PreparedDocument, SqliteRepository};
+use super::{prepare_document, PreparedDocument, SqliteDbHandle};
+
+/// Narrow SQLite repository implementing [`VersionSnapshotPort`].
+#[derive(Debug, Clone)]
+pub struct SqliteVersionRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteVersionRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
 
 struct VersionInsertMeta<'a> {
     version_id: &'a str,
@@ -84,7 +97,7 @@ fn insert_version_row(
     Ok(())
 }
 
-impl VersionRepository for SqliteRepository {
+impl VersionSnapshotPort for SqliteVersionRepo {
     fn create_version(
         &self,
         doc: &ArchitectureDocument,
@@ -100,7 +113,7 @@ impl VersionRepository for SqliteRepository {
             &prepared.full_fp,
             created_at_epoch_secs,
         );
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             let meta = VersionInsertMeta {
                 version_id: &version_id,
                 parent_version_id,
@@ -134,7 +147,7 @@ impl VersionRepository for SqliteRepository {
     }
 
     fn list_versions(&self, document_id: &str) -> Result<Vec<DocumentVersionSummary>, PortError> {
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at
                  FROM document_versions WHERE document_id = ?1
@@ -154,7 +167,7 @@ impl VersionRepository for SqliteRepository {
         document_id: &str,
         version_id: &str,
     ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
-        let row: Option<(DocumentVersionSummary, String)> = self.with_read_conn(|conn| {
+        let row: Option<(DocumentVersionSummary, String)> = self.db.with_read_conn(|conn| {
             conn.query_row(
                 "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at, snapshot_json
                  FROM document_versions WHERE document_id = ?1 AND version_id = ?2",
@@ -175,15 +188,12 @@ impl VersionRepository for SqliteRepository {
             None => Ok(None),
         }
     }
+}
 
-    fn get_history_cursor(
-        &self,
-        document_id: &str,
-    ) -> Result<Option<DocumentHistoryCursor>, PortError> {
-        self.with_read_conn(|conn| read_history_cursor_row(conn, document_id))
-    }
-
-    fn restore_version(
+impl SqliteVersionRepo {
+    /// Legacy concrete restore helper retained for persistence snapshot tests (outside `VersionSnapshotPort`).
+    #[doc(hidden)]
+    pub fn restore_version(
         &self,
         expected_revision: u64,
         document_id: &str,
@@ -194,9 +204,15 @@ impl VersionRepository for SqliteRepository {
         // Atomic single-transaction restore (Refactor R4): reads snapshot, verifies CAS
         // on `expected_revision`, updates `documents`, and appends the new head version
         // in one `BEGIN IMMEDIATE ... COMMIT` transaction so crashes leave zero half-state.
-        self.with_immediate_tx(|conn| {
+        self.db.with_immediate_tx(|conn| {
             let json = load_version_snapshot_json(conn, document_id, version_id)?;
-            verify_restore_document_cas(conn, document_id, expected_revision)?;
+            verify_revision_cas(
+                conn,
+                document_id,
+                Some(expected_revision),
+                MissingRevisionPolicy::NotFound,
+                "restoring",
+            )?;
             let prior_parent = read_history_cursor_row(conn, document_id)?
                 .and_then(|c| c.current_version_id)
                 .or_else(|| Some(version_id.to_string()));
@@ -270,33 +286,6 @@ fn load_version_snapshot_json(
             format!("version '{version_id}' not found for document '{document_id}'"),
         )
     })
-}
-
-fn verify_restore_document_cas(
-    conn: &Connection,
-    document_id: &str,
-    expected_revision: u64,
-) -> Result<(), PersistenceError> {
-    let existing_rev: Option<i64> = conn
-        .query_row(
-            "SELECT document_revision FROM documents WHERE id = ?1",
-            params![document_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match existing_rev {
-        Some(actual) if actual as u64 == expected_revision => Ok(()),
-        Some(actual) => Err(PersistenceError::coded(
-            persistence_error_codes::CONFLICT,
-            format!(
-                "restore CAS conflict on '{document_id}': expected revision {expected_revision}, actual {actual}"
-            ),
-        )),
-        None => Err(PersistenceError::coded(
-            persistence_error_codes::NOT_FOUND,
-            format!("document '{document_id}' not found"),
-        )),
-    }
 }
 
 fn update_restored_document_row(

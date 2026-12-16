@@ -28,6 +28,7 @@ fn setup_session() -> (McpSession, Arc<AppServices>, String, String) {
         .unwrap_or_else(|| unreachable!());
     let topo_fp = fingerprint_topology(&doc).ok().unwrap_or_default();
     let (_sum, ver) = services
+        .document_commands()
         .save_document(
             None,
             &doc,
@@ -38,12 +39,7 @@ fn setup_session() -> (McpSession, Arc<AppServices>, String, String) {
         )
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let workspace_fs = container.workspace_fs.clone();
-    let export_writer: ExportWriteFn = Arc::new(move |rel, bytes| {
-        workspace_fs
-            .write_bytes_atomic(rel, bytes)
-            .map_err(|e| e.to_string())
-    });
+    let export_writer: ExportWriteFn = container.workspace_bytes_writer();
     let session = McpSession::new(Arc::clone(&services), export_writer);
     (session, services, topo_fp, ver.version_id)
 }
@@ -262,7 +258,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
 
     // 7b. Even if status is approved_by_human, a tampered HMAC signature MUST BE REJECTED!
     let run = services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&proposal_id)
         .ok()
         .flatten()
@@ -283,7 +279,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     tampered_run.run_id = format!("{proposal_id}_tampered");
     tampered_run.status = "approved_by_human".to_string();
     tampered_run.artifact["approval_binding"]["signature"] = Value::String("00".repeat(32));
-    assert!(services.runtime_runs.save_run(&tampered_run).is_ok());
+    assert!(services.proposal_workflow().save_run(&tampered_run).is_ok());
 
     let forged_sig_commit = call(
         &mut session,
@@ -311,7 +307,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
 
     // Legitimately mark the authentic proposal as approved_by_human via human reviewer CAS.
     let marked = services
-        .runtime_runs
+        .proposal_workflow()
         .decide_mcp_proposal(DecideMcpProposalRequest {
             document_id: "golden_aws_workload_discovery".to_string(),
             proposal_id: proposal_id.clone(),
@@ -471,7 +467,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
     assert!(!restore_prop_id.is_empty());
 
     let restore_run = services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&restore_prop_id)
         .ok()
         .flatten()
@@ -504,7 +500,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         .map(|d| d.as_secs())
         .unwrap_or(1_700_000_020);
     let restore_marked = services
-        .runtime_runs
+        .proposal_workflow()
         .decide_mcp_proposal(DecideMcpProposalRequest {
             document_id: "golden_aws_workload_discovery".to_string(),
             proposal_id: restore_prop_id.clone(),
@@ -550,7 +546,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
         0
     );
     let committed_restore_run = services
-        .runtime_runs
+        .proposal_workflow()
         .get_run(&restore_prop_id)
         .ok()
         .flatten()
@@ -578,7 +574,7 @@ fn mcp_lifecycle_schemas_firewall_approval_replay_path_guard_and_audit() {
 
     // 12. Verify audit_events distinguishes mcp-agent:claude-code cleanly.
     let events = services
-        .workspace()
+        .workspace_policy()
         .list_audit_events(Some("golden_aws_workload_discovery"), 20)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -679,9 +675,7 @@ fn mcp_cancelled_request_id_propagates_to_tool_dispatch() {
     let container = AppContainer::in_memory_with_workspace(&tmp)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let ws = container.workspace_fs.clone();
-    let writer: ExportWriteFn =
-        Arc::new(move |rel, bytes| ws.write_bytes_atomic(rel, bytes).map_err(|e| e.to_string()));
+    let writer: ExportWriteFn = container.workspace_bytes_writer();
     let mut session = McpSession::new(container.services(), writer);
     init_ready(&mut session, "cancel-test");
 
@@ -782,8 +776,8 @@ fn mcp_preview_finding_autofix_never_commits_or_leaks_secrets() {
         .is_empty());
 
     let stored = services
-        .workspace()
-        .open_document("golden_aws_workload_discovery")
+        .document_queries()
+        .get_document("golden_aws_workload_discovery")
         .ok()
         .flatten()
         .unwrap_or_else(|| unreachable!());
@@ -906,8 +900,8 @@ fn mcp_discover_preview_validates_profile_loopback_and_feature_gate_without_comm
     assert!(!ok_text.contains("AKIA"));
     assert!(!ok_text.contains("aws_secret_access_key"));
     assert!(services
-        .workspace()
-        .open_document("mcp_preview_no_commit")
+        .document_queries()
+        .get_document("mcp_preview_no_commit")
         .ok()
         .flatten()
         .is_none());

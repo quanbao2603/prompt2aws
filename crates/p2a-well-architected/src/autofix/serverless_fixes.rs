@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::patch::TopologyOperation;
 use p2a_schema::{ArchitectureDocument, ArchitecturePage, Edge, EdgeDirection, EdgeRelation, Node};
 use serde_json::{json, Value};
@@ -235,6 +236,7 @@ pub(crate) fn can_fix_eventbridge_delivery(
     doc: &ArchitectureDocument,
     finding: &ArchitectureFinding,
     node: &Node,
+    catalog: &CatalogRegistry,
 ) -> bool {
     if finding.status != FindingStatus::Open {
         return false;
@@ -252,7 +254,7 @@ pub(crate) fn can_fix_eventbridge_delivery(
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    if !eventbridge_has_known_target(node, &page.topology.edges, &nodes_by_id) {
+    if !eventbridge_has_known_target(node, &page.topology.edges, &nodes_by_id, catalog) {
         return false;
     }
     eventbridge_already_has_dlq(page, node) || find_selected_eventbridge_dlq(page, node).is_some()
@@ -268,7 +270,7 @@ pub(crate) fn fix_eventbridge_delivery_failure(
         .iter()
         .map(|n| (n.id.as_str(), n))
         .collect();
-    if !eventbridge_has_known_target(node, &page.topology.edges, &nodes_by_id) {
+    if !eventbridge_has_known_target(node, &page.topology.edges, &nodes_by_id, ctx.catalog) {
         return Err(WellArchitectedError::InvalidInput {
             reason: "EventBridge target is unknown; cannot preview target retry/DLQ configuration"
                 .to_string(),

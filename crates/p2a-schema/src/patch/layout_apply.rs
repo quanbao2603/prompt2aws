@@ -116,14 +116,16 @@ fn apply_layout_operation(
             clear_routing_style,
         } => apply_set_edge_route(
             page,
-            id,
-            *source_port,
-            *target_port,
-            waypoints,
-            *label_offset,
-            color,
-            *routing_style,
-            *clear_routing_style,
+            &EdgeRouteUpdate {
+                id,
+                source_port: *source_port,
+                target_port: *target_port,
+                waypoints,
+                label_offset: *label_offset,
+                color,
+                routing_style: *routing_style,
+                clear_routing_style: *clear_routing_style,
+            },
         ),
         LayoutOperation::PinAnnotation {
             id,
@@ -256,18 +258,31 @@ fn apply_unpin_node(page: &mut ArchitecturePage, id: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_set_edge_route(
-    page: &mut ArchitecturePage,
-    id: &str,
+struct EdgeRouteUpdate<'a> {
+    id: &'a str,
     source_port: Option<PortAnchor>,
     target_port: Option<PortAnchor>,
-    waypoints: &[Point2D],
+    waypoints: &'a [Point2D],
     label_offset: Option<Point2D>,
-    color: &Option<String>,
+    color: &'a Option<String>,
     routing_style: Option<EdgeRoutingStyle>,
     clear_routing_style: bool,
+}
+
+fn apply_set_edge_route(
+    page: &mut ArchitecturePage,
+    upd: &EdgeRouteUpdate<'_>,
 ) -> Result<(), SchemaError> {
+    let EdgeRouteUpdate {
+        id,
+        source_port,
+        target_port,
+        waypoints,
+        label_offset,
+        color,
+        routing_style,
+        clear_routing_style,
+    } = *upd;
     if !page.topology.edges.iter().any(|e| e.id == id) {
         return Err(SchemaError::PatchRejected {
             code: error_codes::PATCH_INVALID_OPERATION,

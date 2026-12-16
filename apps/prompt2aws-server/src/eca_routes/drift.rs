@@ -1,37 +1,52 @@
-//! Offline HCL validation & uploaded/pasted drift comparison handlers (`W-P0-5`).
+//! Offline HCL validation & uploaded/pasted drift comparison handlers (`W-P0-5`, `S2-7` #9).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::Json;
+use axum::routing::post;
+use axum::{Json, Router};
+use p2a_ai::summarize_topology_patch;
 use p2a_application::{
-    parse_guardrail_policy, DecideProposalCasRequest, McpProposalDecision,
-    DRIFT_SYNC_PROPOSAL_RUN_KIND,
+    ApplicationError, IacTargetFormat, RenderArchitectureRequest, WebDriftCompareRequest,
 };
-use p2a_ports::{ApprovalActor, RuntimeRunRecord};
-use p2a_schema::fingerprint_topology;
+use p2a_ports::ApprovalActor;
+use p2a_schema::patch::{apply_topology_patch, PatchApplyOutcome, TopologyPatch};
+use serde::Deserialize;
 
 use crate::dto::{ApiError, DriftCompareRequestDto, IacValidateRequestDto, API_CONTRACT_VERSION};
-use crate::middleware::generate_random_nonce;
-use crate::routes::{server_join_error, unix_now_secs};
-use crate::state::ServerState;
+use crate::routes::{server_join_error, unix_now_secs, CancelOnDrop};
+use crate::state::{AppFacadeState, ServerState};
+
+#[derive(Debug, Deserialize)]
+pub struct DriftPreviewDiagramRequestDto {
+    pub topology_patch: TopologyPatch,
+}
+
+/// Mountable `/documents/{id}/drift/*` ECA routes (`W-P0-5`, `W-P2-3`, `S4-1`).
+pub fn drift_routes() -> Router<ServerState> {
+    Router::new()
+        .route("/documents/{id}/drift/compare", post(drift_compare_handler))
+        .route(
+            "/documents/{id}/drift/preview-diagram",
+            post(preview_drift_diagram_handler),
+        )
+}
 
 /// `POST /api/v1/documents/{id}/iac/validate` — Pure offline HCL static & security validator.
 pub async fn validate_document_iac_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<IacValidateRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let payload = tokio::task::spawn_blocking(move || {
         let files: BTreeMap<String, String> = if let Some(supplied) = req.files {
             supplied
         } else {
             let Some(doc) = services
-                .workspace()
-                .open_document(&doc_id)
+                .document_queries()
+                .get_document(&doc_id)
                 .map_err(ApiError::from_app)?
             else {
                 return Err(ApiError::new(
@@ -42,14 +57,19 @@ pub async fn validate_document_iac_handler(
                 ));
             };
             let bundle = services
-                .iac
-                .generate_terraform_bundle(&doc, req.page_id.as_deref(), Default::default())
+                .governance_drift()
+                .generate_iac_bundle(
+                    &doc,
+                    req.page_id.as_deref(),
+                    IacTargetFormat::Terraform,
+                    Default::default(),
+                )
                 .map_err(ApiError::from_app)?;
             bundle.files
         };
 
         let files_count = files.len();
-        let report = services.iac.validate_hcl_offline(&files);
+        let report = services.governance_drift().validate_hcl_offline(&files);
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
             "document_id": doc_id,
@@ -66,24 +86,63 @@ pub async fn validate_document_iac_handler(
 /// `POST /api/v1/documents/{id}/drift/compare` — Compare diagram against pasted/uploaded IaC
 /// and create an approval-gated `drift_sync_proposal` paired with a one-time HMAC `ApprovalToken` (`W-P0-5`).
 pub async fn drift_compare_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     AxumPath(doc_id): AxumPath<String>,
     Json(req): Json<DriftCompareRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let now = unix_now_secs();
-    let nonce = generate_random_nonce().map_err(|err| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SECURITY_RNG_ERROR",
-            err,
-            false,
-        )
-    })?;
+    let payload = tokio::task::spawn_blocking(move || {
+        let source_id = req
+            .source_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "uploaded-iac".to_string());
+        let outcome = services
+            .governance_drift()
+            .create_web_drift_comparison_proposal(&WebDriftCompareRequest {
+                document_id: doc_id,
+                source_kind: req.source_kind,
+                source_id,
+                content: req.content,
+                policy: req.policy,
+                actor: ApprovalActor::WebUser,
+                now_epoch_secs: now,
+                ttl_secs: 900,
+                include_preview_diagram: false,
+            })
+            .map_err(ApiError::from_app)?;
+
+        Ok::<_, ApiError>(serde_json::json!({
+            "api_version": API_CONTRACT_VERSION,
+            "proposal_id": outcome.proposal_id,
+            "document_id": outcome.document_id,
+            "document_revision": outcome.document_revision,
+            "base_topology_fingerprint": outcome.base_topology_fingerprint,
+            "requires_approval": outcome.requires_approval,
+            "approval_token": outcome.approval_token,
+            "comparison": outcome.comparison
+        }))
+    })
+    .await
+    .map_err(server_join_error)??;
+
+    Ok(Json(payload))
+}
+
+/// `POST /api/v1/documents/{id}/drift/preview-diagram` — Non-mutating on-canvas visual preview
+/// for `iac_to_diagram` drift proposals (`W-P2-3`).
+pub async fn preview_drift_diagram_handler(
+    State(app): State<AppFacadeState>,
+    AxumPath(doc_id): AxumPath<String>,
+    Json(req): Json<DriftPreviewDiagramRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let services = app.services_arc();
+    let cancel_guard = CancelOnDrop::new();
+    let cancel = cancel_guard.arc();
     let payload = tokio::task::spawn_blocking(move || {
         let Some(doc) = services
-            .workspace()
-            .open_document(&doc_id)
+            .document_queries()
+            .get_document(&doc_id)
             .map_err(ApiError::from_app)?
         else {
             return Err(ApiError::new(
@@ -93,106 +152,46 @@ pub async fn drift_compare_handler(
                 false,
             ));
         };
-        let source_id = req
-            .source_id
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "uploaded-iac".to_string());
-        let policy = parse_guardrail_policy(req.policy.as_deref());
-        let observed_at = format!("epoch:{now}");
-        let comparison = services
-            .governance
-            .compare_diagram_against_iac(
-                &doc,
-                &req.source_kind,
-                &source_id,
-                &req.content,
-                policy,
-                &observed_at,
-            )
-            .map_err(ApiError::from_app)?;
-
-        let base_fp = fingerprint_topology(&doc)
-            .map_err(|err| ApiError::from_app(p2a_application::ApplicationError::Schema(err)))?;
-        let short_nonce: String = nonce.chars().take(16).collect();
-        let proposal_id = format!("prop_drift_{short_nonce}");
-        services
-            .runtime_runs
-            .save_run(&RuntimeRunRecord {
-                run_id: proposal_id.clone(),
-                document_id: doc.meta.id.clone(),
-                kind: DRIFT_SYNC_PROPOSAL_RUN_KIND.to_string(),
-                status: "pending_approval".to_string(),
-                engine_version: "p2a-drift/2".to_string(),
-                document_revision: doc.document_revision,
-                fingerprint: base_fp.clone(),
-                artifact: serde_json::json!({
-                    "schema_version": 2,
-                    "proposer_actor": ApprovalActor::WebUser.audit_label(),
-                    "source_kind": req.source_kind,
-                    "direction": "both",
-                    "target_rel_path": serde_json::Value::Null,
-                    "topology_patch": comparison.source_to_diagram_proposal.topology_patch,
-                    "diagram_to_iac_hcl": comparison.diagram_to_iac_proposal.proposed_hcl_preview,
-                }),
-                created_at_epoch_secs: now,
-                expires_at_epoch_secs: Some(now.saturating_add(900)),
-            })
-            .map_err(ApiError::from_app)?;
-
-        services
-            .runtime_runs
-            .decide_proposal_cas(
-                DecideProposalCasRequest {
-                    document_id: Some(doc.meta.id.clone()),
-                    proposal_id: proposal_id.clone(),
-                    expected_state_revision: Some(0),
-                    expected_document_revision: Some(doc.document_revision),
-                    reviewer_actor: ApprovalActor::WebUser,
-                    decision: McpProposalDecision::MarkApproved { nonce },
-                    now_epoch_secs: now,
+        let page_id = req.topology_patch.target_page_id.clone();
+        let diff = doc
+            .pages
+            .iter()
+            .find(|p| p.id == page_id)
+            .map(|page| summarize_topology_patch(page, &req.topology_patch));
+        let proposed_doc = match apply_topology_patch(&doc, &req.topology_patch)
+            .map_err(|e| ApiError::from_app(ApplicationError::Schema(e)))?
+        {
+            PatchApplyOutcome::Applied { document, .. } => *document,
+            PatchApplyOutcome::Conflict { conflict } => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "PATCH_CONFLICT",
+                    conflict.message,
+                    false,
+                ));
+            }
+        };
+        let rendered = services
+            .render_export()
+            .render_architecture(
+                &proposed_doc,
+                &RenderArchitectureRequest {
+                    page_id: Some(page_id),
+                    ..Default::default()
                 },
-                None,
+                cancel.as_ref(),
             )
             .map_err(ApiError::from_app)?;
-
-        let record = services
-            .runtime_runs
-            .get_proposal_record(&proposal_id)
-            .map_err(ApiError::from_app)?
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DRIFT_PROPOSAL_MISSING",
-                    "created drift proposal could not be reloaded",
-                    false,
-                )
-            })?;
-        let approval_token = record
-            .artifact
-            .get("approval_binding")
-            .cloned()
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DRIFT_APPROVAL_TOKEN_MISSING",
-                    "drift proposal approval token missing",
-                    false,
-                )
-            })?;
-
         Ok::<_, ApiError>(serde_json::json!({
             "api_version": API_CONTRACT_VERSION,
-            "proposal_id": proposal_id,
-            "document_id": doc.meta.id,
-            "document_revision": doc.document_revision,
-            "base_topology_fingerprint": base_fp,
-            "requires_approval": true,
-            "approval_token": approval_token,
-            "comparison": comparison
+            "document_id": doc_id,
+            "proposed_document": proposed_doc,
+            "page_layouts": rendered.layouts,
+            "validation": rendered.validation,
+            "diff": diff,
         }))
     })
     .await
     .map_err(server_join_error)??;
-
     Ok(Json(payload))
 }

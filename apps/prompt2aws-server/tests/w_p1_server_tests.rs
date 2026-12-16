@@ -13,14 +13,13 @@ use axum::http::{
 };
 use clap::Parser as _;
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
+use p2a_security::OsEntropySource;
 use prompt2aws_server::cli_args::{
     describe_addr_in_use, detect_default_web_dir_in, format_web_canvas_url, validate_server_args,
     ServerArgs,
 };
-use prompt2aws_server::runtime_descriptor::{
-    build_runtime_descriptor, persist_runtime_descriptor_with,
-};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use prompt2aws_server::runtime_descriptor::build_runtime_descriptor;
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use zip::ZipArchive;
@@ -56,9 +55,9 @@ fn setup_server_with_opts(
         outbound_net_policy_override: None,
         iac_cli_binary: None,
     })?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), web_dir);
-    state.set_workspace_root(dir.to_path_buf());
+    state.app.set_workspace_root(dir.to_path_buf());
     let app = build_router(Arc::clone(&state));
     Ok((state, app, token))
 }
@@ -252,19 +251,15 @@ fn w_p1_4_cli_ergonomics_web_dir_autodetect_url_format_and_addr_in_use(
     );
 
     // Runtime descriptor diagnostic on AddrInUse
+    let container = AppContainer::in_memory_with_workspace(&dir)?;
+    let handoff = container.services().proposal_workflow().handoff();
     let desc = build_runtime_descriptor(&dir, addr, false, "srv_test_1", 1_700_000_000)
         .map_err(|e| format!("desc build failed: {e}"))?;
-    persist_runtime_descriptor_with(&desc, |rel, bytes| {
-        let p = dir.join(rel);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(p, bytes).map_err(|e| e.to_string())?;
-        Ok(dir.join(rel))
-    })
-    .map_err(|e| format!("persist failed: {e}"))?;
+    handoff
+        .write_descriptor(&desc)
+        .map_err(|e| format!("persist failed: {e}"))?;
 
-    let msg = describe_addr_in_use(&dir, addr);
+    let msg = describe_addr_in_use(&handoff, addr);
     assert!(msg.contains("47831"));
     assert!(msg.contains("http://127.0.0.1:47831/"));
     assert!(msg.contains("--auto-port"));

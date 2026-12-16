@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use p2a_security_core::Redactor;
 
 use super::{HclDiagnostic, HclSeverity, ParsedHclBlock};
+use crate::descriptors::{by_tf_type, is_iam_tf_type, AwsResourceKey};
 
 pub(super) fn scan_threat_model_lines(
     file: &str,
@@ -96,7 +97,7 @@ pub(super) fn validate_resource_block(
                 .to_string(),
         });
     }
-    if b.labels.first().is_some_and(|t| t.starts_with("aws_iam_"))
+    if b.labels.first().is_some_and(|t| is_iam_tf_type(t))
         && (b.raw_body.contains("\"*\"") || b.raw_body.contains(":*"))
     {
         diagnostics.push(HclDiagnostic {
@@ -152,13 +153,18 @@ pub(super) fn validate_cross_resource_security(
     blocks: &[ParsedHclBlock],
     diagnostics: &mut Vec<HclDiagnostic>,
 ) {
+    let stage_tf = AwsResourceKey::ApiGatewayStage.tf_type();
+    let cf_tf = AwsResourceKey::CloudFrontDistribution.tf_type();
+    let api_tf = AwsResourceKey::ApiGatewayV2Api.tf_type();
+    let s3_prefix = format!("{}.", AwsResourceKey::S3Bucket.tf_type());
+
     let mut stage_refs = Vec::new();
     for b in blocks {
         if b.block_type != "resource" {
             continue;
         }
         let kind = b.labels.first().map(String::as_str).unwrap_or("");
-        if kind == "aws_apigatewayv2_stage" {
+        if kind == stage_tf {
             stage_refs.push(b.raw_body.as_str());
             let rate = extract_body_number(&b.raw_body, "throttling_rate_limit");
             let burst = extract_body_number(&b.raw_body, "throttling_burst_limit");
@@ -179,8 +185,8 @@ pub(super) fn validate_cross_resource_security(
             continue;
         }
         let kind = b.labels.first().map(String::as_str).unwrap_or("");
-        if kind == "aws_cloudfront_distribution" {
-            let targets_s3 = b.raw_body.contains("aws_s3_bucket.")
+        if kind == cf_tf {
+            let targets_s3 = b.raw_body.contains(&s3_prefix)
                 || b.raw_body.contains("s3_origin_config")
                 || b.raw_body.contains(".s3.")
                 || b.raw_body.contains("bucket_regional_domain_name");
@@ -193,9 +199,10 @@ pub(super) fn validate_cross_resource_security(
                     message: "CloudFront distribution targeting S3 origin lacks origin_access_control_id (OAC)".to_string(),
                 });
             }
-        } else if kind == "aws_apigatewayv2_api" {
+        } else if kind == api_tf {
             if let Some(name) = b.labels.get(1) {
-                let api_ref = format!("aws_apigatewayv2_api.{name}");
+                let api_ref = format!("{api_tf}.{name}");
+                let _ = by_tf_type(api_tf);
                 if !stage_refs.iter().any(|s| s.contains(&api_ref)) {
                     diagnostics.push(HclDiagnostic {
                         code: "IAC_APIGW_STAGE_NO_THROTTLING".to_string(),

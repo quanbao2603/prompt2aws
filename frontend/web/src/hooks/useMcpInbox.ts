@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { LocalCanvasApiPort } from "../api/client";
 import type {
   DocumentSummary,
   LayoutResult,
@@ -10,9 +9,10 @@ import type {
   WorkbenchTab
 } from "../api/types";
 import type { PreviewDiffSets } from "../canvas/layoutAdapter";
-import type { McpActionCtx } from "./mcpInboxActions";
+import type { McpActionCtx, McpInboxApiPort } from "./mcpInboxActions";
 import type { CaptureConflictFn } from "./useConflictRecovery";
-import type { LatestDocSnapshot } from "./useWorkspaceDocs";
+import type { LatestDocSnapshot } from "./useActiveDocumentState";
+import type { WorkspaceSessionListener } from "./useWorkspaceSession";
 
 export interface ExternalUpdateNotice {
   docId: string;
@@ -20,8 +20,10 @@ export interface ExternalUpdateNotice {
   toRevision: number;
 }
 
+export type { McpInboxApiPort };
+
 export interface UseMcpInboxOptions {
-  api: LocalCanvasApiPort;
+  api: McpInboxApiPort;
   activeDocId: string;
   activeRevision: number;
   activePageId: string;
@@ -39,6 +41,7 @@ export interface UseMcpInboxOptions {
   showError: (err: unknown) => void;
   onClearOtherPreviews: () => void;
   onRevisionConflict?: CaptureConflictFn;
+  subscribeSessionEvents?: (listener: WorkspaceSessionListener) => () => void;
 }
 
 const loadMcpActions = () => import("./mcpInboxActions");
@@ -48,7 +51,7 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     api, activeDocId, activeRevision, activePageId, fallbackLayout, busy, latestDocRef,
     deepLinkProposalId, onClearDeepLinkProposal, onDocumentsReconciled,
     refreshAll, triggerFit, setActiveTab, setBusy, showInfo, showError,
-    onClearOtherPreviews, onRevisionConflict
+    onClearOtherPreviews, onRevisionConflict, subscribeSessionEvents
   } = opts;
   const [inboxOpen, setInboxOpenState] = useState(false);
   const [proposals, setProposals] = useState<McpProposalSummaryDto[]>([]);
@@ -77,7 +80,6 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
   );
 
   const refreshProposals = useCallback(async () => {
-    if (typeof api.listMcpProposals !== "function") { setProposals([]); return; }
     try { setProposals((await api.listMcpProposals(null)).proposals ?? []); } catch { /* ignore */ }
   }, [api]);
 
@@ -158,6 +160,17 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     );
   }, [api, latestDocRef, onDocumentsReconciled, refreshAll, refreshProposals]);
 
+  useEffect(() => {
+    if (!subscribeSessionEvents) return undefined;
+    return subscribeSessionEvents((ev) => {
+      if (ev.type === "sse_status") {
+        handleSseStatusChange(ev.connected);
+      } else if (ev.type === "sse" && ev.envelope.event !== "ai_progress" && ev.envelope.event !== "ai_delta") {
+        handleSseEvent(ev.envelope);
+      }
+    });
+  }, [subscribeSessionEvents, handleSseEvent, handleSseStatusChange]);
+
   const clearMatchedDeepLink = useCallback(
     (pid: string) => {
       if (pid === deepLinkProposalId) onClearDeepLinkProposal?.();
@@ -188,11 +201,9 @@ export function useMcpInbox(opts: UseMcpInboxOptions) {
     setInboxOpenState(true);
     setHighlightedProposalId(pid);
     void refreshProposals();
-    if (typeof api.previewMcpProposal === "function") {
-      void loadMcpActions().then(({ execPreviewMcpProposal }) =>
-        execPreviewMcpProposal(getCtxRef.current(), pid, { keepInboxOpen: true })
-      );
-    }
+    void loadMcpActions().then(({ execPreviewMcpProposal }) =>
+      execPreviewMcpProposal(getCtxRef.current(), pid, { keepInboxOpen: true })
+    );
   }, [api, deepLinkProposalId, refreshProposals]);
 
   const decide = useCallback(

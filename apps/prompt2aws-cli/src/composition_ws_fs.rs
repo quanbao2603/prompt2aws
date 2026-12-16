@@ -1,13 +1,15 @@
-//! Bounded, symlink-safe workspace-relative reader and canonical path helpers for `CliRuntime`.
+//! Bounded, symlink-safe workspace-relative reader and canonical path helpers for CLI runtimes.
 //!
 //! Intentionally free of `p2a_infrastructure` imports so `composition.rs` remains the sole
 //! composition root allowlisted by Architecture Gate 2. Contains zero filesystem mutations.
 
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read as _};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::commands::input::{is_reparse_or_symlink, resolve_and_check_no_reparse};
+use crate::commands::input::{
+    is_reparse_or_symlink, read_bounded_file_bytes, resolve_and_check_no_reparse,
+};
 use crate::commands::CliFailure;
 
 fn non_empty_env_dir(name: &str) -> Option<PathBuf> {
@@ -44,61 +46,16 @@ pub(crate) fn read_regular_file_bounded(
     label: &str,
 ) -> Result<Option<String>, CliFailure> {
     let resolved = resolve_and_check_no_reparse(path, cwd)?;
-    let link_meta = match fs::symlink_metadata(&resolved) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(CliFailure::runtime(format!(
-                "cannot access {label} '{}': {err}",
-                path.display()
-            )));
+    if let Err(err) = fs::symlink_metadata(&resolved) {
+        if err.kind() == ErrorKind::NotFound {
+            return Ok(None);
         }
-    };
-    if is_reparse_or_symlink(&link_meta) || !link_meta.is_file() {
         return Err(CliFailure::runtime(format!(
-            "{label} '{}' must be a regular non-symlink file",
+            "cannot access {label} '{}': {err}",
             path.display()
         )));
     }
-    let file = File::open(&resolved).map_err(|err| {
-        CliFailure::runtime(format!(
-            "failed opening {label} '{}': {err}",
-            path.display()
-        ))
-    })?;
-    let handle_meta = file.metadata().map_err(|err| {
-        CliFailure::runtime(format!(
-            "failed inspecting {label} '{}': {err}",
-            path.display()
-        ))
-    })?;
-    if is_reparse_or_symlink(&handle_meta) || !handle_meta.is_file() {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{}' handle is not a regular file",
-            path.display()
-        )));
-    }
-    if handle_meta.len() > max_bytes as u64 {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|err| {
-            CliFailure::runtime(format!(
-                "failed reading {label} '{}': {err}",
-                path.display()
-            ))
-        })?;
-    if buf.len() > max_bytes {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        )));
-    }
+    let buf = read_bounded_file_bytes(&resolved, max_bytes, label)?;
     let text = String::from_utf8(buf).map_err(|_| {
         CliFailure::runtime(format!("{label} '{}' must be valid UTF-8", path.display()))
     })?;
@@ -238,148 +195,6 @@ pub(crate) fn canonical_workspace_path(
     Ok(base)
 }
 
-pub(crate) fn read_regular_file_bytes_no_symlink(
-    cwd: &Path,
-    path: &Path,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    let resolved = resolve_and_check_no_reparse(path, cwd).map_err(|e| e.message)?;
-    let meta = fs::symlink_metadata(&resolved)
-        .map_err(|err| format!("cannot access {label} '{}': {err}", path.display()))?;
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
-        return Err(format!(
-            "refusing symlink/non-regular {label} '{}'",
-            path.display()
-        ));
-    }
-    fs::read(&resolved).map_err(|err| format!("failed reading {label} '{}': {err}", path.display()))
-}
-
-/// Reads a bounded UTF-8 file relative to `workspace_dir` without creating directories or following symlinks.
-///
-/// Returns `Ok(None)` when the workspace or target file does not exist yet.
-pub(crate) fn read_workspace_rel_bounded(
-    cwd: &Path,
-    workspace_dir: &Path,
-    rel_path: &str,
-    max_bytes: usize,
-    label: &str,
-) -> Result<Option<String>, CliFailure> {
-    let clean_rel = validate_workspace_relative_str(rel_path, label)?;
-    let ws_abs = resolve_against_cwd(cwd, workspace_dir);
-
-    let ws_meta = match fs::symlink_metadata(&ws_abs) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(CliFailure::runtime(format!(
-                "cannot access workspace directory '{}': {err}",
-                ws_abs.display()
-            )));
-        }
-    };
-    if is_reparse_or_symlink(&ws_meta) || !ws_meta.is_dir() {
-        return Err(CliFailure::runtime(format!(
-            "workspace '{}' must be a regular non-symlink directory",
-            ws_abs.display()
-        )));
-    }
-    let canon_ws = fs::canonicalize(&ws_abs).map_err(|err| {
-        CliFailure::runtime(format!(
-            "failed canonicalizing workspace '{}': {err}",
-            ws_abs.display()
-        ))
-    })?;
-
-    let mut cursor = canon_ws.clone();
-    for comp in clean_rel.components() {
-        if let Component::Normal(seg) = comp {
-            cursor.push(seg);
-            match fs::symlink_metadata(&cursor) {
-                Ok(meta) => {
-                    if is_reparse_or_symlink(&meta) {
-                        return Err(CliFailure::runtime(format!(
-                            "refusing symlink/reparse point at '{}'",
-                            cursor.display()
-                        )));
-                    }
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(err) => {
-                    return Err(CliFailure::runtime(format!(
-                        "cannot access {label} '{}': {err}",
-                        rel_path
-                    )));
-                }
-            }
-        }
-    }
-
-    let link_meta = match fs::symlink_metadata(&cursor) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(CliFailure::runtime(format!(
-                "cannot access {label} '{}': {err}",
-                rel_path
-            )));
-        }
-    };
-    if is_reparse_or_symlink(&link_meta) || !link_meta.is_file() {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{}' must be a regular non-symlink file",
-            rel_path
-        )));
-    }
-    let canon_file = fs::canonicalize(&cursor).map_err(|err| {
-        CliFailure::runtime(format!("failed canonicalizing {label} '{rel_path}': {err}"))
-    })?;
-    if !canon_file.starts_with(&canon_ws) {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{}' escapes workspace root",
-            rel_path
-        )));
-    }
-
-    let file = File::open(&canon_file).map_err(|err| {
-        CliFailure::runtime(format!("failed opening {label} '{rel_path}': {err}"))
-    })?;
-    let handle_meta = file.metadata().map_err(|err| {
-        CliFailure::runtime(format!("failed inspecting {label} '{rel_path}': {err}"))
-    })?;
-    if is_reparse_or_symlink(&handle_meta) || !handle_meta.is_file() {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{rel_path}' handle is not a regular file"
-        )));
-    }
-    if handle_meta.len() > max_bytes as u64 {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{rel_path}' exceeds {max_bytes} byte limit ({} > {max_bytes})",
-            handle_meta.len()
-        )));
-    }
-
-    let mut buf = Vec::new();
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut buf)
-        .map_err(|err| {
-            CliFailure::runtime(format!("failed reading {label} '{rel_path}': {err}"))
-        })?;
-    if buf.len() > max_bytes {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{rel_path}' exceeds {max_bytes} byte limit"
-        )));
-    }
-    let text = String::from_utf8(buf)
-        .map_err(|_| CliFailure::runtime(format!("{label} '{rel_path}' must be valid UTF-8")))?;
-    if text.contains('\0') {
-        return Err(CliFailure::runtime(format!(
-            "{label} '{rel_path}' must not contain NUL bytes"
-        )));
-    }
-    Ok(Some(text))
-}
-
 pub(crate) fn prepare_output_store_parent(
     cwd: &Path,
     target: &Path,
@@ -425,4 +240,16 @@ pub(crate) fn prepare_output_store_parent(
         ))
     })?;
     Ok((canon_parent, PathBuf::from(file_name)))
+}
+
+pub(crate) fn read_first_user_config_bounded(
+    cwd: &Path,
+    max_bytes: usize,
+) -> Result<Option<(PathBuf, String)>, CliFailure> {
+    for cand in user_cli_config_candidates() {
+        if let Some(raw) = read_regular_file_bounded(cwd, &cand, max_bytes, "user CLI config")? {
+            return Ok(Some((cand, raw)));
+        }
+    }
+    Ok(None)
 }

@@ -9,234 +9,233 @@ use p2a_ai::{
     DISTILL_DEFAULT_MAX_OUTPUT_TOKENS, MAX_INPUT_BYTES, MAX_INPUT_CHARS,
 };
 use p2a_application::{
-    summarize_prompt_for_chat, AiProposalPreview, DistillSpecRequest, GenerateTopologyRequest,
-    LongSpecMode, ResolveAiProviderRequest, LONG_SPEC_PREVIEW_RUN_KIND,
+    summarize_prompt_for_chat, AiArchitectFacade, AiProposalPreview, AuthModelFacade,
+    DistillSpecRequest, GenerateTopologyRequest, LongSpecMode, ResolveAiProviderRequest,
+    LONG_SPEC_PREVIEW_RUN_KIND,
 };
-use p2a_ports::CancellationCheck;
+use p2a_ports::{ApprovalActor, CancellationCheck};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
 use crate::protocol::budget::{
     measure_tool_frame_bytes, whitelist_provenance, TARGET_PREVIEW_BYTES,
 };
+use crate::protocol::policy_guard::McpPolicyGuard;
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
-use crate::protocol::McpExecutionContext;
 use crate::tools::{DistillSpecArgs, GenerateArchitecturePreviewArgs, SpecModeArg};
 
 pub const MAX_MCP_PREVIEW_JSON_BYTES: usize = TARGET_PREVIEW_BYTES;
 
-impl McpExecutionContext {
-    pub(crate) async fn tool_generate_architecture_preview_async(
-        &self,
-        args: GenerateArchitecturePreviewArgs,
-        cancel: &dyn CancellationCheck,
-        progress: &dyn AiProgressSink,
-    ) -> Result<Value, ToolExecError> {
-        if cancel.is_cancelled() {
-            return Err(ToolExecError::cancelled());
-        }
-        if args.prompt.trim().is_empty() {
-            return Err(ToolExecError::invalid_input(
-                "EMPTY_PROMPT",
-                "prompt must not be empty",
-            ));
-        }
-        if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
-            return Err(ToolExecError::invalid_input(
-                "INPUT_TOO_LARGE",
-                format!(
-                    "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
-                ),
-            ));
-        }
-        let spec_mode = match args.spec_mode.unwrap_or(SpecModeArg::Auto) {
-            SpecModeArg::Auto => LongSpecMode::Auto,
-            SpecModeArg::Standard => LongSpecMode::Standard,
-            SpecModeArg::SinglePage => LongSpecMode::SinglePage,
-            SpecModeArg::MultiPage => LongSpecMode::MultiPage,
-        };
-        let chat_summary = summarize_prompt_for_chat(&args.prompt);
+/// Narrow dependencies for `p2a_generate_architecture_preview` (`S4-2`).
+pub(crate) struct GenerateArchitecturePreviewDeps<'a> {
+    pub auth_model: AuthModelFacade<'a>,
+    pub ai_architect: AiArchitectFacade<'a>,
+    pub policy_guard: &'a McpPolicyGuard,
+    pub actor: &'a ApprovalActor,
+}
 
-        let resolved = self
-            .shared
-            .services
-            .models
-            .resolve_provider_for_request(ResolveAiProviderRequest {
-                model_profile_id: args.model_profile_id,
-                provider: args.provider,
-                model: args.model,
-                ..Default::default()
-            })
+pub(crate) async fn generate_architecture_preview(
+    deps: GenerateArchitecturePreviewDeps<'_>,
+    args: GenerateArchitecturePreviewArgs,
+    cancel: &dyn CancellationCheck,
+    progress: &dyn AiProgressSink,
+) -> Result<Value, ToolExecError> {
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled());
+    }
+    if args.prompt.trim().is_empty() {
+        return Err(ToolExecError::invalid_input(
+            "EMPTY_PROMPT",
+            "prompt must not be empty",
+        ));
+    }
+    if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
+        return Err(ToolExecError::invalid_input(
+            "INPUT_TOO_LARGE",
+            format!(
+                "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
+            ),
+        ));
+    }
+    let spec_mode = match args.spec_mode.unwrap_or(SpecModeArg::Auto) {
+        SpecModeArg::Auto => LongSpecMode::Auto,
+        SpecModeArg::Standard => LongSpecMode::Standard,
+        SpecModeArg::SinglePage => LongSpecMode::SinglePage,
+        SpecModeArg::MultiPage => LongSpecMode::MultiPage,
+    };
+    let chat_summary = summarize_prompt_for_chat(&args.prompt);
+
+    let resolved = deps
+        .auth_model
+        .resolve_provider_for_request(ResolveAiProviderRequest {
+            model_profile_id: args.model_profile_id,
+            provider: args.provider,
+            model: args.model,
+            ..Default::default()
+        })
+        .map_err(ToolExecError::from_app_err)?;
+
+    let now = unix_now_secs();
+    let doc_id = args
+        .document_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("mcp_arch_{}", now % 1_000_000));
+    let doc_title = args
+        .document_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "MCP Generated Architecture".to_string());
+    let page_id = args
+        .page_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "page_main".to_string());
+
+    let req = GenerateTopologyRequest {
+        document_id: doc_id.clone(),
+        document_title: doc_title,
+        page_id,
+        page_name: "Main Architecture".to_string(),
+        user_prompt: args.prompt,
+        request_id: format!("mcp-gen-{now}"),
+        actor: deps.actor.clone(),
+        now_epoch_secs: now,
+        ttl_secs: 900,
+        heal_config: SemanticHealConfig {
+            model: resolved.effective_model,
+            max_output_tokens: resolved
+                .max_output_tokens
+                .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
+            egress_policy: AiEgressPolicy::unbounded_tokens(),
+            ..Default::default()
+        },
+        spec_mode,
+        max_pages: args.max_pages,
+        prompt_source_digest: Some(chat_summary.prompt_source_digest.clone()),
+        ..Default::default()
+    };
+
+    let preview = deps
+        .ai_architect
+        .generate_topology_with_progress(resolved.provider.as_ref(), &req, cancel, progress)
+        .await
+        .map_err(ToolExecError::from_app_err)?;
+
+    if preview.status == SemanticHealStatus::ReadyForApproval {
+        deps.ai_architect
+            .save_long_spec_preview_with_actor(&preview, Some(deps.actor))
             .map_err(ToolExecError::from_app_err)?;
+    }
 
-        let now = unix_now_secs();
-        let doc_id = args
-            .document_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("mcp_arch_{}", now % 1_000_000));
-        let doc_title = args
-            .document_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| "MCP Generated Architecture".to_string());
-        let page_id = args
-            .page_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| "page_main".to_string());
+    let page_count = preview
+        .proposed_document
+        .as_ref()
+        .map_or(0, |d| d.pages.len());
+    deps.policy_guard.audit(
+        deps.actor,
+        Some(&doc_id),
+        "mcp_generate_architecture_preview",
+        if preview.status == SemanticHealStatus::ReadyForApproval {
+            "pending_approval"
+        } else {
+            "validation_failed"
+        },
+        json!({
+            "proposal_id": preview.provenance.proposal_id,
+            "prompt_source_digest": chat_summary.prompt_source_digest,
+            "pages": page_count
+        }),
+        now,
+    )?;
 
-        let req = GenerateTopologyRequest {
-            document_id: doc_id.clone(),
-            document_title: doc_title,
-            page_id,
-            page_name: "Main Architecture".to_string(),
-            user_prompt: args.prompt,
-            request_id: format!("mcp-gen-{now}"),
-            actor: self.actor.clone(),
-            now_epoch_secs: now,
-            ttl_secs: 900,
-            heal_config: SemanticHealConfig {
+    let review_handoff = (preview.status == SemanticHealStatus::ReadyForApproval).then(|| {
+        deps.policy_guard.build_review_handoff(
+            Some(&preview.provenance.document_id),
+            &preview.provenance.proposal_id,
+        )
+    });
+    build_bounded_mcp_preview_json(
+        &preview,
+        &chat_summary.prompt_source_digest,
+        args.page_index,
+        review_handoff.as_ref(),
+    )
+}
+
+pub(crate) async fn distill_spec(
+    ai_architect: &AiArchitectFacade<'_>,
+    actor: &ApprovalActor,
+    args: DistillSpecArgs,
+    cancel: &dyn CancellationCheck,
+    progress: &dyn AiProgressSink,
+) -> Result<Value, ToolExecError> {
+    if cancel.is_cancelled() {
+        return Err(ToolExecError::cancelled());
+    }
+    if args.prompt.trim().is_empty() {
+        return Err(ToolExecError::invalid_input(
+            "EMPTY_PROMPT",
+            "prompt must not be empty",
+        ));
+    }
+    if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
+        return Err(ToolExecError::invalid_input(
+            "INPUT_TOO_LARGE",
+            format!(
+                "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
+            ),
+        ));
+    }
+
+    let resolved = ai_architect
+        .resolve_provider(ResolveAiProviderRequest {
+            model_profile_id: args.model_profile_id,
+            provider: args.provider,
+            model: args.model,
+            ..Default::default()
+        })
+        .map_err(ToolExecError::from_app_err)?;
+
+    let req_id = format!("mcp_distill_{}", unix_now_secs());
+    let resp = ai_architect
+        .distill_spec_with_progress(
+            resolved.provider.as_ref(),
+            &DistillSpecRequest {
+                prompt: args.prompt,
+                request_id: req_id,
+                actor: actor.clone(),
+                model_profile_id: None,
+                provider: None,
                 model: resolved.effective_model,
                 max_output_tokens: resolved
                     .max_output_tokens
-                    .unwrap_or_else(|| SemanticHealConfig::default().max_output_tokens),
-                egress_policy: AiEgressPolicy::unbounded_tokens(),
-                ..Default::default()
+                    .unwrap_or(DISTILL_DEFAULT_MAX_OUTPUT_TOKENS),
             },
-            spec_mode,
-            max_pages: args.max_pages,
-            prompt_source_digest: Some(chat_summary.prompt_source_digest.clone()),
-            ..Default::default()
-        };
-
-        let preview = self
-            .shared
-            .services
-            .generate_topology_with_progress(resolved.provider.as_ref(), &req, cancel, progress)
-            .await
-            .map_err(ToolExecError::from_app_err)?;
-
-        if preview.status == SemanticHealStatus::ReadyForApproval {
-            self.shared
-                .services
-                .runtime_runs
-                .save_long_spec_preview_with_actor(&preview, Some(&self.actor))
-                .map_err(ToolExecError::from_app_err)?;
-        }
-
-        let page_count = preview
-            .proposed_document
-            .as_ref()
-            .map_or(0, |d| d.pages.len());
-        self.audit(
-            Some(&doc_id),
-            "mcp_generate_architecture_preview",
-            if preview.status == SemanticHealStatus::ReadyForApproval {
-                "pending_approval"
-            } else {
-                "validation_failed"
-            },
-            json!({
-                "proposal_id": preview.provenance.proposal_id,
-                "prompt_source_digest": chat_summary.prompt_source_digest,
-                "pages": page_count
-            }),
-            now,
-        )?;
-
-        let review_handoff = (preview.status == SemanticHealStatus::ReadyForApproval).then(|| {
-            self.build_review_handoff(
-                Some(&preview.provenance.document_id),
-                &preview.provenance.proposal_id,
-            )
-        });
-        build_bounded_mcp_preview_json(
-            &preview,
-            &chat_summary.prompt_source_digest,
-            args.page_index,
-            review_handoff.as_ref(),
+            cancel,
+            progress,
         )
-    }
+        .await
+        .map_err(ToolExecError::from_app_err)?;
 
-    pub(crate) async fn tool_distill_spec_async(
-        &self,
-        args: DistillSpecArgs,
-        cancel: &dyn CancellationCheck,
-        progress: &dyn AiProgressSink,
-    ) -> Result<Value, ToolExecError> {
-        if cancel.is_cancelled() {
-            return Err(ToolExecError::cancelled());
-        }
-        if args.prompt.trim().is_empty() {
-            return Err(ToolExecError::invalid_input(
-                "EMPTY_PROMPT",
-                "prompt must not be empty",
-            ));
-        }
-        if args.prompt.len() > MAX_INPUT_BYTES || args.prompt.chars().count() > MAX_INPUT_CHARS {
-            return Err(ToolExecError::invalid_input(
-                "INPUT_TOO_LARGE",
-                format!(
-                    "INPUT_TOO_LARGE: prompt exceeds {MAX_INPUT_BYTES} bytes / {MAX_INPUT_CHARS} chars"
-                ),
-            ));
-        }
-
-        let resolved = self
-            .shared
-            .services
-            .models
-            .resolve_provider_for_request(ResolveAiProviderRequest {
-                model_profile_id: args.model_profile_id,
-                provider: args.provider,
-                model: args.model,
-                ..Default::default()
-            })
-            .map_err(ToolExecError::from_app_err)?;
-
-        let req_id = format!("mcp_distill_{}", unix_now_secs());
-        let resp = self
-            .shared
-            .services
-            .distill_spec_with_progress(
-                resolved.provider.as_ref(),
-                &DistillSpecRequest {
-                    prompt: args.prompt,
-                    request_id: req_id,
-                    actor: self.actor.clone(),
-                    model_profile_id: None,
-                    provider: None,
-                    model: resolved.effective_model,
-                    max_output_tokens: resolved
-                        .max_output_tokens
-                        .unwrap_or(DISTILL_DEFAULT_MAX_OUTPUT_TOKENS),
-                },
-                cancel,
-                progress,
-            )
-            .await
-            .map_err(ToolExecError::from_app_err)?;
-
-        let (redacted_brief, _) = Redactor::new().redact_text(&resp.brief_markdown);
-        Ok(json!({
-            "request_id": resp.request_id,
-            "provider_id": resp.provider_id,
-            "model_id": resp.model_id,
-            "brief_markdown": redacted_brief,
-            "input_chars": resp.input_chars,
-            "output_chars": resp.output_chars,
-            "detected_services": resp.detected_services,
-            "prompt_redactions": resp.prompt_redactions,
-            "mode": resp.mode
-        }))
-    }
+    let (redacted_brief, _) = Redactor::new().redact_text(&resp.brief_markdown);
+    Ok(json!({
+        "request_id": resp.request_id,
+        "provider_id": resp.provider_id,
+        "model_id": resp.model_id,
+        "brief_markdown": redacted_brief,
+        "input_chars": resp.input_chars,
+        "output_chars": resp.output_chars,
+        "detected_services": resp.detected_services,
+        "prompt_redactions": resp.prompt_redactions,
+        "mode": resp.mode
+    }))
 }
 
 fn build_bounded_mcp_preview_json(

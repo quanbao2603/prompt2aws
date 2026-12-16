@@ -338,7 +338,32 @@ async fn spawn_mock_aws_wire_server() -> (String, u16, Arc<AtomicUsize>) {
                     (
                         "200 OK",
                         "application/json",
-                        json!({ "EffectiveDate": "2026-12-03", "PriceList": [{ "hourly_usd": 0.05 }] }).to_string(),
+                        json!({
+                            "EffectiveDate": "2026-12-03",
+                            "PriceList": [{
+                                "product": {
+                                    "attributes": {
+                                        "operatingSystem": "Linux",
+                                        "tenancy": "Shared",
+                                        "preInstalledSw": "NA",
+                                        "capacitystatus": "Used"
+                                    }
+                                },
+                                "terms": {
+                                    "OnDemand": {
+                                        "OFFER": {
+                                            "priceDimensions": {
+                                                "DIM": {
+                                                    "unit": "Hrs",
+                                                    "pricePerUnit": { "USD": "0.05" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        })
+                        .to_string(),
                     )
                 } else {
                     (
@@ -436,30 +461,36 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "apigateway"
             && r.resource_id == "apigw:api-gw-1"
-            && r.catalog_entry_id.as_deref()
-                == Some("service:networking-content-delivery:amazon-api-gateway")
+            && r.catalog_entry_id.is_none()
+            && r.cloud_resource_kind() == Some(p2a_ports::CloudResourceKind::new("apigw", "api"))
     }));
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "cognito"
             && r.resource_id == "cognito:us-east-1_pool99"
-            && r.catalog_entry_id.as_deref() == Some("service:security-identity:amazon-cognito")
+            && r.catalog_entry_id.is_none()
+            && r.cloud_resource_kind()
+                == Some(p2a_ports::CloudResourceKind::new("cognito", "user_pool"))
     }));
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "eventbridge"
             && r.name == "orders-bus"
-            && r.catalog_entry_id.as_deref()
-                == Some("service:application-integration:amazon-eventbridge")
+            && r.catalog_entry_id.is_none()
+            && r.cloud_resource_kind()
+                == Some(p2a_ports::CloudResourceKind::new("eventbridge", "bus"))
     }));
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "stepfunctions"
             && r.name == "checkout-sm"
-            && r.catalog_entry_id.as_deref()
-                == Some("service:application-integration:aws-step-functions")
+            && r.catalog_entry_id.is_none()
+            && r.cloud_resource_kind()
+                == Some(p2a_ports::CloudResourceKind::new("sfn", "state_machine"))
     }));
     assert!(graph.resources.iter().any(|r| {
         r.resource_kind == "appsync"
             && r.name == "orders-graphql"
-            && r.catalog_entry_id.as_deref() == Some("service:application-integration:aws-appsync")
+            && r.catalog_entry_id.is_none()
+            && r.cloud_resource_kind()
+                == Some(p2a_ports::CloudResourceKind::new("appsync", "graphql_api"))
     }));
 
     let caps = p2a_adapters::aws_live_capabilities();
@@ -498,6 +529,24 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
         .ok()
         .unwrap_or_else(|| unreachable!());
     assert!(ext_preview.unknown_resource_ids.is_empty());
+    let mapped_entries: std::collections::BTreeSet<&str> = ext_preview.proposed_document.pages[0]
+        .topology
+        .nodes
+        .iter()
+        .filter_map(|n| n.catalog_ref.as_ref().map(|c| c.entry_id.as_str()))
+        .collect();
+    for expected in [
+        "service:networking-content-delivery:amazon-api-gateway",
+        "service:security-identity:amazon-cognito",
+        "service:application-integration:amazon-eventbridge",
+        "service:application-integration:aws-step-functions",
+        "service:application-integration:aws-appsync",
+    ] {
+        assert!(
+            mapped_entries.contains(expected),
+            "missing mapped catalog entry '{expected}' in {mapped_entries:?}"
+        );
+    }
     assert_eq!(
         ext_preview.proposed_document.pages[0].topology.nodes.len(),
         5

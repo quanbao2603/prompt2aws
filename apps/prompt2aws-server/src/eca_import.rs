@@ -5,8 +5,6 @@
 //! `page_layouts: []` with `layout_unavailable_reason` on blocking validation/layout errors
 //! or when the serialized response exceeds `2 MiB`.
 
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -14,11 +12,11 @@ use p2a_application::MAX_IAC_PREVIEW_BYTES;
 
 use crate::dto::{ApiError, IacImportPreviewRequestDto, API_CONTRACT_VERSION};
 use crate::routes::{server_join_error, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::AppFacadeState;
 
 /// `POST /api/v1/import/iac-preview` — Preview Terraform HCL, `show -json`, or CloudFormation/CDK import.
 pub async fn import_iac_preview_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
     Json(req): Json<IacImportPreviewRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if req.content.len() > MAX_IAC_PREVIEW_BYTES {
@@ -32,7 +30,7 @@ pub async fn import_iac_preview_handler(
             false,
         ));
     }
-    let services = Arc::clone(&state.services);
+    let services = app.services_arc();
     let cancel_guard = CancelOnDrop::new();
     let cancel_flag = cancel_guard.arc();
     let payload = tokio::task::spawn_blocking(move || {
@@ -41,6 +39,7 @@ pub async fn import_iac_preview_handler(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "iac-preview".to_string());
         let bundle = services
+            .render_export()
             .import_iac_preview_with_layout(
                 &req.source_kind,
                 &source_id,

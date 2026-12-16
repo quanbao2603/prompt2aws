@@ -9,8 +9,8 @@ use axum::http::{header::ACCEPT, Request, StatusCode};
 use p2a_infrastructure::{AppContainer, AppContainerConfig, P2aConfig};
 use p2a_ports::ApprovalActor;
 use p2a_schema::parse_yaml;
-use p2a_security::OutboundNetPolicy;
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use p2a_security::{OsEntropySource, OutboundNetPolicy};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -45,9 +45,9 @@ fn setup_server(
         outbound_net_policy_override,
         iac_cli_binary: None,
     })?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
-    state.set_workspace_root(dir.to_path_buf());
+    state.app.set_workspace_root(dir.to_path_buf());
     let app = build_router(Arc::clone(&state));
     Ok((state, app, token))
 }
@@ -188,10 +188,10 @@ async fn w_p2_1_waivers_crud_enforces_web_user_confirmation_lease_and_feeds_revi
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(1_700_000_010);
-        let _held =
-            state
-                .services
-                .try_acquire_write_lease_for_test("other-writer", now_live, 60)?;
+        let _held = state
+            .app
+            .document_commands()
+            .acquire_workspace_write_lease("other-writer", now_live, 60)?;
         let (st_busy, busy_body) = send_json(
             &app,
             "POST",
@@ -274,7 +274,8 @@ async fn w_p2_1_waivers_crud_enforces_web_user_confirmation_lease_and_feeds_revi
     assert_eq!(updated["waiver"]["reason"], "Extended compensating control");
 
     let audits = state
-        .services
+        .app
+        .workspace_policy()
         .list_audit_events(Some("wp2_waiver_doc"), 10)?;
     assert!(audits
         .iter()
@@ -334,7 +335,7 @@ async fn w_p2_3_ai_ask_streams_incremental_deltas_via_sse_and_hub(
 
     let mut doc = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = "wp2_ask_doc".to_string();
-    state.services.save_document(
+    state.app.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::WebUser,
@@ -413,7 +414,7 @@ async fn w_p2_3_ai_ask_streams_incremental_deltas_via_sse_and_hub(
         .to_string();
 
     // 1. stream: true with JSON response emits incremental `ai_delta` events on `/api/v1/events` hub.
-    let mut hub_rx = state.events_tx.subscribe();
+    let mut hub_rx = state.sse_hub.subscribe();
     let (st_ask, ask_json) = send_json(
         &app,
         "POST",
@@ -503,7 +504,7 @@ async fn w_p2_3_drift_preview_diagram_returns_non_mutating_layout_and_diff(
 
     let mut doc = parse_yaml(GOLDEN_AWS)?;
     doc.meta.id = "wp2_drift_doc".to_string();
-    let (saved, _) = state.services.save_document(
+    let (saved, _) = state.app.document_commands().save_document(
         None,
         &doc,
         &ApprovalActor::WebUser,
@@ -548,9 +549,9 @@ async fn w_p2_3_drift_preview_diagram_returns_non_mutating_layout_and_diff(
 
     // Live document revision must remain unchanged.
     let live = state
-        .services
-        .workspace()
-        .open_document("wp2_drift_doc")?
+        .app
+        .document_queries()
+        .get_document("wp2_drift_doc")?
         .ok_or("doc missing")?;
     assert_eq!(live.document_revision, saved.document_revision);
 

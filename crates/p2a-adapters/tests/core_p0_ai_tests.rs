@@ -9,12 +9,14 @@ use p2a_adapters::ai::gemini::{
     build_gemini_request_body_for_model, model_supports_gemini_thinking, parse_gemini_response_body,
 };
 use p2a_adapters::ai::openai::{
-    build_openai_request_body, model_forbids_temperature, model_supports_reasoning_effort,
+    build_openai_request_body, is_reasoning_model_family, model_supports_reasoning_effort,
 };
 use p2a_adapters::ai::probe::{
-    build_tiny_probe_request, cloud_probe_http_cfg, probe_ai_provider_with_policy_and_cancel,
+    build_tiny_probe_request, cloud_probe_http_cfg, probe_ai_provider_with_options, AiProbeOptions,
 };
-use p2a_ports::{AiCompletionRequest, AtomicCancelFlag, PortErrorCategory, ReasoningEffort};
+use p2a_ports::{
+    AiCompletionRequest, AtomicCancelFlag, PortErrorCategory, ReasoningEffort, SecretReader,
+};
 use p2a_security::{InMemorySecretStore, OutboundNetPolicy};
 
 fn base_req() -> AiCompletionRequest {
@@ -35,7 +37,7 @@ fn base_req() -> AiCompletionRequest {
 fn openai_gpt5_forbids_temperature_and_gates_reasoning_effort() {
     for m in ["gpt-5", "gpt-5-mini", "gpt-5.1", "openai/gpt-5-codex"] {
         assert!(
-            model_forbids_temperature(m),
+            is_reasoning_model_family(m),
             "expected {m} to forbid temperature"
         );
         assert!(
@@ -44,7 +46,7 @@ fn openai_gpt5_forbids_temperature_and_gates_reasoning_effort() {
         );
     }
     for m in ["gpt-4o", "gpt-4.1-mini", "anthropic/claude-3.7-sonnet"] {
-        assert!(!model_forbids_temperature(m));
+        assert!(!is_reasoning_model_family(m));
         assert!(!model_supports_reasoning_effort(m));
     }
     assert!(model_supports_reasoning_effort("o3-mini"));
@@ -175,14 +177,16 @@ async fn probe_enforces_token_floor_http_cfg_cancellation_and_bedrock_sigv4_path
     let store = Arc::new(InMemorySecretStore::new());
     let cancel = AtomicCancelFlag::new();
     cancel.cancel();
-    let err = probe_ai_provider_with_policy_and_cancel(
-        "mock",
-        None,
-        None,
-        None,
-        None,
-        Arc::clone(&store) as Arc<dyn p2a_ports::SecretStore>,
-        None,
+    let err = probe_ai_provider_with_options(
+        AiProbeOptions {
+            provider: "mock",
+            model: None,
+            ollama_endpoint: None,
+            openai_compatible_base_url: None,
+            aws_region: None,
+            secret_store: Arc::clone(&store) as Arc<dyn SecretReader>,
+            policy_override: None,
+        },
         &cancel,
     )
     .await
@@ -191,14 +195,16 @@ async fn probe_enforces_token_floor_http_cfg_cancellation_and_bedrock_sigv4_path
     assert_eq!(err.category, PortErrorCategory::Cancelled);
 
     // Invalid URL policy still fails fast with invalid_url regardless of key presence.
-    let bad_policy = probe_ai_provider_with_policy_and_cancel(
-        "bedrock",
-        None,
-        None,
-        None,
-        Some("us-east-1".to_string()),
-        store,
-        Some(OutboundNetPolicy::for_local_ollama()),
+    let bad_policy = probe_ai_provider_with_options(
+        AiProbeOptions {
+            provider: "bedrock",
+            model: None,
+            ollama_endpoint: None,
+            openai_compatible_base_url: None,
+            aws_region: Some("us-east-1".to_string()),
+            secret_store: store,
+            policy_override: Some(OutboundNetPolicy::for_local_ollama()),
+        },
         &p2a_ports::NeverCancelled,
     )
     .await?;

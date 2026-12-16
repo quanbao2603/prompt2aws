@@ -10,8 +10,9 @@ use p2a_infrastructure::AppContainer;
 use p2a_schema::{
     fingerprint_topology, parse_yaml, ArchitectureDocument, MAX_EDGE_DESCRIPTION_BYTES,
 };
+use p2a_security::OsEntropySource;
 use prompt2aws_server::dto::{HealthCapabilitiesDto, HealthResponseDto};
-use prompt2aws_server::{build_router, generate_session_token, ServerState};
+use prompt2aws_server::{build_router, generate_session_token_with, ServerState};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -25,7 +26,7 @@ fn setup_server(
     let dir = std::env::temp_dir().join(format!("p2a_srv_dqa1_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let container = AppContainer::in_memory_with_workspace(&dir)?;
-    let token = generate_session_token()?;
+    let token = generate_session_token_with(&OsEntropySource)?;
     let state = ServerState::new(container.services(), token.clone(), None);
     Ok((build_router(state), token, dir))
 }

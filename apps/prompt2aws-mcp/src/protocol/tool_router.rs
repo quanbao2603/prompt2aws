@@ -10,17 +10,22 @@ use crate::protocol::budget::{
     hash_filter_parts, paginate_cached_tools_by_byte_budget, DEFAULT_LIST_PAGE_SIZE,
     MAX_LIST_PAGE_SIZE,
 };
+use crate::protocol::completions::handle_completion_complete;
 use crate::protocol::dispatch::{finish_active_request, QueuedWorkItem};
 use crate::protocol::era::ProtocolEra;
 use crate::protocol::prompts::{handle_prompts_get, handle_prompts_list};
-use crate::protocol::resources::ResourceReadOutcome;
+use crate::protocol::resources::{
+    handle_resources_list, handle_resources_read, handle_resources_read_with_preview_permit,
+    handle_resources_templates_list, ResourceReadOutcome,
+};
 use crate::protocol::rpc_framing::{json_rpc_error_value, ToolExecError};
 use crate::protocol::subscriptions_wal::handle_subscription_control_rpc;
-use crate::protocol::tool_router_sync::{execute_sync_tool_call, parse_tool_args};
+use crate::protocol::tool_router_sync::execute_sync_tool_call;
 use crate::protocol::McpExecutionContext;
+use crate::tools::types::{McpAsyncCall, McpToolHandlerFn};
 use crate::tools::{
-    find_policy_visible_tool, policy_visible_tool_json_strs, policy_visible_tool_values,
-    ToolExecutionPolicy, MCP_TOOL_SCHEMA_VERSION,
+    find_policy_visible_tool_entry, policy_visible_tool_json_strs, policy_visible_tool_values,
+    McpToolEntry, MCP_TOOL_SCHEMA_VERSION,
 };
 
 pub(crate) enum ToolReplyPayload {
@@ -61,13 +66,14 @@ pub(crate) fn execute_work_sync(work: &QueuedWorkItem) -> Value {
             }
         }
         "resources/list" => {
-            wrap_rpc_reply(&work.req_id, work.ctx.handle_resources_list(&work.params))
+            wrap_rpc_reply(&work.req_id, handle_resources_list(&work.ctx, &work.params))
         }
         "resources/templates/list" => wrap_rpc_reply(
             &work.req_id,
-            work.ctx.handle_resources_templates_list(&work.params),
+            handle_resources_templates_list(&work.ctx, &work.params),
         ),
-        "resources/read" => match work.ctx.handle_resources_read(
+        "resources/read" => match handle_resources_read(
+            &work.ctx,
             &work.params,
             &work.req_id,
             work.cancel_signal.as_check(),
@@ -90,7 +96,7 @@ pub(crate) fn execute_work_sync(work: &QueuedWorkItem) -> Value {
             let policy = work.ctx.effective_policy();
             wrap_rpc_reply(
                 &work.req_id,
-                work.ctx.handle_completion_complete(&work.params, &policy),
+                handle_completion_complete(work.ctx.services(), &work.params, &policy),
             )
         }
         "resources/subscribe" | "resources/unsubscribe" => wrap_rpc_reply(
@@ -128,7 +134,8 @@ pub(crate) async fn execute_work_async(
 ) -> Value {
     work.ctx.shared.refresh_workspace_policy();
     if work.method == "resources/read" {
-        let res = match acquire_preview_permit_async(&work.ctx.shared, &work.cancel_signal).await {
+        let res = match acquire_preview_permit_async(work.ctx.progress(), &work.cancel_signal).await
+        {
             Ok(permit) => {
                 let ctx = work.ctx.clone();
                 let params = work.params.clone();
@@ -136,7 +143,8 @@ pub(crate) async fn execute_work_async(
                 let cancel = work.cancel_signal.clone();
                 match tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    ctx.handle_resources_read_with_preview_permit(
+                    handle_resources_read_with_preview_permit(
+                        &ctx,
                         &params,
                         &req_id,
                         cancel.as_check(),
@@ -161,93 +169,24 @@ pub(crate) async fn execute_work_async(
     }
 
     let payload_res: Result<ToolReplyPayload, ToolExecError> = match prepare_tool_call(work) {
-        Ok((name, args)) if name == "p2a_render_preview_image" => {
-            match parse_tool_args(name, args) {
-                Ok(parsed) => {
-                    match acquire_preview_permit_async(&work.ctx.shared, &work.cancel_signal).await
-                    {
-                        Ok(permit) => {
-                            let ctx = work.ctx.clone();
-                            let req_id = work.req_id.clone();
-                            let era = work.protocol_era;
-                            let cancel = work.cancel_signal.clone();
-                            match tokio::task::spawn_blocking(move || {
-                                let _permit = permit;
-                                ctx.tool_render_preview_image_with_permit(
-                                    parsed,
-                                    &req_id,
-                                    era,
-                                    cancel.as_check(),
-                                )
-                            })
-                            .await
-                            {
-                                Ok(r) => r,
-                                Err(_) => Err(ToolExecError::internal(
-                                    "INTERNAL_WORKER_ERROR",
-                                    "internal MCP preview worker join error",
-                                )),
-                            }
-                        }
-                        Err(err) => Err(err),
-                    }
-                }
-                Err(err) => Err(err),
+        Ok((entry, args)) => match entry.handler {
+            McpToolHandlerFn::Async(handler) => {
+                handler(McpAsyncCall {
+                    ctx: &work.ctx,
+                    tool_name: entry.name,
+                    req_id: &work.req_id,
+                    protocol_era: work.protocol_era,
+                    args,
+                    cancel: &work.cancel_signal,
+                    progress,
+                })
+                .await
             }
-        }
-        Ok((name, args)) => {
-            let json_res = match name {
-                "p2a_generate_architecture_preview" => match parse_tool_args(name, args) {
-                    Ok(a) => {
-                        work.ctx
-                            .tool_generate_architecture_preview_async(
-                                a,
-                                work.cancel_signal.as_check(),
-                                progress,
-                            )
-                            .await
-                    }
-                    Err(err) => Err(err),
-                },
-                "p2a_discover_preview" => match parse_tool_args(name, args) {
-                    Ok(a) => {
-                        work.ctx
-                            .tool_discover_preview_async(a, work.cancel_signal.as_check())
-                            .await
-                    }
-                    Err(err) => Err(err),
-                },
-                "p2a_ask_architecture" => match parse_tool_args(name, args) {
-                    Ok(a) => {
-                        work.ctx
-                            .tool_ask_architecture_async(a, work.cancel_signal.as_check(), progress)
-                            .await
-                    }
-                    Err(err) => Err(err),
-                },
-                "p2a_propose_ai_edit" => match parse_tool_args(name, args) {
-                    Ok(a) => {
-                        work.ctx
-                            .tool_propose_ai_edit_async(a, work.cancel_signal.as_check(), progress)
-                            .await
-                    }
-                    Err(err) => Err(err),
-                },
-                "p2a_distill_spec" => match parse_tool_args(name, args) {
-                    Ok(a) => {
-                        work.ctx
-                            .tool_distill_spec_async(a, work.cancel_signal.as_check(), progress)
-                            .await
-                    }
-                    Err(err) => Err(err),
-                },
-                _ => Err(ToolExecError::internal(
-                    "INTERNAL_DISPATCH",
-                    "non-async tool routed to async worker",
-                )),
-            };
-            json_res.map(ToolReplyPayload::Json)
-        }
+            McpToolHandlerFn::Sync(_) => Err(ToolExecError::internal(
+                "INTERNAL_DISPATCH",
+                "non-async tool routed to async worker",
+            )),
+        },
         Err(EitherErr::Proto((code, msg))) => {
             finish_active_request(&work.ctx.shared, &work.req_key);
             return json_rpc_error_value(work.req_id.clone(), code, &msg);
@@ -414,7 +353,9 @@ fn handle_tools_list(
     )
 }
 
-pub(crate) fn prepare_tool_call(work: &QueuedWorkItem) -> Result<(&str, Value), EitherErr> {
+pub(crate) fn prepare_tool_call(
+    work: &QueuedWorkItem,
+) -> Result<(&'static McpToolEntry, Value), EitherErr> {
     let name = work
         .params
         .get("name")
@@ -422,7 +363,7 @@ pub(crate) fn prepare_tool_call(work: &QueuedWorkItem) -> Result<(&str, Value), 
         .ok_or_else(|| EitherErr::Proto((-32602, "missing tool 'name'".to_string())))?;
     let policy = work.ctx.effective_policy();
 
-    let Some(tool_entry) = find_policy_visible_tool(name, &policy) else {
+    let Some(tool_entry) = find_policy_visible_tool_entry(name, &policy) else {
         return Err(EitherErr::Proto((
             -32601,
             format!("unknown or disabled MCP tool '{name}'"),
@@ -431,8 +372,8 @@ pub(crate) fn prepare_tool_call(work: &QueuedWorkItem) -> Result<(&str, Value), 
     if work.cancel_signal.is_cancelled() {
         return Err(EitherErr::Tool(ToolExecError::cancelled()));
     }
-    if !policy.is_tool_callable(name)
-        || (policy.read_only && tool_entry.policy == ToolExecutionPolicy::MutatesWorkspaceOrDb)
+    if !policy.is_tool_callable_in(name, work.ctx.policy().tool_catalog())
+        || (policy.read_only && tool_entry.mutates_workspace)
     {
         return Err(EitherErr::Tool(ToolExecError::read_only(name)));
     }
@@ -441,5 +382,5 @@ pub(crate) fn prepare_tool_call(work: &QueuedWorkItem) -> Result<(&str, Value), 
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    Ok((name, args))
+    Ok((tool_entry, args))
 }

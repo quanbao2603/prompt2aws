@@ -6,12 +6,12 @@ use std::collections::VecDeque;
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use p2a_ai::healer::{
     compute_effective_long_spec_budget, run_semantic_healing_request, MonotonicBudgetTracker,
-    MonotonicClock, SemanticHealConfig, SemanticHealRequest, SemanticHealStatus,
+    SemanticHealConfig, SemanticHealRequest, SemanticHealStatus,
 };
 use p2a_ai::long_spec::planner::{synthesize_blueprint_pages, PlannerInput};
 use p2a_ai::long_spec::{
@@ -25,9 +25,9 @@ use p2a_ai::parser::{
 use p2a_ai::{ai_error_codes, NoopProgressSink};
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiProviderCapabilities,
-    AiProviderPort, BoxFuture, CancellationCheck, NetworkState, NeverCancelled, PortError,
-    PortErrorCategory, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, FixedClock, NetworkState,
+    NeverCancelled, PortError, PortErrorCategory, TokenUsage,
 };
 use p2a_schema::{
     fingerprint_topology, parse_yaml, AiSelection, AnnotationKind, CatalogEntryKind, ContainerKind,
@@ -71,6 +71,7 @@ impl AiProviderPort for ScriptedProvider {
             supports_structured_json: true,
             supports_vision: false,
             supports_tool_calls: false,
+            supports_streaming: false,
             max_context_bytes: 128 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -78,9 +79,10 @@ impl AiProviderPort for ScriptedProvider {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
         request: AiCompletionRequest,
+        _hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
         Box::pin(async move {
@@ -499,7 +501,7 @@ fn healer_loop_engine_and_planner_module_exports_characterization() -> Result<()
     let healer_provider = ScriptedProvider::new(vec!["not json".to_string(), round2_patch]);
     let cfg = SemanticHealConfig {
         max_heal_rounds: 3,
-        clock: Some(MonotonicClock::from_fn(|| 0)),
+        clock: Some(Arc::new(FixedClock::zero())),
         ..Default::default()
     };
     let outcome = block_on_ready(run_semantic_healing_request(SemanticHealRequest {
@@ -592,7 +594,7 @@ fn healer_loop_engine_and_planner_module_exports_characterization() -> Result<()
     let planner_provider = ScriptedProvider::new(vec![page_patch]);
     let planner_cfg = SemanticHealConfig {
         spec_mode: LongSpecMode::SinglePage,
-        clock: Some(MonotonicClock::from_fn(|| 0)),
+        clock: Some(Arc::new(FixedClock::zero())),
         ..Default::default()
     };
     let budget = compute_effective_long_spec_budget(
@@ -605,7 +607,7 @@ fn healer_loop_engine_and_planner_module_exports_characterization() -> Result<()
         None,
     );
     let mut tracker = MonotonicBudgetTracker::new(budget);
-    let clock = MonotonicClock::from_fn(|| 0);
+    let clock = FixedClock::zero();
     let (synth_doc, warnings) = block_on_ready(synthesize_blueprint_pages(PlannerInput {
         provider: &planner_provider,
         registry: &registry,

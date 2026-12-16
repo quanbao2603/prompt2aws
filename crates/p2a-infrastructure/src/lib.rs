@@ -1,34 +1,33 @@
-//! Infrastructure composition, configuration, and secret-safe stderr logging (`AGENTS.md` §4 & §16.0).
+//! Thin Composition Root, configuration, and redacted logging for `prompt2aws` apps (`S2-1`).
 
-pub mod ai_adapters;
-pub mod catalog_adapters;
-pub mod cloud_adapters;
 pub mod config;
 pub mod container;
 pub mod container_read_existing;
-pub mod icon_sync;
+mod container_shared;
 pub mod logging;
-pub mod persistent_model_store;
-pub mod port_adapters;
 mod read_existing_repo;
 mod wiring;
 
 pub use config::{P2aConfig, DEFAULT_BIND_HOST, DEFAULT_MAX_BODY_BYTES, DEFAULT_SERVER_PORT};
-pub use container::{AppContainer, AppContainerConfig};
+pub use container::{AppContainer, AppContainerConfig, WorkspaceBytesWriter};
 pub use container_read_existing::{ReadExistingContainer, ReadExistingDbState};
-pub use icon_sync::{
-    default_icon_cache_dir, load_catalog_from_dir, load_catalog_with_assets_from_dir,
-    sync_official_aws_icons, sync_official_aws_icons_cancellable, write_staged_catalog,
-    IconSyncSummary, GENERATED_CATALOG_FILENAME,
-};
 pub use logging::log_redacted_stderr;
-pub use p2a_persistence::{
-    FileWorkspaceLeaseManager, InMemoryWorkspaceLeaseManager, WorkspaceProjectStore,
-    WorkspaceWriteLock, WriteLockLease, CURRENT_DB_MIGRATION_VERSION,
-};
-pub use port_adapters::{
-    DefaultAiProviderFactory, DefaultAiProviderProbe, DefaultCloudDiscoveryFactory,
-    FsIconAssetResolver, InMemoryModelProfileStore, OfficialCatalogSyncAdapter,
-    PersistentModelProfileStore,
-};
+pub use p2a_application::wrap_profile_tuned_provider;
+pub use p2a_persistence::CURRENT_DB_MIGRATION_VERSION;
 pub use wiring::InfraError;
+
+/// Canonical filename of the generated catalog manifest inside an icon cache directory.
+pub const GENERATED_CATALOG_FILENAME: &str = p2a_adapters::GENERATED_CATALOG_FILENAME;
+
+/// Resolves the default user-local AWS icon cache directory (`~/.prompt2aws/icons`), if available.
+pub fn default_icon_cache_dir() -> Option<std::path::PathBuf> {
+    p2a_adapters::default_icon_cache_dir()
+}
+
+/// Stages, SHA-256 verifies, and atomically promotes a synced catalog directory.
+pub fn write_staged_catalog(
+    target_dir: &std::path::Path,
+    output: &p2a_catalog::SyncedCatalogOutput,
+) -> Result<bool, InfraError> {
+    Ok(p2a_adapters::write_staged_catalog(target_dir, output)?)
+}

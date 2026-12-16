@@ -8,7 +8,7 @@ use p2a_schema::{canonicalize_document, to_canonical_json, to_canonical_yaml};
 
 use crate::commands::cli_config::SampleKeyArg;
 use crate::commands::{CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliRuntimeOptions};
+use crate::composition;
 
 #[derive(Debug, Args)]
 pub struct InitArgs {
@@ -72,15 +72,16 @@ pub fn run_init(args: InitArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
         return Ok(());
     }
 
-    let runtime = composition::build_cli_runtime(CliRuntimeOptions::compute_only(global))?;
-    let approved_out = match args.out.as_deref() {
-        Some(path) => Some(runtime.prepare_output_file(
-            path,
-            args.yes,
-            false,
-            "write initialized document",
-        )?),
-        None => None,
+    let writer = args
+        .out
+        .as_deref()
+        .map(|_| composition::build_output_writer(global))
+        .transpose()?;
+    let approved_out = match (writer.as_ref(), args.out.as_deref()) {
+        (Some(w), Some(path)) => {
+            Some(w.prepare_output_file(path, args.yes, false, "write initialized document")?)
+        }
+        _ => None,
     };
 
     let (_spec, mut doc) = SampleDocumentService::parse_sample(args.sample.as_str())
@@ -107,11 +108,11 @@ pub fn run_init(args: InitArgs, global: &GlobalCliArgs) -> Result<(), CliFailure
     }
     .map_err(|err| CliFailure::runtime(err.to_string()))?;
 
-    match approved_out.as_deref() {
-        Some(path) => {
-            runtime.write_file_atomic(path, rendered.as_bytes())?;
+    match (writer.as_ref(), approved_out.as_deref()) {
+        (Some(w), Some(path)) => {
+            w.write_file_atomic(path, rendered.as_bytes())?;
         }
-        None => print!("{rendered}"),
+        _ => print!("{rendered}"),
     }
     Ok(())
 }

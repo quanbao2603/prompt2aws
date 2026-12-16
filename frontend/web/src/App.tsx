@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 
 import { LocalCanvasApiClient, type LocalCanvasApiPort } from "./api/client";
+import { ALLOWED_IMPORT_EXTS } from "./api/limits";
 import { ArchitectureCanvas } from "./components/canvas/ArchitectureCanvas";
 import { CanvasToolDock } from "./components/canvas/CanvasToolDock";
 import { TopToolbar } from "./components/toolbar/TopToolbar";
@@ -50,13 +51,20 @@ export const App: React.FC<AppProps> = ({ client }) => {
   const s = useWorkbenchState(api, viewportCenterRef);
   const {
     theme, resolvedTheme, setTheme, activeTab, setActiveTab, selected, setSelected, clearSelection,
-    inspectorOpen, setInspectorOpen,
-    bottleneckNodeIds, setBottleneckNodeIds, leftPanel, setLeftPanel, showMiniMap, setShowMiniMap,
-    snapToGrid, setSnapToGrid, ws, models, ai, mcpInbox, mutations, history, conflictRecovery,
+    inspectorOpen, setInspectorOpen, bottleneckNodeIds, setBottleneckNodeIds, leftPanel, setLeftPanel,
+    showMiniMap, setShowMiniMap, snapToGrid, setSnapToGrid, tourOpen, setTourOpen, busy, setBusy, fitSignal, triggerFit,
+    catalog, session, doc, docHistory, docActions, refreshAll, syncCatalog,
+    models, ai, mcpInbox, mutations, history, conflictRecovery,
     toggleAiDrawer, openAiGenerate, sendFindingToAi, previewOverlay
   } = s;
-  const previews = usePreviewCoordinator({ api, ws, ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab });
-  const userDocs = useMemo(() => ws.documents.filter((d) => !isExampleDocumentId(d.id)), [ws.documents]);
+
+  const previews = usePreviewCoordinator({
+    api, doc, busy, setBusy, triggerFit, refreshAll,
+    showInfo: session.showInfo, showError: session.showError,
+    onApproveDiscoveredDoc: docActions.handleApproveDiscoveredDoc,
+    ai, mcpInbox, conflictRecovery, previewOverlay, setActiveTab
+  });
+  const userDocs = useMemo(() => doc.documents.filter((d) => !isExampleDocumentId(d.id)), [doc.documents]);
 
   const handleGoHome = () => {
     previews.clearAllPreviews();
@@ -65,9 +73,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
     setActiveTab("canvas");
     setQuickSearchOpen(false);
     setShortcutsOpen(false);
+    setTourOpen(false);
     history.setVersionsOpen(false);
     mcpInbox.setInboxOpen(false);
-    void ws.loadDocument("");
+    void doc.loadDocument("");
   };
 
   return (
@@ -75,109 +84,137 @@ export const App: React.FC<AppProps> = ({ client }) => {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".yaml,.yml,.json,.drawio,.xml,.tf,.tf.json,.template,.hcl"
+        accept={ALLOWED_IMPORT_EXTS.join(",")}
         className="hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) void ws.handleFileImport(f); e.target.value = ""; }}
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) void docActions.handleFileImport(f); e.target.value = ""; }}
       />
 
       <TopToolbar
-        documents={userDocs}
-        activeDocId={ws.activeDocId} activeDocTitle={ws.activeDoc?.meta.title ?? ""}
-        revision={ws.revision} networkState={ws.networkState} catalogMode={ws.catalogMode}
-        theme={theme} activeTab={activeTab} canUndo={history.canUndo} canRedo={history.canRedo}
-        busy={ws.busy} isExampleDoc={isExampleDocument(ws.activeDoc)} pageCount={ws.activeDoc?.pages.length ?? 1}
-        onSelectDocument={ws.loadDocument}
-        onRenameDocument={ws.handleRenameDocument}
-        onDuplicateDocument={ws.handleDuplicateDocument}
-        onDeleteDocument={ws.handleDeleteDocument}
-        onCreateSample={ws.handleCreateSample}
-        onSaveCopy={ws.handleSaveCopy}
-        onTriggerImport={() => fileInputRef.current?.click()}
-        onOpenAiGenerate={openAiGenerate} onUndo={history.handleUndo} onRedo={history.handleRedo}
-        onThemeChange={setTheme}
-        onTabChange={(tab) => { setActiveTab(tab); if (tab !== "canvas") setLeftPanel(null); }}
-        onExport={ws.handleExport}
-        onExportBundle={ws.handleExportBundle}
-        onCopyExport={ws.handleCopyExport}
-        onOpenVersions={() => history.setVersionsOpen(true)} onToggleAiDrawer={toggleAiDrawer}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onOpenMcpToken={() => setMcpTokenOpen(true)}
-        mcpPendingCount={mcpInbox.pendingCount} onOpenMcpInbox={() => mcpInbox.setInboxOpen(true)}
-        onGoHome={handleGoHome}
+        docState={{
+          documents: userDocs, activeDocId: doc.activeDocId, activeDocTitle: doc.activeDoc?.meta.title ?? "",
+          revision: doc.revision, isExampleDoc: isExampleDocument(doc.activeDoc), pageCount: doc.activeDoc?.pages.length ?? 1
+        }}
+        status={{ networkState: catalog.networkState, catalogMode: catalog.catalogMode, busy, mcpPendingCount: mcpInbox.pendingCount }}
+        uiState={{ theme, activeTab, canUndo: history.canUndo, canRedo: history.canRedo }}
+        docActions={{
+          onSelectDocument: doc.loadDocument, onRenameDocument: docActions.handleRenameDocument,
+          onDuplicateDocument: docActions.handleDuplicateDocument, onDeleteDocument: docActions.handleDeleteDocument,
+          onCreateSample: docActions.handleCreateSample, onSaveCopy: docActions.handleSaveCopy,
+          onTriggerImport: () => fileInputRef.current?.click()
+        }}
+        exportActions={{
+          onExport: docActions.handleExport, onExportBundle: docActions.handleExportBundle, onCopyExport: docActions.handleCopyExport
+        }}
+        navActions={{
+          onUndo: history.handleUndo, onRedo: history.handleRedo, onThemeChange: setTheme,
+          onTabChange: (tab) => { setActiveTab(tab); if (tab !== "canvas") setLeftPanel(null); },
+          onOpenAiGenerate: openAiGenerate, onOpenVersions: () => history.setVersionsOpen(true),
+          onToggleAiDrawer: toggleAiDrawer, onOpenShortcuts: () => setShortcutsOpen(true),
+          onOpenMcpToken: () => setMcpTokenOpen(true), onOpenMcpInbox: () => mcpInbox.setInboxOpen(true),
+          onGoHome: handleGoHome
+        }}
       />
 
       <WorkspaceBanners
-        browserOffline={ws.browserOffline} banner={ws.banner} externalUpdate={mcpInbox.externalUpdate}
-        onRetry={() => void ws.refreshAll(ws.activeDocId || undefined)}
+        browserOffline={session.browserOffline} banner={session.banner} externalUpdate={mcpInbox.externalUpdate}
+        onRetry={() => void refreshAll(doc.activeDocId || undefined)}
         onReloadSession={() => window.location.reload()}
-        onDismiss={() => ws.setBanner(null)}
+        onDismiss={() => session.setBanner(null)}
         onReloadExternalUpdate={() => void mcpInbox.reloadExternalUpdate()} onDismissExternalUpdate={mcpInbox.dismissExternalUpdate}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <main
           aria-label="Architecture Workspace"
-          data-topology-fingerprint={ws.topoFp}
-          data-document-revision={ws.revision}
+          data-topology-fingerprint={doc.topoFp}
+          data-document-revision={doc.revision}
           className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
         >
           {activeTab === "canvas" ? (
             <>
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 <ArchitectureCanvas
-                  api={api} document={previews.previewDocument ?? null} layout={previews.previewLayout}
-                  theme={theme} resolvedTheme={resolvedTheme} selected={selected} bottleneckNodeIds={bottleneckNodeIds}
-                  recentDocuments={userDocs}
-                  iconAssetBySlug={ws.iconAssetBySlug} catalogEntries={ws.catalogEntries} catalogMetadata={ws.catalogMetadata}
-                  catalogMode={ws.catalogMode}
-                  fitSignal={ws.fitSignal} showMiniMap={showMiniMap} snapToGrid={snapToGrid} busy={ws.busy}
-                  topologyFingerprint={ws.topoFp} previewDiff={previews.previewDiff}
-                  previewOverlay={previews.activePreviewOverlay ? {
-                    ...previews.activePreviewOverlay,
-                    leftInset: leftPanel === "ai" ? 432 : leftPanel ? 364 : 76,
-                    rightInset: selected && inspectorOpen ? 344 : 16
-                  } : undefined}
-                  viewportCenterRef={viewportCenterRef} viewportFocusRef={viewportFocusRef} onSelect={setSelected}
-                  onPinElements={mutations.handlePinElements}
-                  onMoveNodeParent={mutations.handleMoveNodeParent}
-                  onReparentNodes={mutations.handleReparentNodes}
-                  onDropCatalogEntry={mutations.handleAddCatalogServiceAt}
-                  onDropFile={ws.handleFileImport}
-                  onClearBottlenecks={() => setBottleneckNodeIds(new Set())}
-                  onDeleteElements={mutations.handleDeleteElements}
-                  onSetEdgeWaypoints={mutations.handleSetEdgeWaypoints}
-                  onAlignSelected={mutations.handleAlignSelected}
-                  onCopySelected={mutations.handleCopySelected} onPasteClipboard={mutations.handlePasteClipboard}
-                  onDuplicateSelected={mutations.handleDuplicateSelected}
-                  onQuickConnectService={mutations.handleQuickConnectService} onConnectNodes={mutations.handleConnectNodes}
-                  onRenameNode={(nid, label) => void mutations.handleUpdateNode(nid, { label })}
-                  onRenameContainer={(cid, label) => void mutations.handleUpdateContainer(cid, { label })}
-                  onRenameEdge={(eid, label) => void mutations.handleUpdateEdge(eid, { label })}
-                  onUpdateAnnotationText={(aid, text) => void mutations.handleUpdateAnnotation(aid, { text })}
-                  onSelectDocument={ws.loadDocument}
-                  onLoadSample={(sid) => void ws.handleCreateSample(sid ?? "aws_workload_discovery")}
-                  onImportFile={() => fileInputRef.current?.click()} onOpenAiGenerate={openAiGenerate}
+                  api={api}
+                  document={previews.previewDocument ?? null}
+                  layout={previews.previewLayout}
+                  catalog={{
+                    iconAssetBySlug: catalog.iconAssetBySlug, entries: catalog.catalogEntries,
+                    metadata: catalog.catalogMetadata, mode: catalog.catalogMode
+                  }}
+                  display={{ theme, resolvedTheme, fitSignal, showMiniMap, snapToGrid, busy, topologyFingerprint: doc.topoFp }}
+                  selection={{ selected, bottleneckNodeIds, onSelect: setSelected, onClearBottlenecks: () => setBottleneckNodeIds(new Set()) }}
+                  preview={{
+                    diff: previews.previewDiff,
+                    overlay: previews.activePreviewOverlay ? {
+                      ...previews.activePreviewOverlay,
+                      leftInset: leftPanel === "ai" ? 432 : leftPanel ? 364 : 76,
+                      rightInset: selected && inspectorOpen ? 344 : 16
+                    } : undefined
+                  }}
+                  viewportRefs={{ centerRef: viewportCenterRef, focusRef: viewportFocusRef }}
+                  mutations={{
+                    onPinElements: mutations.handlePinElements, onMoveNodeParent: mutations.handleMoveNodeParent,
+                    onReparentNodes: mutations.handleReparentNodes, onDropCatalogEntry: mutations.handleAddCatalogServiceAt,
+                    onDropFile: docActions.handleFileImport, onDeleteElements: mutations.handleDeleteElements,
+                    onSetEdgeWaypoints: mutations.handleSetEdgeWaypoints, onAlignSelected: mutations.handleAlignSelected,
+                    onCopySelected: mutations.handleCopySelected, onPasteClipboard: mutations.handlePasteClipboard,
+                    onDuplicateSelected: mutations.handleDuplicateSelected,
+                    onQuickConnectService: mutations.handleQuickConnectService, onConnectNodes: mutations.handleConnectNodes,
+                    onRenameNode: (nid, label) => void mutations.handleUpdateNode(nid, { label }),
+                    onRenameContainer: (cid, label) => void mutations.handleUpdateContainer(cid, { label }),
+                    onRenameEdge: (eid, label) => void mutations.handleUpdateEdge(eid, { label }),
+                    onUpdateAnnotationText: (aid, text) => void mutations.handleUpdateAnnotation(aid, { text })
+                  }}
+                  emptyState={{
+                    recentDocuments: userDocs, onSelectDocument: doc.loadDocument,
+                    onLoadSample: (sid) => void docActions.handleCreateSample(sid ?? "aws_workload_discovery"),
+                    onImportFile: () => fileInputRef.current?.click(), onOpenAiGenerate: openAiGenerate
+                  }}
                 />
 
                 <CanvasToolDock
                   leftPanel={leftPanel} showMiniMap={showMiniMap} snapToGrid={snapToGrid}
-                  hasSelection={Boolean(selected)} inspectorOpen={inspectorOpen} hasActiveDoc={Boolean(ws.activeDocId)}
-                  canUndo={history.canUndo} canRedo={history.canRedo} busy={ws.busy}
+                  hasSelection={Boolean(selected)} inspectorOpen={inspectorOpen} hasActiveDoc={Boolean(doc.activeDocId)}
+                  canUndo={history.canUndo} canRedo={history.canRedo} busy={busy}
+                  theme={theme} onThemeChange={setTheme}
                   onToggleLeftPanel={(p) => setLeftPanel((prev) => (prev === p ? null : p))}
                   onAddAnnotation={mutations.handleAddAnnotation}
                   onUndo={history.handleUndo} onRedo={history.handleRedo}
                   onDeleteSelected={() => selected && mutations.handleDeleteElement(selected.type, selected.id)}
                   onAutoLayout={mutations.handleAutoLayout} onClearPinsAutoLayout={mutations.handleClearPinsAutoLayout}
-                  onFitView={ws.triggerFit} onToggleSnapToGrid={() => setSnapToGrid((v) => !v)}
+                  onFitView={triggerFit} onToggleSnapToGrid={() => setSnapToGrid((v) => !v)}
                   onToggleMiniMap={() => setShowMiniMap((v) => !v)}
                   onToggleInspector={() => selected && setInspectorOpen((v) => !v)}
+                  onStartTour={() => { setActiveTab("canvas"); setTourOpen(true); }}
                 />
 
                 {leftPanel ? (
                   <S>
                     <LeftPanelDrawer
                       api={api} leftPanel={leftPanel} resolvedTheme={resolvedTheme} selected={selected}
-                      ws={ws} ai={ai} models={models} mutations={mutations}
+                      doc={{ activeDocId: doc.activeDocId, activeDoc: doc.activeDoc, layout: doc.layout, activePageId: doc.activePageId, busy }}
+                      catalog={{ catalogEntries: catalog.catalogEntries, catalogMetadata: catalog.catalogMetadata, catalogMode: catalog.catalogMode, catalogRevision: catalog.catalogRevision, onSyncCatalog: syncCatalog }}
+                      aiSlice={{
+                        busy: ai.aiBusy,
+                        modeState: { mode: ai.aiMode, onModeChange: ai.setAiMode },
+                        modelConfig: {
+                          sessionModels: models.sessionModels, selectedModelKey: models.selectedModelKey,
+                          hiddenBuiltins: models.hiddenBuiltins, onSelectModelKey: models.setSelectedModelKey,
+                          onHiddenBuiltinsChange: models.setHiddenBuiltins, onSaveModel: models.handleSaveSessionModel,
+                          onDeleteModel: models.handleDeleteSessionModel, onTestModel: models.handleTestSessionModel
+                        },
+                        proposalState: {
+                          proposal: ai.proposal, visualPreviewActive: ai.visualPreviewActive,
+                          activePreviewPageId: ai.activePreviewPageId, progressEvents: ai.aiProgressEvents,
+                          onSelectPreviewPage: ai.setActivePreviewPageId, onToggleVisualPreview: ai.setVisualPreviewActive,
+                          onRunProposal: (opts) => ai.handleRunAiProposal(opts), onDistillSpec: ai.handleDistillSpec,
+                          onCancelRequest: ai.cancelActiveRequest, onApproveCommit: () => void ai.handleApproveCommit(),
+                          onDiscardProposal: ai.clearProposal
+                        },
+                        chatState: { chatHistory: ai.chatHistory, onAppendChatEntry: ai.appendChatEntry, onClearHistory: () => void ai.clearHistory() },
+                        prefill: { prompt: ai.prefillPrompt, onConsumed: ai.clearPrefillPrompt }
+                      }}
+                      onAddCatalogService={mutations.handleAddCatalogService}
                       onSelect={setSelected} onFocusPoint={(x, y) => viewportFocusRef.current?.(x, y)}
                       onTabChange={setLeftPanel} onClose={() => setLeftPanel(null)}
                     />
@@ -185,14 +222,14 @@ export const App: React.FC<AppProps> = ({ client }) => {
                 ) : null}
               </div>
 
-              {ws.activeDoc && !previews.isPreviewActive ? (
+              {doc.activeDoc && !previews.isPreviewActive ? (
                 <S>
                   <PageTabsBar
-                    pages={ws.activeDoc.pages} activePageId={ws.activePageId} busy={ws.busy}
-                    onSelectPage={ws.handleSwitchPage}
-                    onAddPage={ws.handleAddPage}
-                    onRenamePage={ws.handleRenamePage}
-                    onDeletePage={ws.handleDeletePage}
+                    pages={doc.activeDoc.pages} activePageId={doc.activePageId} busy={busy}
+                    onSelectPage={doc.handleSwitchPage}
+                    onAddPage={docActions.handleAddPage}
+                    onRenamePage={docActions.handleRenamePage}
+                    onDeletePage={docActions.handleDeletePage}
                   />
                 </S>
               ) : null}
@@ -200,13 +237,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
           ) : (
             <S>
               <WorkbenchRouter
-                api={api} activeTab={activeTab} activeDocId={ws.activeDocId} activePageId={ws.activePageId}
-                document={ws.activeDoc} topologyFingerprint={ws.topoFp} bottleneckNodeIds={bottleneckNodeIds}
+                api={api} activeTab={activeTab} activeDocId={doc.activeDocId} activePageId={doc.activePageId}
+                document={doc.activeDoc} topologyFingerprint={doc.topoFp} bottleneckNodeIds={bottleneckNodeIds}
                 onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
                 onJumpToCanvas={() => setActiveTab("canvas")}
-                onSelectPage={ws.handleSwitchPage}
-                onDocMutated={() => ws.refreshAll(ws.activeDocId || undefined)}
-                onApproveDiscoveredDoc={ws.handleApproveDiscoveredDoc}
+                onSelectPage={doc.handleSwitchPage}
+                onDocMutated={() => refreshAll(doc.activeDocId || undefined)}
+                onApproveDiscoveredDoc={docActions.handleApproveDiscoveredDoc}
                 onPreviewDiscovery={previews.handlePreviewDiscovery}
                 onPreviewAutofix={previews.handlePreviewAutofix}
                 onPreviewDriftToDiagram={previews.handlePreviewDriftToDiagram}
@@ -220,9 +257,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
           <aside aria-label="Properties Inspector Drawer" className="p2a-drawer p2a-sh pointer-events-auto absolute top-3 right-3 z-30 flex max-h-[calc(100%-24px)] w-80 flex-col overflow-hidden rounded-lg border">
             <S>
               <PropertiesPanel
-                document={ws.activeDoc} activePageId={ws.activePageId} selected={selected} busy={ws.busy}
-                edgeDescriptionSupported={ws.capabilities?.edge_description}
-                maxEdgeDescriptionBytes={ws.capabilities?.max_edge_description_bytes}
+                document={doc.activeDoc} activePageId={doc.activePageId} selected={selected} busy={busy}
+                edgeDescriptionSupported={catalog.capabilities?.edge_description}
+                maxEdgeDescriptionBytes={catalog.capabilities?.max_edge_description_bytes}
                 onClose={() => setInspectorOpen(false)}
                 onUpdateNode={mutations.handleUpdateNode} onUpdateContainer={mutations.handleUpdateContainer}
                 onUpdateEdge={mutations.handleUpdateEdge} onUpdateEdgeRouting={mutations.handleUpdateEdgeRouting}
@@ -236,13 +273,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
         ) : null}
       </div>
 
-      {ws.toasts.length > 0 ? (
+      {session.toasts.length > 0 ? (
         <S>
           <ToastStack
-            toasts={ws.toasts}
-            onDismiss={ws.dismissToast}
-            onPause={ws.pauseToast}
-            onResume={ws.resumeToast}
+            toasts={session.toasts}
+            onDismiss={session.dismissToast}
+            onPause={session.pauseToast}
+            onResume={session.resumeToast}
           />
         </S>
       ) : null}
@@ -253,12 +290,28 @@ export const App: React.FC<AppProps> = ({ client }) => {
         </S>
       ) : null}
 
-      {history.versionsOpen || quickSearchOpen || mcpInbox.inboxOpen || Boolean(ws.iacImportPreview || conflictRecovery.conflict) || shortcutsOpen ? (
+      {history.versionsOpen || quickSearchOpen || mcpInbox.inboxOpen || Boolean(docActions.iacImportPreview || conflictRecovery.conflict) || shortcutsOpen || tourOpen ? (
         <S>
           <WorkspaceOverlays
-            api={api} ws={ws} mcpInbox={mcpInbox} history={history} conflictRecovery={conflictRecovery}
-            previews={previews} quickSearchOpen={quickSearchOpen} setQuickSearchOpen={setQuickSearchOpen}
+            api={api}
+            doc={{
+              activeDocId: doc.activeDocId, activeDoc: doc.activeDoc, activePageId: doc.activePageId,
+              layout: doc.layout, revision: doc.revision, busy, triggerFit,
+              handleExport: docActions.handleExport, handleSwitchPage: doc.handleSwitchPage
+            }}
+            iacImport={{
+              preview: docActions.iacImportPreview,
+              onSelectKind: (k) => void docActions.handleSelectIacImportKind(k),
+              onApprove: () => void docActions.handleApproveIacImport(),
+              onClose: docActions.closeIacImportPreview
+            }}
+            mcpInbox={mcpInbox}
+            history={{ versionsOpen: history.versionsOpen, setVersionsOpen: history.setVersionsOpen, versions: docHistory.versions, handleRestoreVersion: history.handleRestoreVersion }}
+            conflictRecovery={conflictRecovery}
+            previews={previews}
+            quickSearchOpen={quickSearchOpen} setQuickSearchOpen={setQuickSearchOpen}
             shortcutsOpen={shortcutsOpen} setShortcutsOpen={setShortcutsOpen}
+            tourOpen={tourOpen} setTourOpen={setTourOpen}
             activeTab={activeTab} setActiveTab={setActiveTab} setSelected={setSelected} viewportFocusRef={viewportFocusRef}
             onAutoLayout={mutations.handleAutoLayout} onThemeChange={setTheme}
           />

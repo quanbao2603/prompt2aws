@@ -4,13 +4,13 @@ use p2a_schema::{ArchitecturePage, Node};
 use serde_json::{json, Map, Value};
 
 use super::cfn_logical_id;
-use super::genai_containers::{find_cfn_auth_peer, find_cfn_peer};
 use super::resources::wrap_cfn_resource;
-use crate::hcl_emit::{
-    is_placeholder_value, node_bool_arg, node_f64_arg, node_str_arg, node_str_list_arg,
-    node_u64_arg,
-};
+use crate::descriptors::AwsResourceKey;
 use crate::hygiene::redact_untrusted_text;
+use crate::model_helpers::{
+    find_auth_peer, find_connected_peer, is_placeholder_value, node_bool_arg, node_f64_arg,
+    node_str_arg, node_str_list_arg, node_u64_arg, PeerLookup,
+};
 use crate::types::IacWarning;
 
 pub(super) struct CfnExtraCtx<'a> {
@@ -29,22 +29,22 @@ pub(super) fn build_cfn_cloudfront(
     lid: &str,
     deps: Option<&BTreeSet<String>>,
 ) -> Value {
-    let s3_peer = find_cfn_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.elem_to_logical,
-        &node.id,
-        "aws_s3_bucket",
-        true,
-    );
-    let waf_peer = find_cfn_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.elem_to_logical,
-        &node.id,
-        "aws_wafv2_web_acl",
-        false,
-    );
+    let (s3_peer, waf_peer) = {
+        let lookup = PeerLookup {
+            page: ctx.page,
+            node_tf_type: ctx.node_tf_type,
+            ref_by_id: ctx.elem_to_logical,
+        };
+        (
+            find_connected_peer(&lookup, &node.id, AwsResourceKey::S3Bucket.tf_type(), true),
+            find_connected_peer(
+                &lookup,
+                &node.id,
+                AwsResourceKey::WafV2WebAcl.tf_type(),
+                false,
+            ),
+        )
+    };
 
     let oac_raw = node_str_arg(
         node,
@@ -70,11 +70,12 @@ pub(super) fn build_cfn_cloudfront(
             json!({ "OriginAccessIdentity": "" }),
         );
         if oac_enabled != Some(false) && (oac_enabled == Some(true) || oac_valid.is_some()) {
+            let oac_cfn = AwsResourceKey::CloudFrontOac.cfn_type().unwrap_or_default();
             let oac_lid = cfn_logical_id("CloudFrontOac", &node.id, ctx.used_ids);
             ctx.resources.insert(
                 oac_lid.clone(),
                 json!({
-                    "Type": "AWS::CloudFront::OriginAccessControl",
+                    "Type": oac_cfn,
                     "Properties": {
                         "OriginAccessControlConfig": {
                             "Name": oac_lid,
@@ -86,8 +87,7 @@ pub(super) fn build_cfn_cloudfront(
                     }
                 }),
             );
-            ctx.mapped_resources
-                .push(format!("AWS::CloudFront::OriginAccessControl.{oac_lid}"));
+            ctx.mapped_resources.push(format!("{oac_cfn}.{oac_lid}"));
             origin.insert(
                 "OriginAccessControlId".to_string(),
                 json!({ "Fn::GetAtt": [oac_lid, "Id"] }),
@@ -168,7 +168,13 @@ pub(super) fn build_cfn_cloudfront(
 
     let mut props = Map::new();
     props.insert("DistributionConfig".to_string(), Value::Object(dist_cfg));
-    wrap_cfn_resource("AWS::CloudFront::Distribution", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::CloudFrontDistribution
+            .cfn_type()
+            .unwrap_or_default(),
+        props,
+        deps,
+    )
 }
 
 fn emit_cfn_s3_oac_policy(
@@ -192,11 +198,14 @@ fn emit_cfn_s3_oac_policy(
         });
         return;
     }
+    let bp_cfn = AwsResourceKey::S3BucketPolicy
+        .cfn_type()
+        .unwrap_or_default();
     let bp_lid = cfn_logical_id("BucketOacPolicy", &s3_node.id, ctx.used_ids);
     ctx.resources.insert(
         bp_lid.clone(),
         json!({
-            "Type": "AWS::S3::BucketPolicy",
+            "Type": bp_cfn,
             "Properties": {
                 "Bucket": { "Ref": s3_lid },
                 "PolicyDocument": {
@@ -217,8 +226,7 @@ fn emit_cfn_s3_oac_policy(
             }
         }),
     );
-    ctx.mapped_resources
-        .push(format!("AWS::S3::BucketPolicy.{bp_lid}"));
+    ctx.mapped_resources.push(format!("{bp_cfn}.{bp_lid}"));
 }
 
 pub(super) fn build_cfn_apigw(
@@ -236,25 +244,28 @@ pub(super) fn build_cfn_apigw(
 
     emit_cfn_apigw_authorizer(ctx, node, lid);
     emit_cfn_apigw_stage(ctx, node, lid);
-    wrap_cfn_resource("AWS::ApiGatewayV2::Api", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::ApiGatewayV2Api
+            .cfn_type()
+            .unwrap_or_default(),
+        props,
+        deps,
+    )
 }
 
 fn emit_cfn_apigw_authorizer(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) {
     let auth_raw = node_str_arg(node, &["authorizer_type"]).map(|s| s.to_ascii_uppercase());
-    let auth_cognito = find_cfn_auth_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.elem_to_logical,
-        &node.id,
-        "aws_cognito_user_pool",
-    );
-    let auth_lambda = find_cfn_auth_peer(
-        ctx.page,
-        ctx.node_tf_type,
-        ctx.elem_to_logical,
-        &node.id,
-        "aws_lambda_function",
-    );
+    let (auth_cognito, auth_lambda) = {
+        let lookup = PeerLookup {
+            page: ctx.page,
+            node_tf_type: ctx.node_tf_type,
+            ref_by_id: ctx.elem_to_logical,
+        };
+        (
+            find_auth_peer(&lookup, &node.id, AwsResourceKey::CognitoUserPool.tf_type()),
+            find_auth_peer(&lookup, &node.id, AwsResourceKey::LambdaFunction.tf_type()),
+        )
+    };
     let effective_kind = auth_raw.as_deref().or_else(|| {
         if auth_cognito.is_some() {
             Some("COGNITO")
@@ -284,11 +295,14 @@ fn emit_cfn_apigw_authorizer(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) 
         .collect();
 
         if let (Some(iss), false) = (issuer, audiences.is_empty()) {
+            let auth_cfn = AwsResourceKey::ApiGatewayAuthorizer
+                .cfn_type()
+                .unwrap_or_default();
             let auth_lid = cfn_logical_id("ApiAuthorizer", &node.id, ctx.used_ids);
             ctx.resources.insert(
                 auth_lid.clone(),
                 json!({
-                    "Type": "AWS::ApiGatewayV2::Authorizer",
+                    "Type": auth_cfn,
                     "Properties": {
                         "ApiId": { "Ref": lid },
                         "AuthorizerType": "JWT",
@@ -298,8 +312,7 @@ fn emit_cfn_apigw_authorizer(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) 
                     }
                 }),
             );
-            ctx.mapped_resources
-                .push(format!("AWS::ApiGatewayV2::Authorizer.{auth_lid}"));
+            ctx.mapped_resources.push(format!("{auth_cfn}.{auth_lid}"));
         } else {
             ctx.warnings.push(IacWarning {
                 code: "IAC_APIGW_AUTHORIZER_INCOMPLETE".to_string(),
@@ -320,11 +333,14 @@ fn emit_cfn_apigw_authorizer(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) 
                 })
             });
         if let Some(u) = uri {
+            let auth_cfn = AwsResourceKey::ApiGatewayAuthorizer
+                .cfn_type()
+                .unwrap_or_default();
             let auth_lid = cfn_logical_id("ApiAuthorizer", &node.id, ctx.used_ids);
             ctx.resources.insert(
                 auth_lid.clone(),
                 json!({
-                    "Type": "AWS::ApiGatewayV2::Authorizer",
+                    "Type": auth_cfn,
                     "Properties": {
                         "ApiId": { "Ref": lid },
                         "AuthorizerType": "REQUEST",
@@ -335,8 +351,7 @@ fn emit_cfn_apigw_authorizer(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) 
                     }
                 }),
             );
-            ctx.mapped_resources
-                .push(format!("AWS::ApiGatewayV2::Authorizer.{auth_lid}"));
+            ctx.mapped_resources.push(format!("{auth_cfn}.{auth_lid}"));
         } else {
             ctx.warnings.push(IacWarning {
                 code: "IAC_APIGW_AUTHORIZER_INCOMPLETE".to_string(),
@@ -360,6 +375,9 @@ fn emit_cfn_apigw_stage(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) {
     let rate = node_f64_arg(node, &["throttling_rate_limit"]);
     let burst = node_u64_arg(node, &["throttling_burst_limit"]).filter(|&b| b > 0);
     if let (Some(r), Some(b)) = (rate, burst) {
+        let stage_cfn = AwsResourceKey::ApiGatewayStage
+            .cfn_type()
+            .unwrap_or_default();
         let stage_lid = cfn_logical_id("ApiStage", &node.id, ctx.used_ids);
         let stage_name = node_str_arg(node, &["stage_name"])
             .filter(|s| !is_placeholder_value(s))
@@ -367,7 +385,7 @@ fn emit_cfn_apigw_stage(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) {
         ctx.resources.insert(
             stage_lid.clone(),
             json!({
-                "Type": "AWS::ApiGatewayV2::Stage",
+                "Type": stage_cfn,
                 "Properties": {
                     "ApiId": { "Ref": lid },
                     "StageName": stage_name,
@@ -380,7 +398,7 @@ fn emit_cfn_apigw_stage(ctx: &mut CfnExtraCtx<'_>, node: &Node, lid: &str) {
             }),
         );
         ctx.mapped_resources
-            .push(format!("AWS::ApiGatewayV2::Stage.{stage_lid}"));
+            .push(format!("{stage_cfn}.{stage_lid}"));
     } else if node_bool_arg(node, &["throttling_enabled"]) == Some(true) {
         ctx.warnings.push(IacWarning {
             code: "IAC_APIGW_THROTTLING_INCOMPLETE".to_string(),
@@ -411,5 +429,9 @@ pub(super) fn build_cfn_waf(node: &Node, deps: Option<&BTreeSet<String>>) -> Val
             "SampledRequestsEnabled": true
         }),
     );
-    wrap_cfn_resource("AWS::WAFv2::WebACL", props, deps)
+    wrap_cfn_resource(
+        AwsResourceKey::WafV2WebAcl.cfn_type().unwrap_or_default(),
+        props,
+        deps,
+    )
 }

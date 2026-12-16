@@ -4,27 +4,27 @@
 use std::collections::BTreeSet;
 
 use p2a_catalog::CatalogRegistry;
-use p2a_ports::{AiCompletionRequest, AiProviderPort, CancellationCheck, PortErrorCategory};
+use p2a_ports::{
+    AiCompletionRequest, AiProviderPort, CancellationCheck, ClockPort, PortErrorCategory,
+};
 use p2a_schema::{AiSelection, ArchitectureDocument, CatalogHint};
 use p2a_security_core::{sanitize_untrusted_context, Redactor};
 use sha2::{Digest, Sha256};
 
+use crate::budget::{usage_token_count, MonotonicBudgetTracker};
 use crate::context::select_catalog_hints_for_request;
 use crate::error::{ai_error_codes, AiError};
-use crate::healer::{
-    usage_token_count, MonotonicBudgetTracker, MonotonicClock, SemanticHealConfig,
-};
-use crate::long_spec::analyzer::{LongSpecMode, SpecAnalysis};
+use crate::healer::SemanticHealConfig;
 use crate::long_spec::blueprint::{
     parse_and_validate_blueprint, validate_and_normalize_blueprint, ArchitectureBlueprint,
     BlueprintSourceSection, PlannedPage, RequirementPriority, SpecRequirement, MAX_BLUEPRINT_PAGES,
     MAX_BLUEPRINT_REQUIREMENTS,
 };
-use crate::long_spec::phrase_matcher::match_bilingual_aws_services;
 use crate::progress::{
     complete_structured_with_progress, AiProgressEvent, AiProgressSink, AiProgressStage,
 };
 use crate::prompt::{BLUEPRINT_DECOMPOSITION_PROMPT, TRUNCATION_RECOVERY_NOTE};
+use crate::spec::{match_bilingual_aws_services, LongSpecMode, SpecAnalysis};
 
 const MAX_BLUEPRINT_ATTEMPTS: u8 = 3;
 const MAX_SECTION_EXCERPT_CHARS: usize = 320;
@@ -66,7 +66,7 @@ pub struct DecomposeInput<'a> {
     pub max_pages: usize,
     pub max_requirements: usize,
     pub tracker: &'a mut MonotonicBudgetTracker,
-    pub clock: &'a MonotonicClock,
+    pub clock: &'a dyn ClockPort,
     pub cancel: &'a dyn CancellationCheck,
     pub progress: &'a dyn AiProgressSink,
 }
@@ -126,9 +126,10 @@ pub async fn decompose_spec_to_blueprint(
         if input.cancel.is_cancelled() {
             return Err(AiError::Cancelled);
         }
-        input
-            .tracker
-            .check_pre_round(&format!("blueprint_r{attempt}"), input.clock.elapsed_ms())?;
+        input.tracker.check_pre_round(
+            &format!("blueprint_r{attempt}"),
+            input.clock.now_monotonic_ms(),
+        )?;
         input.progress.on_progress(AiProgressEvent::new(
             input.request_id,
             provider_id.clone(),
@@ -192,7 +193,7 @@ pub async fn decompose_spec_to_blueprint(
         input.tracker.record_tokens(usage_token_count(&resp.usage));
         input
             .tracker
-            .record_elapsed_and_check("blueprint_post", input.clock.elapsed_ms())?;
+            .record_elapsed_and_check("blueprint_post", input.clock.now_monotonic_ms())?;
 
         match parse_and_validate_blueprint(&resp.content, input.source_sections, page_cap, req_cap)
         {

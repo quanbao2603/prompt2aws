@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use p2a_ports::{
-    AiCompletionRequest, AiCompletionResponse, AiProviderPort, AiRetryAttemptEvent,
-    AiRetryObserver, CancellationCheck, PortError,
+    AiCompletionRequest, AiCompletionResponse, AiDeltaSink, AiExecutionHooks, AiProviderPort,
+    AiRetryAttemptEvent, AiRetryObserver, CancellationCheck, PortError,
 };
 use p2a_security_core::Redactor;
 use serde::{Deserialize, Serialize};
@@ -122,8 +122,32 @@ impl AiRetryObserver for QueuedRetryObserver {
     }
 }
 
-/// Invokes `AiProviderPort::complete_structured_with_observer` and bridges every
-/// `AiRetryAttemptEvent` into `AiProgressStage::RetryingProvider` events on `progress`.
+/// Cohesive request bundle for [`complete_structured_request`].
+pub struct CompleteStructuredRequest<'a> {
+    pub provider: &'a dyn AiProviderPort,
+    pub request: AiCompletionRequest,
+    pub event_request_id: &'a str,
+    pub cancel: &'a dyn CancellationCheck,
+    pub progress: &'a dyn AiProgressSink,
+    pub delta_sink: Option<Arc<dyn AiDeltaSink>>,
+    pub require_streaming: bool,
+    pub round: u8,
+    pub max_rounds: u8,
+}
+
+impl std::fmt::Debug for CompleteStructuredRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompleteStructuredRequest")
+            .field("provider", &self.provider.provider_id())
+            .field("event_request_id", &self.event_request_id)
+            .field("require_streaming", &self.require_streaming)
+            .field("round", &self.round)
+            .field("max_rounds", &self.max_rounds)
+            .finish()
+    }
+}
+
+/// Invokes `AiProviderPort::complete` with retry telemetry bridged to `progress`.
 pub async fn complete_structured_with_progress(
     provider: &dyn AiProviderPort,
     request: AiCompletionRequest,
@@ -133,13 +157,47 @@ pub async fn complete_structured_with_progress(
     round: u8,
     max_rounds: u8,
 ) -> Result<AiCompletionResponse, PortError> {
+    complete_structured_request(CompleteStructuredRequest {
+        provider,
+        request,
+        event_request_id,
+        cancel,
+        progress,
+        delta_sink: None,
+        require_streaming: false,
+        round,
+        max_rounds,
+    })
+    .await
+}
+
+/// Invokes `AiProviderPort::complete` with retry telemetry AND optional streaming delta sink (`ADR-023`).
+pub async fn complete_structured_request(
+    req: CompleteStructuredRequest<'_>,
+) -> Result<AiCompletionResponse, PortError> {
+    let CompleteStructuredRequest {
+        provider,
+        request,
+        event_request_id,
+        cancel,
+        progress,
+        delta_sink,
+        require_streaming,
+        round,
+        max_rounds,
+    } = req;
     let provider_id = provider.provider_id().to_string();
     let queue: Arc<Mutex<Vec<AiRetryAttemptEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let observer: Arc<dyn AiRetryObserver> = Arc::new(QueuedRetryObserver {
         queue: Arc::clone(&queue),
     });
     let redactor = Redactor::new();
-    let mut fut = provider.complete_structured_with_observer(request, cancel, Some(observer));
+    let hooks = AiExecutionHooks {
+        observer: Some(observer),
+        delta_sink,
+        require_streaming,
+    };
+    let mut fut = provider.complete(request, hooks, cancel);
     let drain = || {
         let events = {
             let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());

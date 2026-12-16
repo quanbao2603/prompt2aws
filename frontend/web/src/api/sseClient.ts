@@ -4,26 +4,13 @@
  * reconnect backoff with jitter (`W-P0-3`).
  */
 
-import type { SseSubscriptionOptions, TransportPort } from "./transport";
+import type { SseSessionBridge, SseSubscriptionOptions } from "./transport";
 import type { AiDeltaEvent, AiProgressEvent, SseEnvelope } from "./types";
 
-export type { SseSubscriptionOptions };
+export type { SseSessionBridge, SseSubscriptionOptions };
 
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
-
-interface HttpHeaderCapableTransport extends TransportPort {
-  readonly baseUrl: string;
-  headers(includeJsonContentType?: boolean): Record<string, string>;
-  getSessionToken?: () => string;
-  updateSessionToken?: (token: string) => void;
-  tryRefreshSession?: (signal?: AbortSignal) => Promise<boolean>;
-  dispose?: () => void;
-}
-
-const isHttpCapable = (t: TransportPort): t is HttpHeaderCapableTransport =>
-  typeof (t as Partial<HttpHeaderCapableTransport>).baseUrl === "string" &&
-  typeof (t as Partial<HttpHeaderCapableTransport>).headers === "function";
 
 function parseSseFrames(
   chunk: string,
@@ -59,25 +46,18 @@ function parseSseFrames(
 }
 
 export function subscribeSseEvents(
-  transport: TransportPort,
+  bridge: SseSessionBridge,
   onEvent: (envelope: SseEnvelope) => void,
   options?: SseSubscriptionOptions
 ): () => void {
-  if (transport.subscribeEvents) {
-    return transport.subscribeEvents(onEvent, options);
-  }
-  if (!isHttpCapable(transport)) {
-    return () => undefined;
-  }
-
-  let active = true;
+  let closed = false;
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffMs = INITIAL_BACKOFF_MS;
   let retried401Once = false;
 
   const scheduleReconnect = () => {
-    if (!active) return;
+    if (closed) return;
     options?.onStatusChange?.(false);
     const jitter = 0.7 + Math.random() * 0.6;
     const delay = Math.min(MAX_BACKOFF_MS, Math.round(backoffMs * jitter));
@@ -89,42 +69,40 @@ export function subscribeSseEvents(
   };
 
   const connect = async () => {
-    if (!active) return;
+    if (closed) return;
     controller = new AbortController();
-    const requestHeaders = transport.headers(false);
-    const tokenUsed = transport.getSessionToken?.() ?? requestHeaders["X-P2A-Token"] ?? "";
+    const requestHeaders = bridge.getSseHeaders();
+    const tokenUsed = bridge.getSessionToken() || requestHeaders["X-P2A-Token"] || "";
     try {
-      const res = await fetch(`${transport.baseUrl}/api/v1/events`, {
+      const res = await fetch(`${bridge.baseUrl}/api/v1/events`, {
         headers: {
           ...requestHeaders,
           Accept: "text/event-stream"
         },
         signal: controller.signal
       });
-      if (!active) return;
+      if (closed) return;
       const rotated = res.headers?.get?.("X-P2A-Session-Rotated")?.trim();
-      if (rotated) transport.updateSessionToken?.(rotated);
+      if (rotated) bridge.updateSessionToken(rotated);
 
       if (res.status === 401) {
         if (!retried401Once) {
           retried401Once = true;
-          const latestToken = transport.getSessionToken?.() ?? "";
+          const latestToken = bridge.getSessionToken();
           if (latestToken && latestToken !== tokenUsed) {
             backoffMs = INITIAL_BACKOFF_MS;
             void connect();
             return;
           }
-          if (typeof transport.tryRefreshSession === "function") {
-            const refreshed = await transport.tryRefreshSession(controller.signal).catch(() => false);
-            if (!active) return;
-            if (refreshed) {
-              backoffMs = INITIAL_BACKOFF_MS;
-              void connect();
-              return;
-            }
+          const refreshed = await bridge.tryRefreshSession(controller.signal).catch(() => false);
+          if (closed) return;
+          if (refreshed) {
+            backoffMs = INITIAL_BACKOFF_MS;
+            void connect();
+            return;
           }
         }
-        active = false;
+        closed = true;
         options?.onStatusChange?.(false);
         options?.onSessionExpired?.();
         return;
@@ -142,7 +120,7 @@ export function subscribeSseEvents(
       const decoder = new TextDecoder();
       let buffer = "";
 
-      while (active) {
+      while (!closed) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -150,18 +128,21 @@ export function subscribeSseEvents(
         buffer = frames.pop() ?? "";
         for (const frame of frames) parseSseFrames(frame, onEvent, options);
       }
-      if (active) scheduleReconnect();
+      if (!closed) scheduleReconnect();
     } catch {
-      if (active) scheduleReconnect();
+      if (!closed) scheduleReconnect();
     }
   };
 
   void connect();
 
   return () => {
-    active = false;
-    if (retryTimer !== null) clearTimeout(retryTimer);
+    closed = true;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     controller?.abort();
-    transport.dispose?.();
+    controller = null;
   };
 }

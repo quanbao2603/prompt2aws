@@ -7,22 +7,18 @@ use p2a_ports::{
 use p2a_security::Redactor;
 use serde_json::{json, Value};
 
-use super::client::{build_aws_http_client, unwrap_pooled_client, AwsLiveConfig};
+use super::client::AwsLiveConfig;
 use super::transport::{execute_aws_json_post, AwsJsonPostSpec};
 
 /// Bounded read-only CloudWatch Logs adapter (`FilterLogEvents` + mandatory `Redactor`).
 #[derive(Debug, Clone)]
 pub struct AwsLiveLogsAdapter {
     config: AwsLiveConfig,
-    client: Result<reqwest::Client, String>,
 }
 
 impl AwsLiveLogsAdapter {
     pub fn new(config: AwsLiveConfig) -> Self {
-        Self {
-            config,
-            client: build_aws_http_client(),
-        }
+        Self { config }
     }
 }
 
@@ -51,11 +47,10 @@ impl CloudLogsPort for AwsLiveLogsAdapter {
                 request.region.clone()
             };
             let default_host = format!("logs.{region}.amazonaws.com");
-            let _ = self
-                .config
-                .resolve_target(&default_host, "/aws/logs", None)?;
+            let (url, host, canonical_uri) =
+                self.config
+                    .resolve_target(&default_host, "/aws/logs", None)?;
             let creds = self.config.resolve_creds_async().await?;
-            let client = unwrap_pooled_client(&self.client)?;
             let limit = request.max_events.clamp(1, MAX_LOG_EVENTS);
 
             let payload = json!({
@@ -64,17 +59,16 @@ impl CloudLogsPort for AwsLiveLogsAdapter {
                 "limit": limit
             })
             .to_string();
-            let default_host = format!("logs.{region}.amazonaws.com");
             let body = execute_aws_json_post(
                 &self.config,
-                client,
                 &creds,
                 AwsJsonPostSpec {
                     service: "logs",
                     action: "FilterLogEvents",
                     region: &region,
-                    default_host: &default_host,
-                    override_path: "/aws/logs",
+                    url,
+                    host,
+                    canonical_uri,
                     amz_target: "Logs_20140328.FilterLogEvents",
                     invalid_json_label: "CloudWatch Logs",
                     payload,

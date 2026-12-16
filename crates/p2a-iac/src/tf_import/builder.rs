@@ -4,16 +4,14 @@ use p2a_schema::model::{Container, Edge, EdgeDirection, EdgeRelation, Node};
 use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
-use super::edge::{
-    apply_edge_companion_wiring, enrich_edge_genai_tf_metadata, is_edge_genai_companion_type,
-};
+use super::edge::{apply_edge_companion_wiring, enrich_edge_genai_tf_metadata};
 use super::genai_containers::apply_genai_containers_companion_wiring;
 use super::mapping::{map_terraform_resource_type, TfMapping};
-use super::serverless::{
-    apply_companion_wiring, enrich_serverless_tf_metadata, is_companion_wiring_type,
-};
-use crate::mapping::{
-    build_imported_container, build_imported_node, build_root_cloud_container, ImportedNodeSpec,
+use super::serverless::{apply_companion_wiring, enrich_serverless_tf_metadata};
+use crate::descriptors::by_tf_type;
+use crate::model_helpers::{
+    build_imported_container, build_imported_node, build_root_cloud_container, sanitize_stable_id,
+    ImportedElementInput, ROOT_AWS_CLOUD_ID,
 };
 use crate::tf_import::OpaqueIacResource;
 use crate::IacWarning;
@@ -48,13 +46,13 @@ impl TfImportBuilder {
             edges: Vec::new(),
             unknown_resources: Vec::new(),
             warnings: Vec::new(),
-            container_ids: BTreeSet::from(["aws_cloud".to_string()]),
+            container_ids: BTreeSet::from([ROOT_AWS_CLOUD_ID.to_string()]),
             redactor: Redactor::new(),
         }
     }
 
     pub(super) fn register_resource(&mut self, res: &ParsedTfResource, stable_id: String) {
-        if is_companion_wiring_type(&res.rtype) || is_edge_genai_companion_type(&res.rtype) {
+        if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip) {
             return;
         }
         let mut metadata = build_tf_metadata(&res.addr, &res.rtype, &res.attrs, &self.redactor);
@@ -64,23 +62,26 @@ impl TfImportBuilder {
             Some(TfMapping::Container(ckind)) => {
                 self.container_ids.insert(stable_id.clone());
                 self.containers.push(build_imported_container(
-                    stable_id, ckind, &res.rname, &res.rtype, metadata, None,
+                    ckind,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: &res.rname,
+                        resource_type: &res.rtype,
+                        metadata,
+                        aws_ref: None,
+                    },
                 ));
             }
-            Some(TfMapping::Node {
-                slug,
-                entry_id,
-                category,
-                kind,
-            }) => {
-                let spec = ImportedNodeSpec {
-                    slug,
-                    entry_id,
-                    category,
-                    kind,
-                };
+            Some(TfMapping::Node(spec)) => {
                 self.nodes.push(build_imported_node(
-                    stable_id, spec, &res.rname, &res.rtype, metadata, None,
+                    spec,
+                    ImportedElementInput {
+                        id: stable_id,
+                        label: &res.rname,
+                        resource_type: &res.rtype,
+                        metadata,
+                        aws_ref: None,
+                    },
                 ));
             }
             None => {
@@ -134,7 +135,7 @@ impl TfImportBuilder {
 
         let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
         for res in parsed_resources {
-            if is_companion_wiring_type(&res.rtype) || is_edge_genai_companion_type(&res.rtype) {
+            if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip) {
                 continue;
             }
             let Some(src_id) = addr_to_id.get(&res.addr).cloned() else {
@@ -159,7 +160,7 @@ impl TfImportBuilder {
 
     pub(super) fn push_traffic_edge(&mut self, src_id: &str, target_id: &str) {
         self.edges.push(Edge {
-            id: super::sanitize_stable_id("e_", &format!("{src_id}_{target_id}")),
+            id: sanitize_stable_id("e_", &format!("{src_id}_{target_id}")),
             from: src_id.to_string(),
             to: target_id.to_string(),
             label: None,
@@ -174,12 +175,12 @@ impl TfImportBuilder {
 
     pub(super) fn assign_default_parent(&mut self, src_id: &str, target_id: &str) {
         if let Some(c) = self.containers.iter_mut().find(|c| c.id == src_id) {
-            if c.parent.as_deref() == Some("aws_cloud") {
+            if c.parent.as_deref() == Some(ROOT_AWS_CLOUD_ID) {
                 c.parent = Some(target_id.to_string());
             }
         }
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == src_id) {
-            if n.parent.as_deref() == Some("aws_cloud") {
+            if n.parent.as_deref() == Some(ROOT_AWS_CLOUD_ID) {
                 n.parent = Some(target_id.to_string());
             }
         }

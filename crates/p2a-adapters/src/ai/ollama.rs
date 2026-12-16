@@ -1,21 +1,21 @@
 //! Local-first Ollama adapter (`http://127.0.0.1:11434/api/chat`, `NetworkState::LocalOnly`).
 
-use std::sync::Arc;
-
 use p2a_ports::{
-    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiDeltaSink,
-    AiProviderCapabilities, AiProviderPort, AiRetryObserver, BoxFuture, CancellationCheck,
-    NetworkState, PortError, PortErrorCategory, ReasoningEffort, TokenUsage,
+    port_error_codes, AiCompletionRequest, AiCompletionResponse, AiExecutionHooks,
+    AiProviderCapabilities, AiProviderPort, BoxFuture, CancellationCheck, NetworkState, PortError,
+    PortErrorCategory, ReasoningEffort, TokenUsage,
 };
 use p2a_security::OutboundNetPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use serde_json::Value;
 
-use crate::ai::http_transport::{
-    build_http_client, post_json_bounded_with_observer, post_json_streaming_lines, AiHttpConfig,
-    BoundedJsonPost,
+use crate::ai::capabilities::{
+    effective_request_model, model_supports_ollama_vision, normalize_request_images,
 };
 use crate::ai::streaming_parsers::OllamaStreamAccumulator;
+use crate::shared::http_transport::{
+    post_json_bounded_with_observer, post_json_streaming_lines, AiHttpConfig, BoundedJsonPost,
+};
 
 pub const DEFAULT_OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434/api/chat";
 pub const DEFAULT_OLLAMA_MODEL: &str = "llama3.1:8b";
@@ -34,7 +34,7 @@ pub struct OllamaAdapter {
     default_model: String,
     policy: OutboundNetPolicy,
     http_cfg: AiHttpConfig,
-    client: reqwest::Client,
+    vision_override: Option<bool>,
 }
 
 impl std::fmt::Debug for OllamaAdapter {
@@ -52,20 +52,56 @@ impl OllamaAdapter {
         default_model: Option<String>,
         http_cfg: AiHttpConfig,
     ) -> Result<Self, PortError> {
-        let client = build_http_client(&http_cfg)?;
-        Ok(Self {
-            endpoint: endpoint.unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string()),
-            default_model: default_model.unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
-            policy: OutboundNetPolicy::for_local_ollama(),
+        Self::new_with_policy(
+            endpoint,
+            default_model,
             http_cfg,
-            client,
+            OutboundNetPolicy::for_local_ollama(),
+        )
+    }
+
+    /// Constructs an Ollama adapter with fail-fast SSRF validation against `policy`.
+    pub fn new_with_policy(
+        endpoint: Option<String>,
+        default_model: Option<String>,
+        http_cfg: AiHttpConfig,
+        policy: OutboundNetPolicy,
+    ) -> Result<Self, PortError> {
+        let resolved_endpoint = endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+        policy
+            .validate_url(&resolved_endpoint)
+            .map_err(|err| PortError::policy_denied(err.to_string()))?;
+        Ok(Self {
+            endpoint: resolved_endpoint,
+            default_model: default_model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.to_string()),
+            policy,
+            http_cfg,
+            vision_override: None,
         })
+    }
+
+    /// Explicitly sets vision capability for custom Ollama Modelfile aliases.
+    pub fn with_vision_support(mut self, supports_vision: bool) -> Self {
+        self.vision_override = Some(supports_vision);
+        self
     }
 
     /// Overrides the outbound SSRF policy (e.g., `OutboundNetPolicy::for_loopback_test(port)` in tests).
     pub fn with_policy(mut self, policy: OutboundNetPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    fn model_supports_vision(&self, model: &str) -> bool {
+        self.vision_override
+            .unwrap_or_else(|| model_supports_ollama_vision(model))
     }
 }
 
@@ -189,8 +225,9 @@ impl AiProviderPort for OllamaAdapter {
             provider_id: "ollama".to_string(),
             model_id: self.default_model.clone(),
             supports_structured_json: true,
-            supports_vision: true,
+            supports_vision: self.model_supports_vision(&self.default_model),
             supports_tool_calls: false,
+            supports_streaming: true,
             max_context_bytes: 128 * 1024,
             max_output_tokens: 16_384,
             network_state: NetworkState::LocalOnly,
@@ -198,31 +235,24 @@ impl AiProviderPort for OllamaAdapter {
         }
     }
 
-    fn complete_structured<'a>(
+    fn complete<'a>(
         &'a self,
-        request: AiCompletionRequest,
+        mut request: AiCompletionRequest,
+        hooks: AiExecutionHooks,
         cancel: &'a dyn CancellationCheck,
     ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_with_observer(request, cancel, None)
-    }
-
-    fn complete_structured_with_observer<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
-        self.complete_structured_streaming(request, cancel, observer, None)
-    }
-
-    fn complete_structured_streaming<'a>(
-        &'a self,
-        request: AiCompletionRequest,
-        cancel: &'a dyn CancellationCheck,
-        observer: Option<Arc<dyn AiRetryObserver>>,
-        delta_sink: Option<Arc<dyn AiDeltaSink>>,
-    ) -> BoxFuture<'a, Result<AiCompletionResponse, PortError>> {
+        let observer = hooks.observer;
+        let delta_sink = hooks.delta_sink;
         Box::pin(async move {
+            normalize_request_images(&mut request)?;
+            if !request.image_attachments.is_empty() {
+                let effective_model = effective_request_model(&request, &self.default_model);
+                if !self.model_supports_vision(effective_model) {
+                    return Err(PortError::not_supported(format!(
+                        "UnsupportedCapability: Ollama model '{effective_model}' does not support vision image attachments"
+                    )));
+                }
+            }
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             let mut body = build_ollama_request_body(&request, &self.default_model);
@@ -230,7 +260,6 @@ impl AiProviderPort for OllamaAdapter {
                 let raw = post_json_bounded_with_observer(
                     BoundedJsonPost {
                         provider_id: "ollama",
-                        client: &self.client,
                         policy: &self.policy,
                         cfg: &self.http_cfg,
                         url: &self.endpoint,
@@ -249,7 +278,6 @@ impl AiProviderPort for OllamaAdapter {
             post_json_streaming_lines(
                 BoundedJsonPost {
                     provider_id: "ollama",
-                    client: &self.client,
                     policy: &self.policy,
                     cfg: &self.http_cfg,
                     url: &self.endpoint,

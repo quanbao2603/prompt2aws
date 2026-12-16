@@ -2,12 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2a_schema::model::{ContainerKind, NodeKind};
+use p2a_schema::model::ContainerKind;
 use p2a_security_core::Redactor;
 use serde_json::json;
 
-use crate::mapping::{build_imported_container, build_imported_node, ImportedNodeSpec};
-use crate::tf_import::{sanitize_stable_id, OpaqueIacResource};
+use crate::descriptors::{
+    descriptor, imported_node_spec, AwsResourceKey, AWS_RESOURCE_DESCRIPTORS,
+};
+use crate::model_helpers::{
+    build_imported_container, build_imported_node, sanitize_stable_id, ImportedElementInput,
+    ImportedNodeSpec,
+};
+use crate::tf_import::OpaqueIacResource;
 use crate::IacWarning;
 
 use super::builder::TfImportBuilder;
@@ -39,12 +45,14 @@ pub(super) fn register_tf_module(
         let vpc_id = sanitize_stable_id("tf_mod_", &format!("{}.vpc", m.addr));
         builder.container_ids.insert(vpc_id.clone());
         builder.containers.push(build_imported_container(
-            vpc_id.clone(),
             ContainerKind::Vpc,
-            &m.name,
-            "module:vpc",
-            meta.clone(),
-            None,
+            ImportedElementInput {
+                id: vpc_id.clone(),
+                label: &m.name,
+                resource_type: "module:vpc",
+                metadata: meta.clone(),
+                aws_ref: None,
+            },
         ));
         addr_to_id.insert(m.addr.clone(), vpc_id.clone());
         addr_to_id.insert(format!("{}.vpc_id", m.addr), vpc_id.clone());
@@ -54,12 +62,14 @@ pub(super) fn register_tf_module(
             let pub_id = sanitize_stable_id("tf_mod_", &format!("{}.public_subnets", m.addr));
             builder.container_ids.insert(pub_id.clone());
             let mut c = build_imported_container(
-                pub_id.clone(),
                 ContainerKind::PublicSubnet,
-                &format!("{}_public", m.name),
-                "module:vpc.public_subnets",
-                meta.clone(),
-                None,
+                ImportedElementInput {
+                    id: pub_id.clone(),
+                    label: &format!("{}_public", m.name),
+                    resource_type: "module:vpc.public_subnets",
+                    metadata: meta.clone(),
+                    aws_ref: None,
+                },
             );
             c.parent = Some(vpc_id.clone());
             builder.containers.push(c);
@@ -72,12 +82,14 @@ pub(super) fn register_tf_module(
             let priv_id = sanitize_stable_id("tf_mod_", &format!("{}.private_subnets", m.addr));
             builder.container_ids.insert(priv_id.clone());
             let mut c = build_imported_container(
-                priv_id.clone(),
                 ContainerKind::PrivateSubnet,
-                &format!("{}_private", m.name),
-                "module:vpc.private_subnets",
-                meta,
-                None,
+                ImportedElementInput {
+                    id: priv_id.clone(),
+                    label: &format!("{}_private", m.name),
+                    resource_type: "module:vpc.private_subnets",
+                    metadata: meta,
+                    aws_ref: None,
+                },
             );
             c.parent = Some(vpc_id);
             builder.containers.push(c);
@@ -91,12 +103,14 @@ pub(super) fn register_tf_module(
         let sg_id = sanitize_stable_id("tf_mod_", &m.addr);
         builder.container_ids.insert(sg_id.clone());
         builder.containers.push(build_imported_container(
-            sg_id.clone(),
             ContainerKind::SecurityGroup,
-            &m.name,
-            "module:security_group",
-            meta,
-            None,
+            ImportedElementInput {
+                id: sg_id.clone(),
+                label: &m.name,
+                resource_type: "module:security_group",
+                metadata: meta,
+                aws_ref: None,
+            },
         ));
         addr_to_id.insert(m.addr.clone(), sg_id.clone());
         addr_to_id.insert(format!("{}.security_group_id", m.addr), sg_id.clone());
@@ -104,21 +118,17 @@ pub(super) fn register_tf_module(
         return;
     }
 
-    if let Some((slug, entry_id, category, kind, tf_type)) = map_module_source(&src_lower) {
+    if let Some((spec, tf_type)) = map_module_source(&src_lower) {
         let node_id = sanitize_stable_id("tf_mod_", &m.addr);
-        let spec = ImportedNodeSpec {
-            slug,
-            entry_id,
-            category,
-            kind,
-        };
         builder.nodes.push(build_imported_node(
-            node_id.clone(),
             spec,
-            &m.name,
-            tf_type,
-            meta,
-            None,
+            ImportedElementInput {
+                id: node_id.clone(),
+                label: &m.name,
+                resource_type: tf_type,
+                metadata: meta,
+                aws_ref: None,
+            },
         ));
         addr_to_id.insert(m.addr.clone(), node_id.clone());
         module_node_ids.insert(m.addr.clone(), node_id);
@@ -142,122 +152,25 @@ pub(super) fn register_tf_module(
 }
 
 fn is_vpc_module(src_lower: &str, m: &ParsedTfModule) -> bool {
-    src_lower.contains("/vpc/aws")
-        || src_lower.contains("terraform-aws-vpc")
+    descriptor(AwsResourceKey::Vpc)
+        .tf_module_hints
+        .iter()
+        .any(|h| src_lower.contains(h))
         || (m.name == "vpc"
             && (m.attrs.contains_key("cidr")
                 || m.attrs.contains_key("private_subnets")
                 || m.attrs.contains_key("public_subnets")))
 }
 
-fn map_module_source(
-    src_lower: &str,
-) -> Option<(
-    &'static str,
-    &'static str,
-    &'static str,
-    NodeKind,
-    &'static str,
-)> {
-    if src_lower.contains("/alb/aws") || src_lower.contains("/elb/aws") {
-        Some((
-            "elastic-load-balancing",
-            "service:networking-content-delivery:elastic-load-balancing",
-            "networking-content-delivery",
-            NodeKind::Service,
-            "module:alb",
-        ))
-    } else if src_lower.contains("/rds/aws") || src_lower.contains("/rds-aurora/aws") {
-        Some((
-            "amazon-rds",
-            "service:databases:amazon-rds",
-            "databases",
-            NodeKind::Database,
-            "module:rds",
-        ))
-    } else if src_lower.contains("/eks/aws") {
-        Some((
-            "amazon-elastic-kubernetes-service",
-            "service:containers:amazon-elastic-kubernetes-service",
-            "containers",
-            NodeKind::Service,
-            "module:eks",
-        ))
-    } else if src_lower.contains("/ecs/aws") {
-        Some((
-            "amazon-elastic-container-service",
-            "service:containers:amazon-elastic-container-service",
-            "containers",
-            NodeKind::Service,
-            "module:ecs",
-        ))
-    } else if src_lower.contains("/s3-bucket/aws") {
-        Some((
-            "amazon-simple-storage-service",
-            "service:storage:amazon-simple-storage-service",
-            "storage",
-            NodeKind::Service,
-            "module:s3",
-        ))
-    } else if src_lower.contains("/lambda/aws") {
-        Some((
-            "aws-lambda",
-            "service:compute:aws-lambda",
-            "compute",
-            NodeKind::Service,
-            "module:lambda",
-        ))
-    } else if src_lower.contains("/sqs/aws") {
-        Some((
-            "amazon-simple-queue-service",
-            "service:application-integration:amazon-simple-queue-service",
-            "application-integration",
-            NodeKind::Queue,
-            "module:sqs",
-        ))
-    } else if src_lower.contains("/sns/aws") {
-        Some((
-            "amazon-simple-notification-service",
-            "service:application-integration:amazon-simple-notification-service",
-            "application-integration",
-            NodeKind::Queue,
-            "module:sns",
-        ))
-    } else if src_lower.contains("/dynamodb-table/aws") {
-        Some((
-            "amazon-dynamodb",
-            "service:databases:amazon-dynamodb",
-            "databases",
-            NodeKind::Database,
-            "module:dynamodb",
-        ))
-    } else if src_lower.contains("/cloudfront/aws") {
-        Some((
-            "amazon-cloudfront",
-            "service:networking-content-delivery:amazon-cloudfront",
-            "networking-content-delivery",
-            NodeKind::Service,
-            "module:cloudfront",
-        ))
-    } else if src_lower.contains("/apigateway-v2/aws") {
-        Some((
-            "amazon-api-gateway",
-            "service:networking-content-delivery:amazon-api-gateway",
-            "networking-content-delivery",
-            NodeKind::Service,
-            "module:apigateway",
-        ))
-    } else if src_lower.contains("/elasticache/aws") {
-        Some((
-            "amazon-elasticache",
-            "service:databases:amazon-elasticache",
-            "databases",
-            NodeKind::Database,
-            "module:elasticache",
-        ))
-    } else {
-        None
-    }
+fn map_module_source(src_lower: &str) -> Option<(ImportedNodeSpec, &'static str)> {
+    AWS_RESOURCE_DESCRIPTORS.iter().find_map(|d| {
+        let rtype = d.tf_module_resource_type?;
+        let spec = imported_node_spec(d)?;
+        d.tf_module_hints
+            .iter()
+            .any(|h| src_lower.contains(h))
+            .then_some((spec, rtype))
+    })
 }
 
 /// Wires parent container & cross-node edges referenced from inside `module` blocks.

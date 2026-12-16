@@ -6,7 +6,19 @@ use rusqlite::{params, Connection};
 
 use crate::error::{persistence_error_codes, PersistenceError};
 
-use super::SqliteRepository;
+use super::SqliteDbHandle;
+
+/// Narrow SQLite repository implementing [`AuditLogPort`].
+#[derive(Debug, Clone)]
+pub struct SqliteAuditRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteAuditRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
 
 pub(super) struct PreparedAuditRow {
     pub event_id: String,
@@ -64,10 +76,11 @@ pub(super) fn insert_audit_row(
     Ok(())
 }
 
-impl AuditLogPort for SqliteRepository {
+impl AuditLogPort for SqliteAuditRepo {
     fn record_event(&self, event: &AuditEventRecord) -> Result<(), PortError> {
         let prepared = prepare_redacted_audit_row(event).map_err(PortError::from)?;
-        self.with_write_conn(|conn| insert_audit_row(conn, &prepared))
+        self.db
+            .with_write_conn(|conn| insert_audit_row(conn, &prepared))
     }
 
     fn list_events(
@@ -76,7 +89,7 @@ impl AuditLogPort for SqliteRepository {
         limit: usize,
     ) -> Result<Vec<AuditEventRecord>, PortError> {
         let capped = limit.clamp(1, 500) as i64;
-        self.with_read_conn(|conn| {
+        self.db.with_read_conn(|conn| {
             let mut out = Vec::new();
             if let Some(doc_id) = document_id {
                 let mut stmt = conn.prepare(

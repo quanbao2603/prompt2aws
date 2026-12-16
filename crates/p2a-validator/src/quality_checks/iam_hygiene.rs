@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::{Edge, Node, NodeKind, ValidationIssue, ValidationReport};
 
-use crate::best_practices::{has_ascii_token, has_logs_keyword, node_lower_fields};
+use crate::best_practices::{has_ascii_token, node_lower_fields};
 use crate::codes::validator_codes;
 use crate::context::PageContext;
 
@@ -13,58 +14,33 @@ use crate::context::PageContext;
 pub(crate) fn validate_iam_hygiene(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
-    check_plural_iam_single_target(ctx, page_path, report);
-    check_singular_iam_multi_compute(ctx, page_path, report);
-    check_iam_direct_to_target_service(ctx, page_path, report);
+    check_plural_iam_single_target(ctx, page_path, catalog, report);
+    check_singular_iam_multi_compute(ctx, page_path, catalog, report);
+    check_iam_direct_to_target_service(ctx, page_path, catalog, report);
 }
 
-fn is_iam_node(node: &Node) -> bool {
-    let (label, sub, slug, entry_id) = node_lower_fields(node);
-    if slug.contains("identity-center")
-        || entry_id.contains("identity-center")
-        || label.contains("identity center")
-    {
-        return false;
-    }
-    has_ascii_token(&label, &["iam"])
-        || label.contains("iam role")
-        || label.contains("execution role")
-        || sub.contains("execution role")
-        || slug.contains("iam")
-        || slug.contains("identity-and-access-management")
-        || entry_id.contains("iam")
-        || entry_id.contains("identity-and-access-management")
+fn is_iam_node(node: &Node, catalog: &CatalogRegistry) -> bool {
+    catalog.is_iam_node(node)
 }
 
-fn is_compute_service_node(node: &Node) -> bool {
-    if node.kind != NodeKind::Service || is_iam_node(node) {
-        return false;
-    }
-    let (label, _, slug, entry_id) = node_lower_fields(node);
-    if node.catalog_ref.is_some() {
-        if slug.contains("auto-scaling") || entry_id.contains("auto-scaling") {
-            return false;
-        }
-        return has_ascii_token(&slug, &["lambda", "ecs", "ec2", "fargate"])
-            || slug.contains("elastic-container-service")
-            || has_ascii_token(&entry_id, &["lambda", "ecs", "ec2", "fargate"])
-            || entry_id.contains("elastic-container-service");
-    }
-    if has_logs_keyword(&label) || label.contains("alarm") {
-        return false;
-    }
-    has_ascii_token(&label, &["lambda", "ecs", "ec2", "fargate"])
-        || label.contains("elastic container service")
+fn is_compute_service_node(node: &Node, catalog: &CatalogRegistry) -> bool {
+    node.kind == NodeKind::Service
+        && !catalog.is_iam_node(node)
+        && catalog.node_has_classification(node, "compute_caller")
 }
 
-fn collect_compute_ids<'a>(ctx: &'a PageContext<'a>) -> HashSet<&'a str> {
+fn collect_compute_ids<'a>(
+    ctx: &'a PageContext<'a>,
+    catalog: &CatalogRegistry,
+) -> HashSet<&'a str> {
     ctx.page
         .topology
         .nodes
         .iter()
-        .filter(|n| is_compute_service_node(n))
+        .filter(|n| is_compute_service_node(n, catalog))
         .map(|n| n.id.as_str())
         .collect()
 }
@@ -88,15 +64,16 @@ fn collect_touched_compute<'a>(
 fn check_plural_iam_single_target(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
-    let compute_ids = collect_compute_ids(ctx);
+    let compute_ids = collect_compute_ids(ctx, catalog);
     if compute_ids.len() < 2 {
         return;
     }
 
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if !is_iam_node(node) || !node.label.to_ascii_lowercase().contains("roles") {
+        if !is_iam_node(node, catalog) || !node.label.to_ascii_lowercase().contains("roles") {
             continue;
         }
         let touched_compute = collect_touched_compute(ctx, &node.id, &compute_ids);
@@ -121,15 +98,16 @@ fn check_plural_iam_single_target(
 fn check_singular_iam_multi_compute(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
-    let compute_ids = collect_compute_ids(ctx);
+    let compute_ids = collect_compute_ids(ctx, catalog);
     if compute_ids.len() < 2 {
         return;
     }
 
     for (idx, node) in ctx.page.topology.nodes.iter().enumerate() {
-        if !is_iam_node(node) {
+        if !is_iam_node(node, catalog) {
             continue;
         }
         let (label, sub, slug, entry_id) = node_lower_fields(node);
@@ -161,62 +139,17 @@ fn check_singular_iam_multi_compute(
     }
 }
 
-fn is_downstream_non_principal_target(node: &Node) -> bool {
-    if is_iam_node(node)
-        || is_compute_service_node(node)
+fn is_downstream_non_principal_target(node: &Node, catalog: &CatalogRegistry) -> bool {
+    if is_iam_node(node, catalog)
+        || is_compute_service_node(node, catalog)
         || !matches!(node.kind, NodeKind::Service | NodeKind::Database)
     {
         return false;
     }
-    let (label, sub, slug, entry_id) = node_lower_fields(node);
-    if slug.contains("eventbridge")
-        || entry_id.contains("eventbridge")
-        || label.contains("eventbridge")
-        || sub.contains("eventbridge")
-    {
+    if catalog.node_has_classification(node, "eventbridge") {
         return false;
     }
-
-    const DOWNSTREAM_SUBSTRS: &[&str] = &[
-        "bedrock",
-        "systems-manager",
-        "parameter store",
-        "secrets-manager",
-        "secrets manager",
-        "cloudwatch",
-        "alarm",
-        "simple-storage-service",
-        "dynamodb",
-        "simple-queue-service",
-        "simple-notification-service",
-        "key-management-service",
-        "amazon-rds",
-        "aurora",
-        "elasticache",
-        "documentdb",
-        "neptune",
-        "redshift",
-        "opensearch",
-        "elasticsearch",
-        "elastic-container-registry",
-        "athena",
-        "kinesis",
-        "rekognition",
-        "comprehend",
-        "textract",
-        "polly",
-        "transcribe",
-        "translate",
-    ];
-    const DOWNSTREAM_TOKENS: &[&str] = &[
-        "ssm", "s3", "sqs", "sns", "kms", "rds", "ecr", "efs", "ebs", "ses",
-    ];
-
-    [&label, &sub, &slug, &entry_id].iter().any(|field| {
-        DOWNSTREAM_SUBSTRS.iter().any(|pat| field.contains(pat))
-            || has_ascii_token(field, DOWNSTREAM_TOKENS)
-            || has_logs_keyword(field)
-    })
+    catalog.node_has_classification(node, "downstream_iam_target")
 }
 
 fn edge_has_iam_action_syntax(edge: &Edge) -> bool {
@@ -257,6 +190,7 @@ fn edge_has_iam_action_syntax(edge: &Edge) -> bool {
 fn check_iam_direct_to_target_service(
     ctx: &PageContext<'_>,
     page_path: &str,
+    catalog: &CatalogRegistry,
     report: &mut ValidationReport,
 ) {
     for (idx, edge) in ctx.page.topology.edges.iter().enumerate() {
@@ -266,18 +200,20 @@ fn check_iam_direct_to_target_service(
         ) else {
             continue;
         };
-        let (iam_node, other_node) = match (is_iam_node(src), is_iam_node(dst)) {
+        let (iam_node, other_node) = match (is_iam_node(src, catalog), is_iam_node(dst, catalog)) {
             (true, false) => (src, dst),
             (false, true) => (dst, src),
             _ => continue,
         };
-        if is_iam_node(other_node)
-            || is_compute_service_node(other_node)
+        if is_iam_node(other_node, catalog)
+            || is_compute_service_node(other_node, catalog)
             || !matches!(other_node.kind, NodeKind::Service | NodeKind::Database)
         {
             continue;
         }
-        if is_downstream_non_principal_target(other_node) || edge_has_iam_action_syntax(edge) {
+        if is_downstream_non_principal_target(other_node, catalog)
+            || edge_has_iam_action_syntax(edge)
+        {
             report.push(ValidationIssue::warning(
                 validator_codes::BP_IAM_DIRECT_TO_TARGET_SERVICE,
                 format!("{page_path}.topology.edges[{idx}]"),

@@ -2,53 +2,32 @@
 //!
 //! Architectural invariants:
 //! - 100% pure core Rust (zero OS, network, clock, filesystem, or Tokio dependencies).
+//! - Open/Closed dispatch through [`WellArchitectedRule::autofix`] and [`RuleRegistry::propose_autofix_with_catalog`].
 //! - Never mutates `ArchitectureDocument`; emits preview `TopologyPatch` with `requires_approval = true`.
 //! - Every `UpdateNode` operation clones and merges existing `node.metadata` so unrelated keys are preserved.
 
-mod edge_fixes;
-mod genai_container_fixes;
-mod iam_ssm_fixes;
-mod ops_fixes;
-mod reliability_fixes;
-mod security_fixes;
-mod serverless_fixes;
+pub(crate) mod edge_fixes;
+pub(crate) mod genai_container_fixes;
+pub(crate) mod iam_ssm_fixes;
+pub(crate) mod ops_fixes;
+pub(crate) mod reliability_fixes;
+pub(crate) mod security_fixes;
+pub(crate) mod serverless_fixes;
 
 use std::collections::BTreeSet;
 
+use p2a_catalog::CatalogRegistry;
 use p2a_schema::patch::{
     NodeChanges, PatchActor, PatchSource, TopologyOperation, TopologyPatch, CURRENT_PATCH_VERSION,
 };
-use p2a_schema::{
-    canonicalize_document, is_valid_stable_id, ArchitectureDocument, ArchitecturePage, Node,
-};
+use p2a_schema::{is_valid_stable_id, ArchitectureDocument, ArchitecturePage, Node};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::WellArchitectedError;
-use crate::model::{ArchitectureFinding, FindingStatus, ReviewOptions};
-use crate::rules::evaluate_document;
-
-const SUPPORTED_AUTOFIX_RULES: [&str; 18] = [
-    "SEC-PUBLIC-DATABASE-001",
-    "REL-MULTI-AZ-MISSING-001",
-    "REL-BACKUP-MISSING-001",
-    "SEC-S3-PUBLIC-001",
-    "SEC-ENCRYPTION-MISSING-001",
-    "SEC-TLS-MISSING-001",
-    "REL-SINGLE-INSTANCE-001",
-    "OPS-AUDIT-LOGGING-MISSING-001",
-    "REL-LAMBDA-FAILURE-001",
-    "REL-EVENTBRIDGE-DELIVERY-001",
-    "OPS-LOG-RETENTION-001",
-    "SEC-SSM-SECURESTRING-KMS-001",
-    "SEC-IAM-WILDCARD-001",
-    "SEC-BEDROCK-GUARDRAILS-001",
-    "OPS-BEDROCK-LOGGING-001",
-    "REL-APIGW-THROTTLING-001",
-    "SEC-CLOUDFRONT-OAC-001",
-    "SEC-CLOUDFRONT-WAF-001",
-];
+use crate::model::{ArchitectureFinding, ReviewOptions};
+use crate::rules::RuleRegistry;
 
 /// Previewable remediation proposal for a single Well-Architected finding (requires user approval).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -61,59 +40,9 @@ pub struct AutoFixPlan {
     pub requires_approval: bool,
 }
 
-/// Returns `true` if `rule_id` has a deterministic 1-click Auto-Fix generator.
+/// Returns `true` if `rule_id` has a deterministic 1-click Auto-Fix generator in the default registry.
 pub fn is_autofix_supported(rule_id: &str) -> bool {
-    SUPPORTED_AUTOFIX_RULES.contains(&rule_id)
-}
-
-/// Returns `true` if `finding` is eligible for non-fabricating Auto-Fix given `doc`'s evidence.
-pub(crate) fn is_finding_autofix_available(
-    doc: &ArchitectureDocument,
-    finding: &ArchitectureFinding,
-) -> bool {
-    if !matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown) {
-        return false;
-    }
-    if !is_autofix_supported(&finding.rule_id) {
-        return false;
-    }
-    let find_node = || -> Option<&Node> {
-        let target_id = finding.affected_ids.first()?;
-        doc.pages
-            .iter()
-            .flat_map(|p| p.topology.nodes.iter())
-            .find(|n| &n.id == target_id)
-    };
-    match finding.rule_id.as_str() {
-        "REL-LAMBDA-FAILURE-001" => {
-            find_node().is_some_and(|n| serverless_fixes::can_fix_lambda_failure(doc, finding, n))
-        }
-        "REL-EVENTBRIDGE-DELIVERY-001" => find_node()
-            .is_some_and(|n| serverless_fixes::can_fix_eventbridge_delivery(doc, finding, n)),
-        "OPS-LOG-RETENTION-001" => {
-            find_node().is_some_and(|n| ops_fixes::can_fix_log_retention(doc, finding, n))
-        }
-        "SEC-SSM-SECURESTRING-KMS-001" => {
-            find_node().is_some_and(|n| iam_ssm_fixes::can_fix_ssm_securestring(doc, finding, n))
-        }
-        "SEC-IAM-WILDCARD-001" => {
-            find_node().is_some_and(|n| iam_ssm_fixes::can_fix_iam_wildcard(finding, n))
-        }
-        "SEC-BEDROCK-GUARDRAILS-001" => find_node()
-            .is_some_and(|n| genai_container_fixes::can_fix_bedrock_guardrails(doc, finding, n)),
-        "OPS-BEDROCK-LOGGING-001" => find_node()
-            .is_some_and(|n| genai_container_fixes::can_fix_bedrock_logging(doc, finding, n)),
-        "REL-APIGW-THROTTLING-001" => {
-            find_node().is_some_and(|n| edge_fixes::can_fix_apigw_throttling(doc, finding, n))
-        }
-        "SEC-CLOUDFRONT-OAC-001" => {
-            find_node().is_some_and(|n| edge_fixes::can_fix_cloudfront_oac(doc, finding, n))
-        }
-        "SEC-CLOUDFRONT-WAF-001" => {
-            find_node().is_some_and(|n| edge_fixes::can_fix_cloudfront_waf(doc, finding, n))
-        }
-        _ => true,
-    }
+    RuleRegistry::default_aws_rules().is_autofix_supported(rule_id)
 }
 
 /// Proposes a deterministic `AutoFixPlan` (`TopologyPatch`) for `finding_id` without mutating `doc`.
@@ -122,81 +51,32 @@ pub fn propose_finding_autofix(
     finding_id: &str,
     options: &ReviewOptions,
 ) -> Result<AutoFixPlan, WellArchitectedError> {
-    if finding_id.trim().is_empty() {
-        return Err(WellArchitectedError::InvalidInput {
-            reason: "finding_id must not be empty".to_string(),
-        });
-    }
-
-    let report = evaluate_document(doc, options)?;
-    let finding = report
-        .findings
-        .iter()
-        .find(|f| f.finding_id == finding_id)
-        .ok_or_else(|| WellArchitectedError::InvalidInput {
-            reason: format!("finding '{finding_id}' not found in architecture review"),
-        })?;
-
-    if !is_autofix_supported(&finding.rule_id) {
-        return Err(WellArchitectedError::InvalidInput {
-            reason: format!(
-                "rule '{}' does not support deterministic autofix",
-                finding.rule_id
-            ),
-        });
-    }
-
-    if !matches!(finding.status, FindingStatus::Open | FindingStatus::Unknown) {
-        return Err(WellArchitectedError::InvalidInput {
-            reason: format!(
-                "finding '{finding_id}' has status '{}' and is not eligible for autofix",
-                finding.status.as_str()
-            ),
-        });
-    }
-
-    let canonical = canonicalize_document(doc);
-    let ctx = AutoFixContext {
-        doc: &canonical,
-        finding,
-        topo_fp: &report.topology_fingerprint,
-    };
-
-    match finding.rule_id.as_str() {
-        "SEC-PUBLIC-DATABASE-001" => security_fixes::fix_public_database(&ctx),
-        "SEC-S3-PUBLIC-001" => security_fixes::fix_s3_public_access(&ctx),
-        "SEC-ENCRYPTION-MISSING-001" => security_fixes::fix_encryption_at_rest(&ctx),
-        "SEC-TLS-MISSING-001" => security_fixes::fix_tls_in_transit(&ctx),
-        "SEC-SSM-SECURESTRING-KMS-001" => iam_ssm_fixes::fix_ssm_securestring_kms(&ctx),
-        "SEC-IAM-WILDCARD-001" => iam_ssm_fixes::fix_iam_wildcard(&ctx),
-        "REL-MULTI-AZ-MISSING-001" => reliability_fixes::fix_multi_az_database(&ctx),
-        "REL-BACKUP-MISSING-001" => reliability_fixes::fix_database_backup_retention(&ctx),
-        "REL-SINGLE-INSTANCE-001" => reliability_fixes::fix_single_instance_compute(&ctx),
-        "REL-LAMBDA-FAILURE-001" => serverless_fixes::fix_lambda_failure_handling(&ctx),
-        "REL-EVENTBRIDGE-DELIVERY-001" => serverless_fixes::fix_eventbridge_delivery_failure(&ctx),
-        "OPS-AUDIT-LOGGING-MISSING-001" => ops_fixes::fix_audit_logging_missing(&ctx),
-        "OPS-LOG-RETENTION-001" => ops_fixes::fix_log_retention(&ctx),
-        "SEC-BEDROCK-GUARDRAILS-001" => genai_container_fixes::fix_bedrock_guardrails(&ctx),
-        "OPS-BEDROCK-LOGGING-001" => genai_container_fixes::fix_bedrock_logging(&ctx),
-        "REL-APIGW-THROTTLING-001" => edge_fixes::fix_apigw_throttling(&ctx),
-        "SEC-CLOUDFRONT-OAC-001" => edge_fixes::fix_cloudfront_oac(&ctx),
-        "SEC-CLOUDFRONT-WAF-001" => edge_fixes::fix_cloudfront_waf(&ctx),
-        other => Err(WellArchitectedError::InvalidInput {
-            reason: format!("rule '{other}' does not support deterministic autofix"),
-        }),
-    }
+    RuleRegistry::default_aws_rules().propose_autofix(doc, finding_id, options)
 }
 
-pub(crate) struct AutoFixContext<'a> {
-    pub(crate) doc: &'a ArchitectureDocument,
-    pub(crate) finding: &'a ArchitectureFinding,
-    pub(crate) topo_fp: &'a str,
+/// Proposes a deterministic `AutoFixPlan` using an explicit [`CatalogRegistry`] (`S3-1` + `S3-3`).
+pub fn propose_finding_autofix_with_catalog(
+    doc: &ArchitectureDocument,
+    finding_id: &str,
+    options: &ReviewOptions,
+    catalog: &CatalogRegistry,
+) -> Result<AutoFixPlan, WellArchitectedError> {
+    RuleRegistry::default_aws_rules()
+        .propose_autofix_with_catalog(doc, finding_id, options, catalog)
+}
+
+/// Evaluation context passed to [`WellArchitectedRule::autofix`].
+#[derive(Debug)]
+pub struct AutoFixContext<'a> {
+    pub doc: &'a ArchitectureDocument,
+    pub finding: &'a ArchitectureFinding,
+    pub topo_fp: &'a str,
+    pub catalog: &'a CatalogRegistry,
 }
 
 impl<'a> AutoFixContext<'a> {
-    pub(crate) fn target_node(
-        &self,
-    ) -> Result<(&'a ArchitecturePage, &'a Node), WellArchitectedError> {
+    /// Resolves the primary page & node referenced by `finding.affected_ids[0]`.
+    pub fn target_node(&self) -> Result<(&'a ArchitecturePage, &'a Node), WellArchitectedError> {
         let target_id = self.finding.affected_ids.first().ok_or_else(|| {
             WellArchitectedError::InvalidInput {
                 reason: format!(
@@ -218,7 +98,8 @@ impl<'a> AutoFixContext<'a> {
         })
     }
 
-    pub(crate) fn build_plan(
+    /// Builds an approval-gated [`AutoFixPlan`] wrapping `operations` for `page_id`.
+    pub fn build_plan(
         &self,
         page_id: &str,
         summary: String,
@@ -252,7 +133,7 @@ impl<'a> AutoFixContext<'a> {
 
 /// Clones `node.metadata`, merges `updates` into it, and returns an `UpdateNode` operation
 /// so unrelated metadata keys are never dropped by `apply_update_node`.
-pub(crate) fn merge_node_metadata_op(node: &Node, updates: &[(&str, Value)]) -> TopologyOperation {
+pub fn merge_node_metadata_op(node: &Node, updates: &[(&str, Value)]) -> TopologyOperation {
     let mut merged = node.metadata.clone();
     for (key, value) in updates {
         merged.insert((*key).to_string(), value.clone());

@@ -6,13 +6,10 @@ mod slugs;
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_catalog::{CatalogRegistry, ResolvedRule};
-use p2a_schema::model::{
-    ArchitecturePage, AwsResourceRef, CatalogEntryKind, CatalogRef, ContainerIacSlot, Node,
-    NodeIacSlot, NodeKind,
-};
-use p2a_schema::{Container, ContainerKind};
+use p2a_schema::model::{ArchitecturePage, Node};
 use serde_json::Value;
 
+use crate::descriptors::{by_tf_type, tf_type_from_cfn_meta};
 use crate::hcl_emit::hcl_ident;
 use crate::types::IacWarning;
 
@@ -72,10 +69,7 @@ pub(crate) fn resolve_node_mappings(
             .or_else(|| refine_serverless_tf_type(node, curated.or(inferred)));
 
         if let Some(tf_type) = resolved {
-            if matches!(
-                tf_type.as_str(),
-                "aws_bedrock_custom_model" | "aws_bedrock_inference_profile"
-            ) {
+            if by_tf_type(&tf_type).is_some_and(|d| d.is_bedrock_target) {
                 bedrock_targets.insert(node.id.clone());
             }
             let ident = node
@@ -113,119 +107,5 @@ fn cfn_meta_to_tf(node: &Node) -> Option<String> {
         .metadata
         .get("cfn_resource_type")
         .and_then(Value::as_str)?;
-    let tf = match cfn {
-        "AWS::Events::Rule" => "aws_cloudwatch_event_rule",
-        "AWS::Events::EventBus" => "aws_cloudwatch_event_bus",
-        "AWS::CloudWatch::Alarm" => "aws_cloudwatch_metric_alarm",
-        "AWS::Logs::LogGroup" => "aws_cloudwatch_log_group",
-        "AWS::SSM::Parameter" => "aws_ssm_parameter",
-        "AWS::Lambda::Permission" => "aws_lambda_permission",
-        _ => return None,
-    };
-    Some(tf.to_string())
-}
-
-pub(crate) fn find_ancestor_vpc<'a>(
-    parent: &'a Option<String>,
-    containers: &'a [Container],
-) -> Option<&'a str> {
-    let mut cur = parent.as_deref();
-    for _ in 0..16 {
-        let id = cur?;
-        let found = containers.iter().find(|c| c.id == id)?;
-        if found.kind == ContainerKind::Vpc {
-            return Some(found.id.as_str());
-        }
-        cur = found.parent.as_deref();
-    }
-    None
-}
-
-/// Shared catalog descriptor for offline Terraform / CloudFormation resource imports.
-#[derive(Clone)]
-pub(crate) struct ImportedNodeSpec {
-    pub(crate) slug: &'static str,
-    pub(crate) entry_id: &'static str,
-    pub(crate) category: &'static str,
-    pub(crate) kind: NodeKind,
-}
-
-pub(crate) fn build_root_cloud_container(label: &str, source_id: &str) -> Container {
-    Container {
-        id: "aws_cloud".to_string(),
-        kind: ContainerKind::AwsCloud,
-        label: label.to_string(),
-        subtitle: Some(source_id.to_string()),
-        parent: None,
-        icon_ref: None,
-        border_style: None,
-        metadata: BTreeMap::new(),
-        iac: None,
-        aws_ref: None,
-    }
-}
-
-pub(crate) fn build_imported_container(
-    id: String,
-    kind: ContainerKind,
-    label: &str,
-    resource_type: &str,
-    metadata: BTreeMap<String, Value>,
-    aws_ref: Option<AwsResourceRef>,
-) -> Container {
-    Container {
-        id,
-        kind,
-        label: label.to_string(),
-        subtitle: Some(resource_type.to_string()),
-        parent: Some("aws_cloud".to_string()),
-        icon_ref: None,
-        border_style: None,
-        metadata,
-        iac: Some(ContainerIacSlot {
-            resource_type: Some(resource_type.to_string()),
-            resource_name: Some(label.to_string()),
-            custom_args: BTreeMap::new(),
-        }),
-        aws_ref,
-    }
-}
-
-pub(crate) fn build_imported_node(
-    id: String,
-    spec: ImportedNodeSpec,
-    label: &str,
-    resource_type: &str,
-    metadata: BTreeMap<String, Value>,
-    aws_ref: Option<AwsResourceRef>,
-) -> Node {
-    Node {
-        id,
-        kind: spec.kind,
-        label: label.to_string(),
-        subtitle: Some(resource_type.to_string()),
-        parent: Some("aws_cloud".to_string()),
-        catalog_ref: Some(CatalogRef {
-            catalog_id: "aws-icons".to_string(),
-            entry_id: spec.entry_id.to_string(),
-            kind: CatalogEntryKind::Service,
-            category: Some(spec.category.to_string()),
-            slug: spec.slug.to_string(),
-            asset: None,
-            service_entry_id: None,
-            aliases: Vec::new(),
-            catalog_content_hash: None,
-        }),
-        icon_ref: None,
-        metadata,
-        iac: Some(NodeIacSlot {
-            resource_type: Some(resource_type.to_string()),
-            resource_name: Some(label.to_string()),
-            custom_args: BTreeMap::new(),
-        }),
-        pricing: None,
-        simulation: None,
-        aws_ref,
-        custom_data: BTreeMap::new(),
-    }
+    tf_type_from_cfn_meta(cfn).map(str::to_string)
 }

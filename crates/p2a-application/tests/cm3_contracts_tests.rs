@@ -7,14 +7,126 @@ use std::collections::BTreeSet;
 use std::error::Error;
 
 use p2a_application::{
-    build_policy_preset_spec, build_web_canvas_handoff_url, compute_workspace_id_hash,
-    enforce_governance_fail_on, export_path_matches_globs, extract_policy_default_waivers_file,
-    intersect_mcp_policy, render_policy_preset_yaml, ApplicationError, GovernanceFailOn,
-    LoopbackRuntimeDescriptor, McpPolicyRequest, WorkspacePolicyPreset, WorkspacePolicySpec,
-    KNOWN_MCP_TOOLSETS, MAX_RUNTIME_DESCRIPTOR_BYTES, MAX_WORKSPACE_POLICY_BYTES,
-    MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED, REVIEWER_PROFILE_TOOL_IDS,
+    build_policy_preset_spec, compute_workspace_id_hash, enforce_governance_fail_on,
+    export_path_matches_globs, extract_policy_default_waivers_file,
+    extract_policy_default_waivers_file_with_catalog, intersect_mcp_policy_with_catalog,
+    render_policy_preset_yaml, ApplicationError, GovernanceFailOn, LoopbackRuntimeDescriptor,
+    McpPolicyRequest, RuntimeHandoffService, ToolCapabilityDescriptor, ToolCatalogView,
+    WorkspacePolicyPreset, WorkspacePolicySpec, MAX_RUNTIME_DESCRIPTOR_BYTES,
+    MAX_WORKSPACE_POLICY_BYTES, MONTHLY_BUDGET_ADVISORY_MODE, MONTHLY_BUDGET_ENFORCED,
     RUNTIME_DESCRIPTOR_LIVENESS_STATUS,
 };
+
+const TEST_KNOWN_TOOLSETS: [&str; 5] = ["core", "workbench", "eca", "ai", "lifecycle"];
+const TEST_KNOWN_PROFILES: [&str; 5] = ["full", "minimal", "reviewer", "architect", "iac"];
+
+fn test_mcp_catalog() -> ToolCatalogView {
+    let entries: Vec<(&str, &[&str], &[&str], bool)> = vec![
+        (
+            "p2a_list_documents",
+            &["core"],
+            &["minimal", "reviewer", "architect", "iac"],
+            false,
+        ),
+        (
+            "p2a_get_topology",
+            &["core"],
+            &["minimal", "reviewer", "architect", "iac"],
+            false,
+        ),
+        (
+            "p2a_list_pages",
+            &["core"],
+            &["reviewer", "architect"],
+            false,
+        ),
+        (
+            "p2a_search_catalog",
+            &["core"],
+            &["minimal", "architect"],
+            false,
+        ),
+        (
+            "p2a_validate_architecture",
+            &["core"],
+            &["minimal", "reviewer", "architect"],
+            false,
+        ),
+        (
+            "p2a_render_preview_image",
+            &["core"],
+            &["minimal", "reviewer", "architect"],
+            false,
+        ),
+        (
+            "p2a_create_document",
+            &["workbench"],
+            &["minimal", "architect"],
+            true,
+        ),
+        (
+            "p2a_propose_topology_patch",
+            &["core"],
+            &["minimal", "architect"],
+            true,
+        ),
+        (
+            "p2a_commit_proposal",
+            &["core"],
+            &["minimal", "architect", "iac"],
+            true,
+        ),
+        (
+            "p2a_export_architecture",
+            &["core"],
+            &["minimal", "architect"],
+            true,
+        ),
+        (
+            "p2a_get_proposal",
+            &["lifecycle"],
+            &["minimal", "reviewer", "architect", "iac"],
+            false,
+        ),
+        ("p2a_list_versions", &["core"], &["reviewer"], false),
+        ("p2a_diff_version", &["core"], &["reviewer"], false),
+        ("p2a_get_history_status", &["core"], &["reviewer"], false),
+        ("p2a_list_proposals", &["lifecycle"], &["reviewer"], false),
+        (
+            "p2a_review_architecture",
+            &["eca"],
+            &["reviewer", "architect"],
+            false,
+        ),
+        ("p2a_evaluate_guardrails", &["eca"], &["reviewer"], false),
+        (
+            "p2a_estimate_pricing",
+            &["workbench"],
+            &["reviewer", "architect"],
+            false,
+        ),
+        (
+            "p2a_get_drift_report",
+            &["eca"],
+            &["reviewer", "iac"],
+            false,
+        ),
+        ("p2a_discover_preview", &["workbench"], &["iac"], false),
+        ("p2a_propose_ai_edit", &["ai"], &["architect"], true),
+    ];
+    let tools = entries
+        .into_iter()
+        .map(
+            |(name, toolsets, profiles, mutates)| ToolCapabilityDescriptor {
+                name: name.to_string(),
+                toolsets: toolsets.iter().map(|s| (*s).to_string()).collect(),
+                profiles: profiles.iter().map(|s| (*s).to_string()).collect(),
+                mutates_workspace_or_db: mutates,
+            },
+        )
+        .collect();
+    ToolCatalogView::new(TEST_KNOWN_TOOLSETS, TEST_KNOWN_PROFILES, "full", tools)
+}
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -33,6 +145,7 @@ fn assert_invalid_code<T: std::fmt::Debug>(
 
 #[test]
 fn workspace_policy_strict_parsing_rejects_duplicates_unknowns_and_traversals() -> TestResult {
+    let catalog = test_mcp_catalog();
     // 1. Valid minimal & full policies parse cleanly and mark budget strictly advisory.
     let valid = r#"
 schema_version: 1
@@ -56,7 +169,7 @@ cli:
   default_profile: reviewer
   use_workspace_policy_by_default: true
 "#;
-    let spec = WorkspacePolicySpec::parse_yaml(valid)?;
+    let spec = WorkspacePolicySpec::parse_yaml_with_catalog(valid, Some(&catalog))?;
     assert_eq!(spec.schema_version, 1);
     assert!(spec.mcp.enforce_read_only);
     assert_eq!(
@@ -76,17 +189,26 @@ cli:
     assert_eq!(spec.cli.default_profile.as_deref(), Some("reviewer"));
 
     // 2. Reject empty, oversized, NUL, non-mapping root, missing/unsupported schema_version.
-    assert!(WorkspacePolicySpec::parse_yaml("").is_err());
-    assert!(WorkspacePolicySpec::parse_yaml("- core\n- eca\n").is_err());
-    assert!(WorkspacePolicySpec::parse_yaml("schema_version: 1\0").is_err());
-    assert!(WorkspacePolicySpec::parse_yaml("mcp:\n  enforce_read_only: true\n").is_err());
+    assert!(WorkspacePolicySpec::parse_yaml_with_catalog("", Some(&catalog)).is_err());
+    assert!(
+        WorkspacePolicySpec::parse_yaml_with_catalog("- core\n- eca\n", Some(&catalog)).is_err()
+    );
+    assert!(
+        WorkspacePolicySpec::parse_yaml_with_catalog("schema_version: 1\0", Some(&catalog))
+            .is_err()
+    );
+    assert!(WorkspacePolicySpec::parse_yaml_with_catalog(
+        "mcp:\n  enforce_read_only: true\n",
+        Some(&catalog),
+    )
+    .is_err());
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml("schema_version: 2\n"),
+        WorkspacePolicySpec::parse_yaml_with_catalog("schema_version: 2\n", Some(&catalog)),
         "UNSUPPORTED_POLICY_SCHEMA_VERSION",
     )?;
     let oversized = "a".repeat(MAX_WORKSPACE_POLICY_BYTES + 1);
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(&oversized),
+        WorkspacePolicySpec::parse_yaml_with_catalog(&oversized, Some(&catalog)),
         "POLICY_FILE_TOO_LARGE",
     )?;
 
@@ -98,7 +220,7 @@ cli:
         "schema_version: 1\ncli:\n  default_profile: full\n  default_profile: reviewer\n",
     ] {
         assert!(
-            WorkspacePolicySpec::parse_yaml(dup_yaml).is_err(),
+            WorkspacePolicySpec::parse_yaml_with_catalog(dup_yaml, Some(&catalog)).is_err(),
             "duplicate YAML keys must fail: {dup_yaml}"
         );
     }
@@ -111,72 +233,88 @@ cli:
         "schema_version: 1\ncli:\n  unknown_cli_opt: 1\n",
     ] {
         assert!(
-            WorkspacePolicySpec::parse_yaml(unknown_field_yaml).is_err(),
+            WorkspacePolicySpec::parse_yaml_with_catalog(unknown_field_yaml, Some(&catalog))
+                .is_err(),
             "unknown field must fail: {unknown_field_yaml}"
         );
     }
 
     // 5. Reject unknown/duplicate toolsets, profiles, and tools, plus contradictory cli.default_profile.
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\nmcp:\n  allowed_toolsets: [all]\n"),
+        WorkspacePolicySpec::parse_yaml_with_catalog(
+            "schema_version: 1\nmcp:\n  allowed_toolsets: [all]\n",
+            Some(&catalog),
+        ),
         "UNKNOWN_POLICY_TOOLSET",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  allowed_toolsets: [core, core]\n",
+            Some(&catalog),
         ),
         "DUPLICATE_POLICY_TOOLSET",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  allowed_profiles: [superuser]\n",
+            Some(&catalog),
         ),
         "UNKNOWN_POLICY_PROFILE",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  allowed_profiles: [reviewer, reviewer]\n",
+            Some(&catalog),
         ),
         "DUPLICATE_POLICY_PROFILE",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\ncli:\n  default_profile: invalid\n"),
+        WorkspacePolicySpec::parse_yaml_with_catalog(
+            "schema_version: 1\ncli:\n  default_profile: invalid\n",
+            Some(&catalog),
+        ),
         "UNKNOWN_POLICY_PROFILE",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  allowed_profiles: [reviewer]\ncli:\n  default_profile: architect\n",
+            Some(&catalog),
         ),
         "CONFLICTING_POLICY_PROFILE",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  denied_tools: [p2a_self_approve]\n",
+            Some(&catalog),
         ),
         "UNKNOWN_POLICY_TOOL",
     )?;
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\nmcp:\n  denied_tools: [p2a_list_documents, p2a_list_documents]\n",
+            Some(&catalog),
         ),
         "DUPLICATE_POLICY_DENIED_TOOL",
     )?;
 
     // 6. Reject negative/NaN/Inf budget, invalid fail_on, and unsafe waivers path.
     assert_invalid_code(
-        WorkspacePolicySpec::parse_yaml(
+        WorkspacePolicySpec::parse_yaml_with_catalog(
             "schema_version: 1\ngovernance:\n  monthly_budget_usd: -5.0\n",
+            Some(&catalog),
         ),
         "INVALID_POLICY_BUDGET",
     )?;
-    assert!(WorkspacePolicySpec::parse_yaml(
+    assert!(WorkspacePolicySpec::parse_yaml_with_catalog(
         "schema_version: 1\ngovernance:\n  monthly_budget_usd: .nan\n",
+        Some(&catalog),
     )
     .is_err());
-    assert!(
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\ngovernance:\n  fail_on: urgent\n",)
-            .is_err()
-    );
+    assert!(WorkspacePolicySpec::parse_yaml_with_catalog(
+        "schema_version: 1\ngovernance:\n  fail_on: urgent\n",
+        Some(&catalog),
+    )
+    .is_err());
     for bad_waivers in [
         "../outside.yaml",
         "/etc/waivers.yaml",
@@ -189,7 +327,7 @@ cli:
         let yaml =
             format!("schema_version: 1\ngovernance:\n  default_waivers_file: \"{bad_waivers}\"\n");
         assert!(
-            WorkspacePolicySpec::parse_yaml(&yaml).is_err(),
+            WorkspacePolicySpec::parse_yaml_with_catalog(&yaml, Some(&catalog)).is_err(),
             "bad waivers path must fail: {bad_waivers}"
         );
     }
@@ -266,12 +404,24 @@ fn workspace_policy_globs_validate_patterns_and_block_escapes() -> TestResult {
 
 #[test]
 fn intersect_mcp_policy_enforces_fail_closed_ceilings_and_presets() -> TestResult {
+    let catalog = test_mcp_catalog();
+    let expected_total = catalog.tools.len();
+    let reviewer_count = catalog
+        .tools
+        .iter()
+        .filter(|t| t.profiles.contains("reviewer"))
+        .count();
+
     // 1. Absent policy preserves caller settings cleanly.
-    let eff_none = intersect_mcp_policy(&McpPolicyRequest::default_unrestricted(), None)?;
+    let eff_none = intersect_mcp_policy_with_catalog(
+        &McpPolicyRequest::unrestricted_for(&catalog),
+        None,
+        &catalog,
+    )?;
     assert!(!eff_none.policy_applied);
     assert!(!eff_none.read_only);
     assert!(eff_none.allow_mutations);
-    assert_eq!(eff_none.effective_tools.len(), 44);
+    assert_eq!(eff_none.effective_tools.len(), expected_total);
     assert_eq!(eff_none.allowed_export_globs, None);
     assert_eq!(
         eff_none.check_export_path("any/path/out.svg")?,
@@ -279,7 +429,7 @@ fn intersect_mcp_policy_enforces_fail_closed_ceilings_and_presets() -> TestResul
     );
 
     // 2. Policy enforces read-only, narrows `full` -> `reviewer`, intersects toolsets, unions denied tools, checks export globs.
-    let policy = WorkspacePolicySpec::parse_yaml(
+    let policy = WorkspacePolicySpec::parse_yaml_with_catalog(
         r#"
 schema_version: 1
 mcp:
@@ -299,6 +449,7 @@ governance:
   fail_on: high
   fail_on_expired_waivers: true
 "#,
+        Some(&catalog),
     )?;
     let req = McpPolicyRequest {
         read_only: false,
@@ -309,7 +460,7 @@ governance:
             .collect(),
         denied_tools: BTreeSet::from(["p2a_diff_version".to_string()]),
     };
-    let eff = intersect_mcp_policy(&req, Some(&policy))?;
+    let eff = intersect_mcp_policy_with_catalog(&req, Some(&policy), &catalog)?;
     assert!(eff.policy_applied);
     assert!(eff.read_only);
     assert!(!eff.allow_mutations);
@@ -341,33 +492,39 @@ governance:
     let bad_prof_req = McpPolicyRequest {
         read_only: false,
         profile: "architect".to_string(),
-        toolsets: KNOWN_MCP_TOOLSETS
+        toolsets: TEST_KNOWN_TOOLSETS
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
         denied_tools: BTreeSet::new(),
     };
     assert_invalid_code(
-        intersect_mcp_policy(&bad_prof_req, Some(&policy)),
+        intersect_mcp_policy_with_catalog(&bad_prof_req, Some(&policy), &catalog),
         "POLICY_PROFILE_DENIED",
     )?;
 
     // 4. Empty allowlist or disjoint toolsets fail closed.
-    let empty_ts_policy =
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\nmcp:\n  allowed_toolsets: []\n")?;
+    let empty_ts_policy = WorkspacePolicySpec::parse_yaml_with_catalog(
+        "schema_version: 1\nmcp:\n  allowed_toolsets: []\n",
+        Some(&catalog),
+    )?;
     assert_invalid_code(
-        intersect_mcp_policy(
-            &McpPolicyRequest::default_unrestricted(),
+        intersect_mcp_policy_with_catalog(
+            &McpPolicyRequest::unrestricted_for(&catalog),
             Some(&empty_ts_policy),
+            &catalog,
         ),
         "POLICY_INTERSECTION_EMPTY",
     )?;
-    let empty_prof_policy =
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\nmcp:\n  allowed_profiles: []\n")?;
+    let empty_prof_policy = WorkspacePolicySpec::parse_yaml_with_catalog(
+        "schema_version: 1\nmcp:\n  allowed_profiles: []\n",
+        Some(&catalog),
+    )?;
     assert_invalid_code(
-        intersect_mcp_policy(
-            &McpPolicyRequest::default_unrestricted(),
+        intersect_mcp_policy_with_catalog(
+            &McpPolicyRequest::unrestricted_for(&catalog),
             Some(&empty_prof_policy),
+            &catalog,
         ),
         "POLICY_INTERSECTION_EMPTY",
     )?;
@@ -378,23 +535,25 @@ governance:
         denied_tools: BTreeSet::new(),
     };
     assert_invalid_code(
-        intersect_mcp_policy(&disjoint_req, Some(&policy)),
+        intersect_mcp_policy_with_catalog(&disjoint_req, Some(&policy), &catalog),
         "POLICY_INTERSECTION_EMPTY",
     )?;
 
     // 5. CLI read_only=true cannot be relaxed by policy enforce_read_only=false.
-    let permissive_policy =
-        WorkspacePolicySpec::parse_yaml("schema_version: 1\nmcp:\n  enforce_read_only: false\n")?;
+    let permissive_policy = WorkspacePolicySpec::parse_yaml_with_catalog(
+        "schema_version: 1\nmcp:\n  enforce_read_only: false\n",
+        Some(&catalog),
+    )?;
     let ro_req = McpPolicyRequest {
         read_only: true,
         profile: "minimal".to_string(),
-        toolsets: KNOWN_MCP_TOOLSETS
+        toolsets: TEST_KNOWN_TOOLSETS
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
         denied_tools: BTreeSet::new(),
     };
-    let eff_ro = intersect_mcp_policy(&ro_req, Some(&permissive_policy))?;
+    let eff_ro = intersect_mcp_policy_with_catalog(&ro_req, Some(&permissive_policy), &catalog)?;
     assert!(eff_ro.read_only);
     assert!(!eff_ro.allow_mutations);
     assert!(eff_ro.is_tool_visible("p2a_create_document"));
@@ -427,18 +586,18 @@ governance:
         WorkspacePolicyPreset::StrictReadonly,
         WorkspacePolicyPreset::CiBalanced,
     ] {
-        let yaml = render_policy_preset_yaml(preset)?;
-        let parsed = WorkspacePolicySpec::parse_yaml(&yaml)?;
-        assert_eq!(parsed, build_policy_preset_spec(preset));
-        let eff_preset =
-            intersect_mcp_policy(&McpPolicyRequest::default_unrestricted(), Some(&parsed))?;
+        let yaml = render_policy_preset_yaml(preset, &catalog)?;
+        let parsed = WorkspacePolicySpec::parse_yaml_with_catalog(&yaml, Some(&catalog))?;
+        assert_eq!(parsed, build_policy_preset_spec(preset, &catalog));
+        let eff_preset = intersect_mcp_policy_with_catalog(
+            &McpPolicyRequest::unrestricted_for(&catalog),
+            Some(&parsed),
+            &catalog,
+        )?;
         match preset {
             WorkspacePolicyPreset::StrictReadonly => {
                 assert!(eff_preset.read_only);
-                assert_eq!(
-                    eff_preset.effective_tools.len(),
-                    REVIEWER_PROFILE_TOOL_IDS.len()
-                );
+                assert_eq!(eff_preset.effective_tools.len(), reviewer_count);
                 assert_invalid_code(
                     eff_preset.check_export_path("docs/diagrams/a.svg"),
                     "PATH_POLICY_BLOCKED",
@@ -446,7 +605,7 @@ governance:
             }
             WorkspacePolicyPreset::CiBalanced => {
                 assert!(!eff_preset.read_only);
-                assert_eq!(eff_preset.effective_tools.len(), 44);
+                assert_eq!(eff_preset.effective_tools.len(), expected_total);
                 assert_eq!(
                     eff_preset.check_export_path("docs/diagrams/a.svg")?,
                     "docs/diagrams/a.svg"
@@ -464,6 +623,7 @@ governance:
 
 #[test]
 fn waivers_extract_policy_default_waivers_file_reconciles_with_workspace_policy() -> TestResult {
+    let catalog = test_mcp_catalog();
     let ok = extract_policy_default_waivers_file(
         "schema_version: 1\ngovernance:\n  default_waivers_file: .prompt2aws/waivers.yaml\n",
     )?;
@@ -479,8 +639,9 @@ fn waivers_extract_policy_default_waivers_file_reconciles_with_workspace_policy(
     )
     .is_err());
     assert!(extract_policy_default_waivers_file("schema_version: 99\n").is_err());
-    assert!(extract_policy_default_waivers_file(
-        "schema_version: 1\nmcp:\n  allowed_toolsets: [bogus]\n"
+    assert!(extract_policy_default_waivers_file_with_catalog(
+        "schema_version: 1\nmcp:\n  allowed_toolsets: [bogus]\n",
+        Some(&catalog),
     )
     .is_err());
     Ok(())
@@ -577,29 +738,34 @@ fn runtime_descriptor_validation_hash_and_rfc3986_handoff_url() -> TestResult {
         "RUNTIME_DESCRIPTOR_TOO_LARGE",
     )?;
 
-    // RFC 3986 handoff URL construction and injection/secret defense.
-    assert_eq!(
-        build_web_canvas_handoff_url(&desc, Some("doc_1"), Some("prop_2"))?,
-        "http://127.0.0.1:47831/#doc=doc_1&proposal=prop_2"
-    );
-    assert_eq!(
-        build_web_canvas_handoff_url(&ipv6_desc, Some("doc/a b&proposal=evil"), None)?,
-        "http://[::1]:47831/#doc=doc%2Fa%20b%26proposal%3Devil"
-    );
-    assert_eq!(
-        build_web_canvas_handoff_url(&desc, None, Some("prop#99"))?,
-        "http://127.0.0.1:47831/#proposal=prop%2399"
-    );
-    assert_eq!(
-        build_web_canvas_handoff_url(&desc, None, None)?,
-        "http://127.0.0.1:47831/"
-    );
+    // Core WebHandoffTarget validation and injection/secret defense via RuntimeHandoffService.
+    let target =
+        RuntimeHandoffService::target_for_descriptor(&desc, Some("doc_1"), None, Some("prop_2"))?;
+    assert_eq!(target.base_url, "http://127.0.0.1:47831");
+    assert_eq!(target.doc_id.as_deref(), Some("doc_1"));
+    assert_eq!(target.proposal_id.as_deref(), Some("prop_2"));
+
+    let ipv6_target = RuntimeHandoffService::target_for_descriptor(
+        &ipv6_desc,
+        Some("doc/a b&proposal=evil"),
+        Some("p2/sub"),
+        None,
+    )?;
+    assert_eq!(ipv6_target.base_url, "http://[::1]:47831");
+    assert_eq!(ipv6_target.doc_id.as_deref(), Some("doc/a b&proposal=evil"));
+    assert_eq!(ipv6_target.page_id.as_deref(), Some("p2/sub"));
+
     assert_invalid_code(
-        build_web_canvas_handoff_url(&desc, Some("sk-proj-SecretValue1234567890"), None),
+        RuntimeHandoffService::target_for_descriptor(
+            &desc,
+            Some("sk-proj-SecretValue1234567890"),
+            None,
+            None,
+        ),
         "INVALID_HANDOFF_ID",
     )?;
     assert_invalid_code(
-        build_web_canvas_handoff_url(&desc, Some("   "), None),
+        RuntimeHandoffService::target_for_descriptor(&desc, Some("   "), None, None),
         "INVALID_HANDOFF_ID",
     )?;
 

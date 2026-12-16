@@ -10,7 +10,8 @@ use p2a_application::{parse_trusted_waivers_str, PolicyWaiver, MAX_WAIVERS_FILE_
 use crate::commands::input::read_bounded_file_bytes;
 use crate::commands::CliFailure;
 
-/// Loads and validates policy waivers from a regular non-symlink `.yaml`/`.yml`/`.json` file.
+/// Loads and validates policy waivers from a regular non-symlink `.yaml`/`.yml`/`.json` file
+/// via [`WaiverService`].
 pub fn load_waivers_file(path: &Path) -> Result<Vec<PolicyWaiver>, CliFailure> {
     let ext = path
         .extension()

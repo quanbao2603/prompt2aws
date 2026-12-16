@@ -3,8 +3,6 @@
 //! Condenses raw Vietnamese/English PRDs into a concise 6-section Markdown Architecture Brief
 //! without creating or mutating documents, revisions, or chat history; streams `ai_progress` SSE events.
 
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -16,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
 use crate::routes::ai_long_spec::enforce_prompt_admission;
 use crate::routes::{unix_now_secs, CancelOnDrop};
-use crate::state::ServerState;
+use crate::state::{AppFacadeState, SseEventHub};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct AiDistillSpecRequestDto {
@@ -47,7 +45,8 @@ pub struct AiDistillSpecResponseDto {
 
 /// `POST /api/v1/ai/distill-spec` — Read-only specification distillation (zero document/chat mutations).
 pub async fn ai_distill_spec_handler(
-    State(state): State<Arc<ServerState>>,
+    State(app): State<AppFacadeState>,
+    State(sse_hub): State<SseEventHub>,
     Json(req): Json<AiDistillSpecRequestDto>,
 ) -> Result<Json<AiDistillSpecResponseDto>, ApiError> {
     if req.prompt.trim().is_empty() {
@@ -61,17 +60,17 @@ pub async fn ai_distill_spec_handler(
     enforce_prompt_admission(&req.prompt)?;
 
     let resolved =
-        super::ai::resolve_provider(&state, req.model_profile_id, req.provider, req.model)?;
+        super::ai::resolve_provider(&app, req.model_profile_id, req.provider, req.model)?;
     let now = unix_now_secs();
     let request_id = req
         .request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("srv-distill-{now}"));
-    let progress_sink = super::ai::make_progress_sink(&state);
+    let progress_sink = super::ai::make_progress_sink(&sse_hub);
     let cancel_guard = CancelOnDrop::new();
 
-    let resp = state
-        .services
+    let resp = app
+        .ai_architect()
         .distill_spec_with_progress(
             resolved.provider.as_ref(),
             &DistillSpecRequest {

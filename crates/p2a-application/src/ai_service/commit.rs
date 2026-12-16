@@ -1,7 +1,10 @@
 //! Approval token issuance and Edit-Gate-guarded commit flow for `AiArchitectureService`.
 
 use p2a_ai::{AiError, SemanticHealStatus};
-use p2a_ports::{ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort};
+use p2a_ports::{
+    ApprovalAction, ApprovalActor, ApprovalToken, ApprovalTokenVerifierPort,
+    VerifyApprovalTokenRequest,
+};
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
 use p2a_validator::{ArchitectureValidator, ValidatorOptions};
 
@@ -118,16 +121,16 @@ impl<'a> AiArchitectureService<'a> {
         }
 
         verifier
-            .verify_and_consume(
+            .verify_and_consume(&VerifyApprovalTokenRequest {
                 token,
-                &preview.provenance.proposal_id,
-                ApprovalAction::CommitAiProposal,
-                &req.actor,
-                &current_doc.meta.id,
-                current_doc.document_revision,
-                &live_fp,
-                req.now_epoch_secs,
-            )
+                expected_proposal_id: &preview.provenance.proposal_id,
+                expected_action: ApprovalAction::CommitAiProposal,
+                expected_actor: &req.actor,
+                expected_doc_id: &current_doc.meta.id,
+                expected_revision: current_doc.document_revision,
+                expected_fingerprint: &live_fp,
+                now_epoch_secs: req.now_epoch_secs,
+            })
             .map_err(|err| ApplicationError::ApprovalRejected {
                 reason: err.message,
             })?;

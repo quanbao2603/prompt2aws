@@ -1,12 +1,14 @@
 /**
- * React contexts scoped to the interactive ArchitectureCanvas subtree.
+ * Consolidated React contexts (`CanvasInteractionContext` and `CanvasSelectionContext`)
+ * scoped to the interactive `ArchitectureCanvas` subtree (`S4-4`).
  */
 
 import { createContext } from "react";
 
 import type { IconLoaderPort } from "../../api/client";
-import type { CatalogServiceMetadata, ResolvedTheme, ThemePreset } from "../../api/types";
+import type { CatalogServiceMetadata, IntPoint, ResolvedTheme, ThemePreset } from "../../api/types";
 import type { QuickConnectDirection } from "../../canvas/pinPatchBuilder";
+import type { SelectedElement } from "../../hooks/useCanvasMutations";
 
 export interface CanvasThemeState {
   theme: ThemePreset;
@@ -31,21 +33,6 @@ export const PREVIEW_RING: Record<string, string> = {
   deleted: "p2a-del-ring"
 };
 
-export const CanvasIconContext = createContext<IconLoaderPort | null>(null);
-export const CanvasThemeContext = createContext<CanvasThemeState>({
-  theme: "system",
-  resolvedTheme: "dark"
-});
-export const CanvasResizeContext = createContext<
-  ((id: string, x: number, y: number, w: number, h: number) => void) | null
->(null);
-export const CanvasAnnotationResizeContext = createContext<
-  ((id: string, x: number, y: number, w: number, h: number) => void) | null
->(null);
-export const CanvasQuickConnectContext = createContext<{
-  activeNodeId: string | null;
-  openPicker: (sourceNodeId: string, direction: QuickConnectDirection, anchorRect: DOMRect) => void;
-} | null>(null);
 export interface CanvasInlineRenameState {
   busy: boolean;
   disabled: boolean;
@@ -55,11 +42,48 @@ export interface CanvasInlineRenameState {
   onUpdateAnnotationText?: (id: string, text: string) => void;
 }
 
-export const CanvasServiceMetadataContext = createContext<
-  ReadonlyMap<string, CatalogServiceMetadata> | null
->(null);
-export const CanvasInlineRenameContext = createContext<CanvasInlineRenameState | null>(null);
-export const CanvasEdgeSelectContext = createContext<((edgeId: string) => void) | null>(null);
+export interface CanvasInteractionState {
+  iconLoader: IconLoaderPort | null;
+  theme: ThemePreset;
+  resolvedTheme: ResolvedTheme;
+  serviceMetadataIndex: ReadonlyMap<string, CatalogServiceMetadata> | null;
+  onResizeContainer: ((id: string, x: number, y: number, w: number, h: number) => void) | null;
+  onResizeAnnotation: ((id: string, x: number, y: number, w: number, h: number) => void) | null;
+  inlineRename: CanvasInlineRenameState | null;
+  onSetEdgeWaypoints: ((edgeId: string, waypoints: IntPoint[]) => void) | null;
+  openQuickConnectPicker:
+    | ((sourceNodeId: string, direction: QuickConnectDirection, anchorRect: DOMRect) => void)
+    | null;
+}
+
+export const DEFAULT_CANVAS_INTERACTION: CanvasInteractionState = {
+  iconLoader: null,
+  theme: "system",
+  resolvedTheme: "dark",
+  serviceMetadataIndex: null,
+  onResizeContainer: null,
+  onResizeAnnotation: null,
+  inlineRename: null,
+  onSetEdgeWaypoints: null,
+  openQuickConnectPicker: null
+};
+
+export interface CanvasSelectionState {
+  selectedId: string | null;
+  activeQuickConnectNodeId: string | null;
+  onSelect: ((sel: SelectedElement | null) => void) | null;
+  onSelectEdge: ((edgeId: string) => void) | null;
+}
+
+export const DEFAULT_CANVAS_SELECTION: CanvasSelectionState = {
+  selectedId: null,
+  activeQuickConnectNodeId: null,
+  onSelect: null,
+  onSelectEdge: null
+};
+
+export const CanvasInteractionContext = createContext<CanvasInteractionState>(DEFAULT_CANVAS_INTERACTION);
+export const CanvasSelectionContext = createContext<CanvasSelectionState>(DEFAULT_CANVAS_SELECTION);
 
 export function memoPropsEqual(
   prev: { id: string; selected?: boolean; data?: unknown },

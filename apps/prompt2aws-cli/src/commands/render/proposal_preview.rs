@@ -9,7 +9,7 @@ use p2a_schema::ArchitectureDocument;
 use super::formats::CliExportFormat;
 use crate::commands::input::InputTarget;
 use crate::commands::{unix_now_secs, CliFailure, GlobalCliArgs};
-use crate::composition::{self, CliDbState, CliRuntimeOptions};
+use crate::composition::{self, CliDbState, CliWorkspaceReadAccess as _};
 
 /// Render target supporting `<FILE>`, `-` (stdin), `--doc <ID>`, or `--proposal <PID>` (`C-P1-3`).
 #[derive(Debug, Clone, Args)]
@@ -53,7 +53,7 @@ pub(super) fn load_proposal_preview_document(
     proposal_id: &str,
     global: &GlobalCliArgs,
 ) -> Result<ArchitectureDocument, CliFailure> {
-    let ro = composition::build_cli_runtime(CliRuntimeOptions::read_existing(global))?;
+    let ro = composition::build_read_only_runtime(global)?;
     match ro.db_state() {
         CliDbState::Ready { .. } | CliDbState::InMemory => {}
         CliDbState::NotInitialized => {
@@ -74,7 +74,7 @@ pub(super) fn load_proposal_preview_document(
     }
     let now = unix_now_secs();
     let bundle = ro
-        .services
+        .workspace_read_services()
         .preview_mcp_proposal_workspace(None, proposal_id, now)
         .map_err(|err| CliFailure::from_application_error(&err))?;
     bundle.proposed_document.ok_or_else(|| {

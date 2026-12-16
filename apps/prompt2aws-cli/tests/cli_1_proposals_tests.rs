@@ -90,6 +90,7 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     let now = now_secs();
     let (_, v0) = container
         .services
+        .document_commands()
         .save_document(None, &doc, &ApprovalActor::CliUser, "initial v0", None, now)
         .ok()
         .unwrap_or_else(|| unreachable!());
@@ -105,7 +106,8 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     };
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
             proposal_id: "prop_patch_1".to_string(),
             document_id: "cli1-doc".to_string(),
@@ -151,14 +153,16 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     };
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .records()
         .save_run(&predoc_run)
         .is_ok());
 
     // Kind 3: `mcp_restore_request`
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_restore_request_proposal(CreateRestoreRequestProposal {
             proposal_id: "prop_restore_1".to_string(),
             document_id: "cli1-doc".to_string(),
@@ -176,7 +180,8 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     // Kind 4: `mcp_delete_request`
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_delete_request_proposal(CreateDeleteRequestProposal {
             proposal_id: "prop_delete_1".to_string(),
             document_id: "cli1-doc".to_string(),
@@ -198,6 +203,7 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     .is_ok());
     let drift_out = container
         .services
+        .governance_drift()
         .compare_drift_directional_from_workspace_path(&DriftCompareDirectionalRequest {
             base: DriftComparePathRequest {
                 document_id: "cli1-doc".to_string(),
@@ -322,7 +328,7 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
 
     let mcp_commit = container
         .services
-        .runtime_runs
+        .proposal_workflow()
         .commit_human_approved_proposal(CommitHumanApprovedProposalRequest {
             document_id: "cli1-doc".to_string(),
             proposal_id: "prop_patch_1".to_string(),
@@ -354,6 +360,7 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
     );
     assert!(container
         .services
+        .document_queries()
         .get_document("cli1-predoc")
         .ok()
         .flatten()
@@ -383,7 +390,8 @@ fn cli1_proposals_five_kinds_mark_only_cas_and_delete_receipt() {
 
     assert!(container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_delete_request_proposal(CreateDeleteRequestProposal {
             proposal_id: "prop_delete_2".to_string(),
             document_id: "cli1-doc".to_string(),

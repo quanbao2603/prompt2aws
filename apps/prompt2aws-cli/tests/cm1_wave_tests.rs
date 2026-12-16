@@ -779,7 +779,7 @@ fn c1_3_docs_history_undo_redo_annotations_and_drawio() -> TestResult {
         parent: None,
     });
     let now = now_secs()?;
-    container.services.save_document(
+    container.services.document_commands().save_document(
         None,
         &ann_doc,
         &ApprovalActor::CliUser,
@@ -798,7 +798,8 @@ fn c1_3_docs_history_undo_redo_annotations_and_drawio() -> TestResult {
     });
     container
         .services
-        .runtime_runs
+        .proposal_workflow()
+        .dispatch()
         .create_signed_typed_mcp_proposal(CreateTypedMcpProposalRequest {
             proposal_id: "prop_ann_1".to_string(),
             document_id: "ann-doc".to_string(),

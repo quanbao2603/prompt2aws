@@ -134,7 +134,16 @@ fn emit_vertices(cells: &[RawCell], state: &mut AssemblyState) {
 
         if let Some(ann_kind) = infer_annotation_kind(&cell.style) {
             emit_annotation(
-                cell, id, ann_kind, abs, positive_w, positive_h, parent, state,
+                cell,
+                AnnotationDraft {
+                    id,
+                    kind: ann_kind,
+                    abs,
+                    positive_w,
+                    positive_h,
+                    parent,
+                },
+                state,
             );
         } else if let Some(kind) = state.container_kind_by_raw.get(&cell.id).cloned() {
             state.containers.push(Container {
@@ -268,17 +277,24 @@ fn emit_edges(cells: &[RawCell], state: &mut AssemblyState) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_annotation(
-    cell: &RawCell,
+struct AnnotationDraft {
     id: String,
     kind: AnnotationKind,
     abs: (f64, f64),
     positive_w: Option<f64>,
     positive_h: Option<f64>,
     parent: Option<String>,
-    state: &mut AssemblyState,
-) {
+}
+
+fn emit_annotation(cell: &RawCell, draft: AnnotationDraft, state: &mut AssemblyState) {
+    let AnnotationDraft {
+        id,
+        kind,
+        abs,
+        positive_w,
+        positive_h,
+        parent,
+    } = draft;
     let ann_idx = state.annotations.len();
     state.annotations.push(Annotation {
         id: id.clone(),

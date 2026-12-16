@@ -1,9 +1,11 @@
-//! MCP tool registry assembly, toolset filtering, deduplication, and execution policy (`MCP-0`).
+//! MCP tool registry assembly, toolset filtering, deduplication, and execution policy (`MCP-0`, `S3-5`).
 
 pub mod ai;
+pub(crate) mod call_ctx;
 pub mod core;
 pub mod core_args;
 pub mod eca;
+pub mod eca_args;
 pub mod enums;
 pub mod enums_ext;
 pub mod lifecycle;
@@ -11,9 +13,14 @@ pub mod output_schemas;
 pub mod output_schemas_extra;
 pub mod output_schemas_nested;
 pub mod output_schemas_proposals;
+pub mod policy_catalog;
 pub mod profiles;
+pub mod registry_entry;
 pub mod types;
 pub mod workbench;
+
+#[cfg(test)]
+mod registry_tests;
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -23,7 +30,6 @@ use p2a_application::EffectiveMcpPolicy;
 pub use self::ai::{
     AskArchitectureArgs, DistillSpecArgs, ListModelProfilesArgs, ProposeAiEditArgs,
 };
-
 pub use self::core::{
     CommitProposalArgs, DiffVersionArgs, DuplicateDocumentArgs, ExportArchitectureArgs,
     GenerateArchitecturePreviewArgs, GetHistoryStatusArgs, GetTopologyArgs, ListDocumentsArgs,
@@ -40,20 +46,56 @@ pub use self::enums::*;
 pub use self::lifecycle::{
     GetProposalArgs, ListAuditEventsArgs, ListProposalsArgs, RequestDeleteDocumentArgs,
 };
-pub use self::profiles::{
-    parse_tool_profile, ToolProfile, ARCHITECT_PROFILE_TOOLS, IAC_PROFILE_TOOLS,
-    MINIMAL_PROFILE_TOOLS, REVIEWER_PROFILE_TOOLS,
+pub use self::policy_catalog::{
+    policy_tool_catalog, shared_policy_tool_catalog, KNOWN_MCP_PROFILES, KNOWN_MCP_TOOLSETS,
 };
+pub use self::profiles::{parse_tool_profile, ToolProfile};
 pub use self::types::{
-    parse_toolset_spec, toolsets_filter_key, McpToolAnnotations, McpToolDescriptor, RegisteredTool,
-    ToolExecutionPolicy, ToolToolset, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION,
-    P2A_TOOL_SCHEMA_VERSION_META_KEY,
+    parse_toolset_spec, toolsets_filter_key, ActionScope, McpToolAnnotations,
+    McpToolAnnotationsSpec, McpToolDescriptor, McpToolEntry, RegisteredTool, ToolExecutionPolicy,
+    ToolToolset, MCP_RESULT_VERSION, MCP_TOOL_SCHEMA_VERSION, P2A_TOOL_SCHEMA_VERSION_META_KEY,
 };
 pub use self::workbench::{
     CreateDocumentArgs, DiscoverPreviewArgs, EstimatePricingArgs, GenerateTerraformArgs,
     ImportDocumentPreviewArgs, ImportDrawioPreviewArgs, PricingWhatIfArg, RenderLayoutSummaryArgs,
     RunSimulationArgs,
 };
+
+const TOTAL_MCP_TOOLS: usize = core::CORE_TOOL_ENTRIES.len()
+    + lifecycle::LIFECYCLE_TOOL_ENTRIES.len()
+    + ai::AI_TOOL_ENTRIES.len()
+    + workbench::WORKBENCH_TOOL_ENTRIES.len()
+    + eca::ECA_TOOL_ENTRIES.len();
+
+const MCP_TOOL_REGISTRY_STORAGE: [McpToolEntry; TOTAL_MCP_TOOLS] = types::concat_tool_slices(
+    core::CORE_TOOL_ENTRIES[0],
+    &[
+        core::CORE_TOOL_ENTRIES,
+        lifecycle::LIFECYCLE_TOOL_ENTRIES,
+        ai::AI_TOOL_ENTRIES,
+        workbench::WORKBENCH_TOOL_ENTRIES,
+        eca::ECA_TOOL_ENTRIES,
+    ],
+);
+
+/// Declarative single-source registry driving schemas, profiles, policy catalog, async routing,
+/// MCP App UI URIs, and sync/async tool dispatch (`S3-5`, `ADR-024`).
+pub const MCP_TOOL_REGISTRY: &[McpToolEntry] = &MCP_TOOL_REGISTRY_STORAGE;
+
+/// Looks up a single-source [`McpToolEntry`] by exact MCP tool name.
+pub fn find_tool_entry(name: &str) -> Option<&'static McpToolEntry> {
+    MCP_TOOL_REGISTRY.iter().find(|entry| entry.name == name)
+}
+
+pub(crate) fn find_policy_visible_tool_entry(
+    name: &str,
+    policy: &EffectiveMcpPolicy,
+) -> Option<&'static McpToolEntry> {
+    if !policy.is_tool_visible(name) {
+        return None;
+    }
+    find_tool_entry(name)
+}
 
 struct CachedToolEntry {
     tool: RegisteredTool,

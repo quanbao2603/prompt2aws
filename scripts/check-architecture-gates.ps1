@@ -1,4 +1,4 @@
-﻿# Architecture Gates 3.0 — 11 Automated Hexagonal, Security, Boundary, Parity & Release Truth Gates (Wave R17)
+﻿# Architecture Gates 4.0 — 11 Automated Hexagonal, Security, Boundary, Parity & Release Truth Gates (Wave S5)
 # Cross-platform: Windows PowerShell 5.1+ AND PowerShell 7+ (`pwsh`) on Linux/macOS.
 # Fails with non-zero exit code if ANY architecture invariant is violated.
 [CmdletBinding()]
@@ -78,12 +78,12 @@ $script:PureResolvedPackageAllowlist = @(
 ) + $script:PureCoreCrates
 
 $script:RawUniquePortRegex = [regex]::new(
-    '\.(chat_history|approval_verifier|secret_store|cloud_discovery_factory|aws_profiles|workspace_iac|cloud_pricing|drift_intents|workspace_lease|entropy)\b',
+    '\.(chat_history|approval_verifier|secret_reader|secret_writer|secret_store|cloud_discovery_factory|aws_profiles|workspace_iac_reader|workspace_iac_writer|workspace_iac|cloud_pricing(?!\s*\()|cloud_logs|watermark|endpoint_validator|workspace_files|workspace_waivers|runtime_descriptor_store|catalog_archive_sync|drift_intents|workspace_lease|entropy)\b',
     [System.Text.RegularExpressions.RegexOptions]::Compiled
 )
 
 $script:RawServicesPortRegex = [regex]::new(
-    '(?:services(?:\(\))?)\s*\.(docs|versions|audit|policy|runs)\b|\.(docs|versions|audit|policy|runs)\s*\.\s*(?:as_ref|clone|get_document|save_document|list_documents|delete_document|commit_document|create_version|list_versions|get_version_snapshot|get_history_cursor|restore_version|record_event|list_events|evaluate_approval|save_run|get_run|list_runs|save_proposal|get_proposal|transition_run_cas|query_proposals_paged|list_proposal_sync_summaries_paged|get_terminal_receipt|purge_expired)',
+    '(?:services(?:\(\))?)\s*\.(doc_reads|doc_writes|history_cursor|docs|versions|audit|policy|run_store|proposal_lifecycle|proposal_queries|runs)\b|\.(doc_reads|doc_writes|history_cursor|docs|versions|audit|policy|run_store|proposal_lifecycle|proposal_queries|runs)\s*\.\s*(?:as_ref|clone|get_document|save_document|commit_atomic|list_documents|delete_document|commit_document|create_version|list_versions|get_version_snapshot|get_history_cursor|restore_version|record_event|list_events|evaluate_approval|save_run|get_run|list_runs|save_proposal|get_proposal|transition_run_cas|query_proposals_paged|list_proposal_sync_summaries_paged|get_terminal_receipt|purge_expired)',
     [System.Text.RegularExpressions.RegexOptions]::Compiled
 )
 
@@ -250,6 +250,159 @@ function Test-PureCoreTreeGraph {
         }
         if ($depName -eq "p2a-export" -and $trimmed -match '\[[^\]]*\bpng\b[^\]]*\]') {
             $violations.Add("Gate 1 FAILED (PURE FEATURE): Pure core crate '$CrateName' activated p2a-export/png feature ($trimmed)")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-PureCoreNoClockLeak {
+    param(
+        [string]$RelPath,
+        [object[]]$ProdLines
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+    foreach ($pl in $ProdLines) {
+        if ($pl.Text -match '\b(?:std::time::(?:Instant|SystemTime)|Instant::now|SystemTime::now)\b') {
+            $violations.Add("${RelPath}:$($pl.LineNumber): forbidden wall/monotonic clock call in pure core crate (use ClockPort): $($pl.Text.Trim())")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-PngDeterministicFontDefault {
+    param(
+        [string]$RelPath,
+        [string]$ProdText
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+    if ($ProdText -notmatch 'EMBEDDED_FALLBACK_FONT' -or $ProdText -notmatch 'include_bytes!\s*\(') {
+        $violations.Add("${RelPath}: missing embedded deterministic fallback font (EMBEDDED_FALLBACK_FONT)")
+    }
+    $exportDefault = Get-RustFunctionBody -ProdText $ProdText -FnName "default"
+    if ($null -eq $exportDefault) {
+        $violations.Add("${RelPath}: missing Default impl for PngExportOptions/PngPreviewOptions")
+    }
+    $defaultFalseCount = ([regex]::Matches($ProdText, '\ballow_system_font_fallback\s*:\s*false\b')).Count
+    if ($defaultFalseCount -lt 2) {
+        $violations.Add("${RelPath}: both PngExportOptions::default and PngPreviewOptions::default must set 'allow_system_font_fallback: false' (found $defaultFalseCount)")
+    }
+    if ($ProdText -match '\ballow_system_font_fallback\s*:\s*true\b') {
+        $violations.Add("${RelPath}: 'allow_system_font_fallback: true' is forbidden in production defaults")
+    }
+    $sysFontCalls = [regex]::Matches($ProdText, '\bload_system_fonts\s*\(')
+    if ($sysFontCalls.Count -gt 0) {
+        if ($sysFontCalls.Count -gt 1) {
+            $violations.Add("${RelPath}: load_system_fonts() may appear at most once inside opt-in helper (found $($sysFontCalls.Count))")
+        }
+        $buildFn = Get-RustFunctionBody -ProdText $ProdText -FnName "build_fontdb_with_fallback"
+        if ($null -eq $buildFn -or ($buildFn -notmatch '(?s)\bif\s+(?:load_system|allow_system_font_fallback)\s*\{[^}]*\.load_system_fonts\s*\(')) {
+            $violations.Add("${RelPath}: unconditional load_system_fonts() is forbidden; must be gated behind explicit opt-in flag (ADR-022)")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-AdaptersInternalDag {
+    param(
+        [string]$RelPath,
+        [object[]]$ProdLines
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+    if ($RelPath -match '^crates/p2a-adapters/src/ai/') {
+        foreach ($pl in $ProdLines) {
+            if ($pl.Text -match '\bcrate::cloud\b') {
+                $violations.Add("${RelPath}:$($pl.LineNumber): forbidden ai -> cloud cycle ('crate::cloud'): $($pl.Text.Trim())")
+            }
+        }
+    } elseif ($RelPath -match '^crates/p2a-adapters/src/cloud/') {
+        foreach ($pl in $ProdLines) {
+            if ($pl.Text -match '\bcrate::ai\b') {
+                $violations.Add("${RelPath}:$($pl.LineNumber): forbidden cloud -> ai cycle ('crate::ai'): $($pl.Text.Trim())")
+            }
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-InfraManifestThin {
+    param([string]$CargoTomlContent)
+    $violations = New-Object System.Collections.Generic.List[string]
+    $lines = $CargoTomlContent -split "\r?\n"
+    $section = ""
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $noComment = ([regex]::Replace($lines[$i], '#[^\r\n]*', '')).Trim()
+        if ([string]::IsNullOrWhiteSpace($noComment)) { continue }
+        if ($noComment -match '^\[([^\]]+)\]') {
+            $section = $Matches[1].Trim()
+            continue
+        }
+        if ($section -eq "dev-dependencies") { continue }
+        if ($noComment -match '^\s*(ureq|reqwest)\b') {
+            $violations.Add("crates/p2a-infrastructure/Cargo.toml:$($i + 1): forbidden HTTP client dependency '$($Matches[1])' in thin composition root")
+        }
+        if (($noComment -match '^\s*p2a-catalog\b' -and $noComment -match '"archive"') -or ($section -eq "features" -and $noComment -match 'p2a-catalog/archive')) {
+            $violations.Add("crates/p2a-infrastructure/Cargo.toml:$($i + 1): p2a-infrastructure must not activate p2a-catalog 'archive' feature")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-GetrandomBoundary {
+    param(
+        [string]$RelPath,
+        [object[]]$ProdLines
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+    if ($RelPath.StartsWith("crates/p2a-security/src/")) {
+        return $violations.ToArray()
+    }
+    foreach ($pl in $ProdLines) {
+        if ($pl.Text -match '\bgetrandom\b') {
+            $violations.Add("${RelPath}:$($pl.LineNumber): direct getrandom usage is forbidden outside crates/p2a-security/src/ (inject EntropySourcePort): $($pl.Text.Trim())")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-AppServicesFacades {
+    param(
+        [string]$WiringRelPath,
+        [string]$WiringProdText,
+        [string]$FacadesModProdText,
+        [string]$FacadeAccessorsProdText
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+    if ($WiringProdText -match '(?s)pub\s+struct\s+AppServices\s*\{([^}]*)\}') {
+        $appServicesBody = $Matches[1]
+        if ($appServicesBody -match '\bpub\s+(doc_reads|doc_writes|history_cursor|docs|versions|audit|chat_history|policy|run_store|proposal_lifecycle|proposal_queries|drift_intents|approval_verifier|cloud_discovery_factory|aws_profiles|workspace_iac_reader|workspace_iac_writer|workspace_iac|workspace_lease|watermark|cloud_pricing|cloud_logs|secret_reader|secret_writer|secret_store|entropy|endpoint_validator|workspace_files|workspace_waivers|runtime_descriptor_store|catalog_archive_sync)\s*:') {
+            $violations.Add("${WiringRelPath}: AppServices raw port field MUST be pub(crate), found public field '$($Matches[0])'")
+        }
+        if ($appServicesBody -match '\bpub\s+[a-z_][a-z0-9_]*\s*:\s*(?:Option<\s*)?Arc<\s*dyn\b') {
+            $violations.Add("${WiringRelPath}: AppServices trait-object port field MUST be pub(crate), found '$($Matches[0])'")
+        }
+    } else {
+        $violations.Add("${WiringRelPath}: could not locate 'pub struct AppServices { ... }'")
+    }
+
+    $requiredFacades = @(
+        @{ Type = "DocumentCommands"; Accessor = "document_commands" },
+        @{ Type = "DocumentQueries"; Accessor = "document_queries" },
+        @{ Type = "PageCommands"; Accessor = "page_commands" },
+        @{ Type = "VersionHistoryFacade"; Accessor = "version_history" },
+        @{ Type = "ProposalWorkflowFacade"; Accessor = "proposal_workflow" },
+        @{ Type = "AiArchitectFacade"; Accessor = "ai_architect" },
+        @{ Type = "RenderExportFacade"; Accessor = "render_export" },
+        @{ Type = "GovernanceDriftFacade"; Accessor = "governance_drift" },
+        @{ Type = "CloudPricingFacade"; Accessor = "cloud_pricing" },
+        @{ Type = "AuthModelFacade"; Accessor = "auth_model" },
+        @{ Type = "WorkspacePolicyFacade"; Accessor = "workspace_policy" }
+    )
+    foreach ($fac in $requiredFacades) {
+        if ($FacadesModProdText -notmatch "\b$([regex]::Escape($fac.Type))\b") {
+            $violations.Add("crates/p2a-application/src/facades/mod.rs: missing required domain facade export '$($fac.Type)'")
+        }
+        if ($FacadeAccessorsProdText -notmatch "\bpub\s+fn\s+$([regex]::Escape($fac.Accessor))\s*\(\s*&self\s*\)\s*->\s*$([regex]::Escape($fac.Type))\b") {
+            $violations.Add("crates/p2a-application/src/app_services/facade_accessors.rs: missing AppServices::$($fac.Accessor)(&self) -> $($fac.Type)")
         }
     }
     return $violations.ToArray()
@@ -458,13 +611,313 @@ function Test-InboundMutationEntrypoint {
         }
     }
 
-    $isMutatingEntrypointDir = $RelPath -match '^(?:apps/prompt2aws-server/src/routes/|apps/prompt2aws-mcp/src/handlers/|apps/prompt2aws-cli/src/commands/)'
+    $isMutatingEntrypointDir = $RelPath -match '^(?:apps/prompt2aws-server/src/|apps/prompt2aws-mcp/src/handlers/|apps/prompt2aws-cli/src/commands/)'
     if ($isMutatingEntrypointDir) {
         foreach ($pl in $ProdLines) {
             if ($script:DirectFsMutationRegex.IsMatch($pl.Text)) {
                 $violations.Add("${RelPath}:$($pl.LineNumber): direct filesystem mutation outside application/persistence boundary: $($pl.Text.Trim())")
             }
         }
+    }
+    return $violations.ToArray()
+}
+
+$script:ServerGetMutatingCallRegex = [regex]::new(
+    '\.(?:commit_atomic|save_document|delete_document|delete_document_with_receipt_atomic|save_run|record_run|save_proposal|transition_run_cas|apply_history_cursor_transition_atomic|create_version|restore_version|save_waivers|save_waivers_atomic|write_iac_files_atomic|write_descriptor|cleanup_descriptor|delete_page|add_page|rename_page|commit_approved_proposal|decide_mcp_proposal|decide_proposal_cas|apply_topology_patch|apply_layout_patch|duplicate_elements|move_node_parent|save_profile|delete_profile|set_session_provider_secret|delete_session_provider_secret|record_event|clear_messages|sync_official_aws_icons|sync_from_archive_bytes|write_scoped_bytes_atomic|write_scoped_directory_staged|document_commands|page_commands)\s*\(',
+    [System.Text.RegularExpressions.RegexOptions]::Compiled
+)
+
+function Test-ServerGetHandlersReadOnly {
+    param([hashtable]$ServerProdTextByRel)
+    $violations = New-Object System.Collections.Generic.List[string]
+    $getHandlers = New-Object 'System.Collections.Generic.List[object]'
+    $seenHandlers = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+    foreach ($rel in ($ServerProdTextByRel.Keys | Sort-Object)) {
+        $text = [string]$ServerProdTextByRel[$rel]
+        if ($text -notmatch '\bRouter::new\b|\baxum::routing::') { continue }
+
+        foreach ($m in [regex]::Matches($text, '(?<![A-Za-z0-9_.])(?:axum::routing::)?get\s*\(\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)')) {
+            $rawTarget = $m.Groups[1].Value.Trim()
+            $fnName = ($rawTarget -split '::')[-1]
+            if ($seenHandlers.Add($rawTarget)) {
+                $getHandlers.Add([PSCustomObject]@{ RouteFile = $rel; RawTarget = $rawTarget; FnName = $fnName })
+            }
+        }
+        foreach ($m in [regex]::Matches($text, '(?:axum::routing::)?(?:post|put|patch|delete|head|options)\s*\([^)]+\)\s*(?:\.[A-Za-z_]+\s*\([^)]+\)\s*)*\.\s*get\s*\(\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)')) {
+            $rawTarget = $m.Groups[1].Value.Trim()
+            $fnName = ($rawTarget -split '::')[-1]
+            if ($seenHandlers.Add($rawTarget)) {
+                $getHandlers.Add([PSCustomObject]@{ RouteFile = $rel; RawTarget = $rawTarget; FnName = $fnName })
+            }
+        }
+    }
+
+    if ($getHandlers.Count -eq 0) {
+        $violations.Add("Gate 4 FAILED (READ-ONLY GET): no HTTP GET route handlers discovered in server router modules")
+        return $violations.ToArray()
+    }
+
+    foreach ($h in $getHandlers) {
+        $ownerRel = $null
+        $ownerText = $null
+        $fnBody = $null
+        $candidateKeys = @($ServerProdTextByRel.Keys | Sort-Object)
+        if ($h.RawTarget -match '([a-z_][a-z0-9_]*)::[a-z_][a-z0-9_]*$') {
+            $modHint = $Matches[1]
+            $preferred = @($candidateKeys | Where-Object { $_ -match "/$([regex]::Escape($modHint))(?:/mod)?\.rs$" })
+            $rest = @($candidateKeys | Where-Object { $preferred -notcontains $_ })
+            $candidateKeys = $preferred + $rest
+        }
+        foreach ($rel in $candidateKeys) {
+            $candidateText = [string]$ServerProdTextByRel[$rel]
+            $candidateBody = Get-RustFunctionBody -ProdText $candidateText -FnName $h.FnName
+            if ($null -ne $candidateBody) {
+                $ownerRel = $rel
+                $ownerText = $candidateText
+                $fnBody = $candidateBody
+                break
+            }
+        }
+        if ($null -eq $fnBody) {
+            $violations.Add("Gate 4 FAILED (READ-ONLY GET): could not locate GET handler fn '$($h.FnName)' registered in '$($h.RouteFile)'")
+            continue
+        }
+
+        $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $queue = New-Object 'System.Collections.Generic.Queue[string]'
+        [void]$visited.Add($h.FnName)
+        $queue.Enqueue($fnBody)
+
+        while ($queue.Count -gt 0) {
+            $body = $queue.Dequeue()
+            foreach ($mm in $script:ServerGetMutatingCallRegex.Matches($body)) {
+                $mutCall = $mm.Value.TrimEnd("(")
+                $violations.Add("${ownerRel}: HTTP GET handler '$($h.FnName)' invokes mutating method '$mutCall'")
+            }
+            if ($script:DirectFsMutationRegex.IsMatch($body)) {
+                $violations.Add("${ownerRel}: HTTP GET handler '$($h.FnName)' performs direct filesystem mutation")
+            }
+            foreach ($cm in [regex]::Matches($body, '(?<![A-Za-z0-9_.:])([a-z_][a-z0-9_]*)\s*\(')) {
+                $callee = $cm.Groups[1].Value
+                if ($visited.Add($callee)) {
+                    $helperBody = Get-RustFunctionBody -ProdText $ownerText -FnName $callee
+                    if ($null -ne $helperBody) {
+                        $queue.Enqueue($helperBody)
+                    }
+                }
+            }
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-TooManyArgumentsBudget {
+    param(
+        [hashtable]$ProdTextByRel,
+        [int]$MaxAllowed = 5
+    )
+    $hits = New-Object System.Collections.Generic.List[string]
+    $attrRegex = [regex]::new('#\s*\[\s*allow\s*\([^]]*\bclippy::too_many_arguments\b[^]]*\)\s*\]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+    foreach ($rel in ($ProdTextByRel.Keys | Sort-Object)) {
+        $text = [string]$ProdTextByRel[$rel]
+        foreach ($m in $attrRegex.Matches($text)) {
+            $ln = Get-LineNumberAtOffset $text $m.Index
+            $hits.Add("${rel}:${ln}: $($m.Value -replace '\s+', ' ')")
+        }
+    }
+    return [PSCustomObject]@{
+        Count = $hits.Count
+        MaxAllowed = $MaxAllowed
+        Hits = $hits.ToArray()
+        Passed = ($hits.Count -le $MaxAllowed)
+    }
+}
+
+function Test-NoForbiddenUtilNames {
+    param([string[]]$CandidateRelPaths)
+    $violations = New-Object System.Collections.Generic.List[string]
+    $forbidden = @("utils", "common", "misc")
+    foreach ($rel in $CandidateRelPaths) {
+        $segments = $rel.Replace('\', '/') -split '/'
+        foreach ($seg in $segments) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($seg).ToLowerInvariant()
+            if ($forbidden -contains $stem) {
+                $violations.Add("${rel}: forbidden generic utility name '$seg' (Gate 9 requires domain-owned module names)")
+                break
+            }
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-AdaptersNoHardcodedCatalogIds {
+    param([object[]]$AdapterEntries)
+    $violations = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in $AdapterEntries) {
+        $rawLines = (Strip-RustCommentsOnly $entry.Raw) -split "\r?\n"
+        foreach ($pl in $entry.ProdLines) {
+            $idx = $pl.LineNumber - 1
+            if ($idx -lt 0 -or $idx -ge $rawLines.Count) { continue }
+            $lineNoComments = $rawLines[$idx]
+            foreach ($m in [regex]::Matches($lineNoComments, '"(?:service|resource):[^"]*"')) {
+                $violations.Add("$($entry.RelPath):$($pl.LineNumber): forbidden hardcoded catalog ID literal $($m.Value) in p2a-adapters (emit CloudResourceKind and resolve in core)")
+            }
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-CargoAuditTomlParity {
+    param(
+        [string]$AuditTomlContent,
+        [string]$RiskRegisterContent,
+        [string]$CargoLockContent
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    $lockPackages = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($pm in [regex]::Matches($CargoLockContent, '(?m)^\[\[package\]\]\r?\nname\s*=\s*"([^"]+)"\r?\nversion\s*=\s*"([^"]+)"')) {
+        [void]$lockPackages.Add("$($pm.Groups[1].Value)@$($pm.Groups[2].Value)")
+    }
+    if ($lockPackages.Count -eq 0) {
+        $violations.Add("Gate 11 FAILED (AUDIT TOML): could not parse any [[package]] entries from Cargo.lock")
+        return $violations.ToArray()
+    }
+
+    $registeredAdvisories = @{}
+    foreach ($rm in [regex]::Matches($RiskRegisterContent, '(?m)^\|\s*`(RUSTSEC-\d{4}-\d+)`\s*\|\s*`([^`\s]+)\s+([^`\s]+)`\s*\|')) {
+        $registeredAdvisories[$rm.Groups[1].Value] = "$($rm.Groups[2].Value)@$($rm.Groups[3].Value)"
+    }
+
+    $ignoreMatch = [regex]::Match($AuditTomlContent, '(?ms)^\s*ignore\s*=\s*\[(.*?)^\s*\]')
+    if (-not $ignoreMatch.Success) {
+        $violations.Add("Gate 11 FAILED (AUDIT TOML): .cargo/audit.toml must declare [advisories] ignore = [...]")
+        return $violations.ToArray()
+    }
+
+    $ignoreBlock = $ignoreMatch.Groups[1].Value
+    foreach ($line in ($ignoreBlock -split "\r?\n")) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) { continue }
+        $advMatch = [regex]::Match($trimmed, '"(RUSTSEC-\d{4}-\d+)"')
+        if (-not $advMatch.Success) { continue }
+        $advId = $advMatch.Groups[1].Value
+
+        if ($trimmed -match '#\s*([A-Za-z0-9_-]+)\s+(\d+\.\d+\.\d+)') {
+            $commentPkgKey = "$($Matches[1])@$($Matches[2])"
+            if (-not $lockPackages.Contains($commentPkgKey)) {
+                $violations.Add("Gate 11 FAILED (AUDIT TOML STALE): .cargo/audit.toml ignores '$advId' for '$commentPkgKey' which is not in Cargo.lock")
+                continue
+            }
+        }
+
+        if (-not $registeredAdvisories.ContainsKey($advId)) {
+            $violations.Add("Gate 11 FAILED (AUDIT TOML STALE): .cargo/audit.toml ignores '$advId' which has no active tracked crate entry in docs/DEPENDENCY_RISK_REGISTER.md")
+            continue
+        }
+        $pkgKey = [string]$registeredAdvisories[$advId]
+        if (-not $lockPackages.Contains($pkgKey)) {
+            $violations.Add("Gate 11 FAILED (AUDIT TOML STALE): .cargo/audit.toml ignores '$advId' for '$pkgKey' which is no longer present in Cargo.lock")
+        }
+    }
+    return $violations.ToArray()
+}
+
+function Test-SsotRegistryParity {
+    param(
+        [string]$AwsCapsSrc,
+        [string]$AwsDiscoverySrc,
+        [string]$AwsActionsSrc,
+        [string]$McpToolsModSrc,
+        [string]$McpProfilesSrc,
+        [string]$McpRegistryTestsSrc,
+        [string]$CliMainSrc
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    if ($AwsCapsSrc -notmatch '\bpub\s+fn\s+aws_live_capabilities\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing aws_live_capabilities() in p2a-adapters/src/cloud/capabilities.rs")
+    }
+    if ($AwsCapsSrc -notmatch '\bpub\s+fn\s+mock_capabilities\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing mock_capabilities() in p2a-adapters/src/cloud/capabilities.rs")
+    }
+    if ($AwsCapsSrc -match '"wafv2"') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): aws_live_capabilities() contains legacy drifted key 'wafv2' (expected 'waf')")
+    }
+    if ($AwsActionsSrc -notmatch '\bstruct\s+AwsDiscovererRegistry\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing AwsDiscovererRegistry in p2a-adapters/src/cloud/aws_live/actions.rs")
+    }
+    if ($AwsDiscoverySrc -notmatch '\bfn\s+aws_live_capabilities_and_extractors_have_100_percent_parity\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing aws_live_capabilities_and_extractors_have_100_percent_parity test in p2a-adapters/src/cloud/aws_live/discovery.rs")
+    }
+
+    if ($McpToolsModSrc -notmatch '\bpub\s+const\s+MCP_TOOL_REGISTRY\s*:\s*&\s*\[\s*McpToolEntry\s*\]') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing pub const MCP_TOOL_REGISTRY in apps/prompt2aws-mcp/src/tools/mod.rs")
+    }
+    if ($McpProfilesSrc -notmatch 'MCP_TOOL_REGISTRY|find_tool_entry') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): apps/prompt2aws-mcp/src/tools/profiles.rs must derive membership from MCP_TOOL_REGISTRY")
+    }
+    if ($McpRegistryTestsSrc -notmatch '\bfn\s+registry_has_unique_names_and_valid_schemas_for_all_tools\b' -or
+        $McpRegistryTestsSrc -notmatch '\bfn\s+registry_drives_profiles_async_ui_policy_and_scopes_with_full_parity\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing MCP_TOOL_REGISTRY parity tests in apps/prompt2aws-mcp/src/tools/registry_tests.rs")
+    }
+
+    if ($CliMainSrc -notmatch '\bconst\s+HELP_COMMAND_GROUPS\s*:\s*&str\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing HELP_COMMAND_GROUPS in apps/prompt2aws-cli/src/main.rs")
+    }
+    if ($CliMainSrc -notmatch '\bfn\s+help_command_groups_covers_all_visible_subcommands\b') {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): missing help_command_groups_covers_all_visible_subcommands test in apps/prompt2aws-cli/src/main.rs")
+    }
+
+    $helpMatch = [regex]::Match($CliMainSrc, '(?s)const\s+HELP_COMMAND_GROUPS\s*:\s*&str\s*=\s*"(.*?)";')
+    $enumMatch = [regex]::Match($CliMainSrc, '(?s)enum\s+Commands\s*\{(.*?)\n\}')
+    if (-not $helpMatch.Success -or -not $enumMatch.Success) {
+        $violations.Add("Gate 11 FAILED (SSOT PARITY): could not parse HELP_COMMAND_GROUPS and enum Commands in apps/prompt2aws-cli/src/main.rs")
+        return $violations.ToArray()
+    }
+
+    $listedCmds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $helpRaw = $helpMatch.Groups[1].Value -replace '\\\r?\n', "`n"
+    foreach ($line in (($helpRaw -split "\r?\n") | Select-Object -Skip 1)) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+        $idx = $trimmed.IndexOf("  ")
+        if ($idx -lt 0) { continue }
+        $cmdsPart = $trimmed.Substring($idx).Trim()
+        foreach ($item in ($cmdsPart -split ',')) {
+            $name = $item.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($name)) { [void]$listedCmds.Add($name) }
+        }
+    }
+
+    $enumBody = Strip-RustCommentsOnly $enumMatch.Groups[1].Value
+    $pendingHidden = $false
+    $pendingName = $null
+    $braceDepth = 0
+    foreach ($rawLine in ($enumBody -split "\r?\n")) {
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($braceDepth -eq 0) {
+            if ($line -match 'hide\s*=\s*true') { $pendingHidden = $true }
+            if ($line -match '#\[\s*command\s*\([^)]*\bname\s*=\s*"([^"]+)"') { $pendingName = $Matches[1] }
+            if ($line -match '^([A-Z][A-Za-z0-9]*)\s*(?:\(|{|,)') {
+                $variant = $Matches[1]
+                $cmdName = if ($null -ne $pendingName) {
+                    $pendingName
+                } else {
+                    ([regex]::Replace($variant, '([a-z0-9])([A-Z])', '$1-$2')).ToLowerInvariant()
+                }
+                if (-not $pendingHidden -and (-not $listedCmds.Contains($cmdName))) {
+                    $violations.Add("Gate 11 FAILED (SSOT PARITY): visible CLI subcommand '$cmdName' (variant $variant) is missing from HELP_COMMAND_GROUPS")
+                }
+                $pendingHidden = $false
+                $pendingName = $null
+            }
+        }
+        $braceDepth += ([regex]::Matches($line, '\{')).Count
+        $braceDepth -= ([regex]::Matches($line, '\}')).Count
+        if ($braceDepth -lt 0) { $braceDepth = 0 }
     }
     return $violations.ToArray()
 }
@@ -920,7 +1373,63 @@ try {
     if ($retiredDesktopPkg) {
         throw "Gate 1 FAILED (DESKTOP RETIREMENT): prompt2aws-desktop must not remain in the Cargo workspace"
     }
-    Write-Output "PASS [Gate 1/11]: 13 pure core crates ($($pureResolvedAllowlist.Count)-pkg allowlist), p2a-layout isolation, p2a-adapters/infrastructure direction, and exactly 3 inbound apps verified."
+
+    # Gate 1A (Gates 4.0): Ban std::time::Instant / SystemTime::now in all 13 pure core crates.
+    $g1PurityViolations = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($pureCrate in $pureCrates) {
+            if ($entry.RelPath.StartsWith("crates/$pureCrate/src/")) {
+                foreach ($v in (Test-PureCoreNoClockLeak -RelPath $entry.RelPath -ProdLines $entry.ProdLines)) {
+                    $g1PurityViolations.Add($v)
+                }
+                break
+            }
+        }
+    }
+
+    # Gate 1B (Gates 4.0): Embedded deterministic font must be default in crates/p2a-export/src/png.rs (ADR-022).
+    $pngRel = "crates/p2a-export/src/png.rs"
+    if (-not $rustByRel[$pngRel]) {
+        $g1PurityViolations.Add("${pngRel}: missing PNG export module")
+    } else {
+        foreach ($v in (Test-PngDeterministicFontDefault -RelPath $pngRel -ProdText $rustByRel[$pngRel].ProdText)) {
+            $g1PurityViolations.Add($v)
+        }
+    }
+
+    # Gate 1C (Gates 4.0): Internal DAG inside crates/p2a-adapters/src/ (no ai <-> cloud cycle).
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        if ($entry.RelPath.StartsWith("crates/p2a-adapters/src/ai/") -or $entry.RelPath.StartsWith("crates/p2a-adapters/src/cloud/")) {
+            foreach ($v in (Test-AdaptersInternalDag -RelPath $entry.RelPath -ProdLines $entry.ProdLines)) {
+                $g1PurityViolations.Add($v)
+            }
+        }
+    }
+
+    # Gate 1D (Gates 4.0): p2a-infrastructure/Cargo.toml must stay thin (zero ureq, reqwest, or p2a-catalog/archive).
+    $infraCargoPath = "crates/p2a-infrastructure/Cargo.toml"
+    if (-not (Test-Path $infraCargoPath)) {
+        $g1PurityViolations.Add("${infraCargoPath}: missing p2a-infrastructure Cargo.toml")
+    } else {
+        foreach ($v in (Test-InfraManifestThin -CargoTomlContent (Get-Content -Path $infraCargoPath -Raw))) {
+            $g1PurityViolations.Add($v)
+        }
+    }
+
+    # Gate 1E (Gates 4.0): getrandom calls forbidden outside crates/p2a-security/src/ in production src/.
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        foreach ($v in (Test-GetrandomBoundary -RelPath $entry.RelPath -ProdLines $entry.ProdLines)) {
+            $g1PurityViolations.Add($v)
+        }
+    }
+
+    if ($g1PurityViolations.Count -gt 0) {
+        throw ("Gate 1 FAILED (GATES 4.0 PURITY / DAG / FONT / ENTROPY):`n" + ($g1PurityViolations -join "`n"))
+    }
+    Write-Output "PASS [Gate 1/11]: 13 pure core crates ($($pureResolvedAllowlist.Count)-pkg allowlist, zero clock/getrandom leaks), deterministic PNG font default, acyclic p2a-adapters DAG, thin p2a-infrastructure manifest, and 3 inbound apps verified."
 
     # =========================================================================
     # GATE 2/11 — Single Composition Root & Narrow AppServices Boundary Guard
@@ -939,18 +1448,24 @@ try {
         }
     }
     $wiringRel = "crates/p2a-application/src/app_services/wiring.rs"
+    $facadesModRel = "crates/p2a-application/src/facades/mod.rs"
+    $facadeAccessorsRel = "crates/p2a-application/src/app_services/facade_accessors.rs"
     $wiringEntry = $rustByRel[$wiringRel]
+    $facadesModEntry = $rustByRel[$facadesModRel]
+    $facadeAccessorsEntry = $rustByRel[$facadeAccessorsRel]
     if (-not $wiringEntry) {
         $g2Violations.Add("${wiringRel}: missing AppServices wiring module")
+    } elseif (-not $facadesModEntry) {
+        $g2Violations.Add("${facadesModRel}: missing AppServices domain facades module")
+    } elseif (-not $facadeAccessorsEntry) {
+        $g2Violations.Add("${facadeAccessorsRel}: missing AppServices facade accessors module")
     } else {
-        $wiringProd = $wiringEntry.ProdText
-        if ($wiringProd -match '(?s)pub\s+struct\s+AppServices\s*\{([^}]*)\}') {
-            $appServicesBody = $Matches[1]
-            if ($appServicesBody -match '\bpub\s+(docs|versions|audit|chat_history|policy|approval_verifier|cloud_discovery_factory|aws_profiles|workspace_iac|workspace_lease|cloud_pricing|secret_store|entropy)\s*:') {
-                $g2Violations.Add("${wiringRel}: AppServices raw port field MUST be pub(crate), found public field '$($Matches[0])'")
-            }
-        } else {
-            $g2Violations.Add("${wiringRel}: could not locate 'pub struct AppServices { ... }'")
+        foreach ($v in (Test-AppServicesFacades `
+            -WiringRelPath $wiringRel `
+            -WiringProdText $wiringEntry.ProdText `
+            -FacadesModProdText $facadesModEntry.ProdText `
+            -FacadeAccessorsProdText $facadeAccessorsEntry.ProdText)) {
+            $g2Violations.Add($v)
         }
     }
     $infraSrcFiles = @($allRustSrcFiles | Where-Object {
@@ -1014,7 +1529,7 @@ try {
     } else {
         $saveDocBody = Get-RustFunctionBody -ProdText $rustByRel[$wsModRel].ProdText -FnName "save_document"
         if ($null -eq $saveDocBody) {
-            $g4Violations.Add("${wsModRel}: missing WorkspaceDocumentService::save_document")
+            $g4Violations.Add("${wsModRel}: missing DocumentLifecycleService::save_document")
         } elseif ($saveDocBody -match '\bsave_document_validated\b') {
             foreach ($v in (Test-RustFunctionRequiredCalls -RelPath $wsSaveRel -ProdText $rustByRel[$wsSaveRel].ProdText -FnName "save_document_validated" -RequiredPatterns @('\bcheck_document_limits\b', '\bArchitectureValidator\b'))) {
                 $g4Violations.Add($v)
@@ -1063,12 +1578,20 @@ try {
         },
         @{
             RelPath = "crates/p2a-ports/src/model_profile.rs"
-            Methods = @("save_profile_with_clear")
+            Methods = @(
+                "save_profile_with_clear",
+                "persistent_storage_mode",
+                "get_session_provider_secret",
+                "set_session_provider_secret",
+                "delete_session_provider_secret",
+                "get_openai_compatible_base_url",
+                "set_openai_compatible_base_url"
+            )
         },
         @{
             RelPath = "crates/p2a-ports/src/persistence.rs"
             Methods = @(
-                "commit_document_change_with_cas_v6",
+                "commit_atomic",
                 "delete_document_with_receipt_atomic",
                 "apply_history_cursor_transition_atomic",
                 "get_history_cursor"
@@ -1100,10 +1623,22 @@ try {
         }
     }
 
+    # 4D. Server HTTP GET handlers remain strictly read-only (zero persistence/proposal/FS mutations).
+    $serverProdTextByRel = @{}
+    foreach ($f in $appRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        if ($entry.RelPath.StartsWith("apps/prompt2aws-server/src/")) {
+            $serverProdTextByRel[$entry.RelPath] = $entry.ProdText
+        }
+    }
+    foreach ($v in (Test-ServerGetHandlersReadOnly -ServerProdTextByRel $serverProdTextByRel)) {
+        $g4Violations.Add($v)
+    }
+
     if ($g4Violations.Count -gt 0) {
         throw ("Gate 4 FAILED (MUTATION / PORT CONFORMANCE VIOLATION):`n" + ($g4Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 4/11]: Mutation limits/validator, zero direct SQL/FS in $($appRustSrcFiles.Count) app files, and $checkedPortMethods required p2a-ports methods (zero silent defaults) verified."
+    Write-Output "PASS [Gate 4/11]: Mutation limits/validator, zero direct SQL/FS across 100% of server/MCP/CLI entrypoints, read-only GET handlers, and $checkedPortMethods required p2a-ports methods verified."
 
     # =========================================================================
     # GATE 5/11 — Shell / Subprocess Execution Boundary
@@ -1130,9 +1665,9 @@ try {
     Write-Output "PASS [Gate 5/11]: Subprocess execution strictly confined to crates/p2a-adapters/src/iac_sandbox.rs."
 
     # =========================================================================
-    # GATE 6/11 — Typed Error Boundary Guard
+    # GATE 6/11 — Typed Error Boundary & Argument-Count Hygiene Guard
     # =========================================================================
-    Write-Output "=== [Gate 6/11] Typed Error Boundary Guard ==="
+    Write-Output "=== [Gate 6/11] Typed Error Boundary & Argument-Count Hygiene Guard ==="
     $typedErrorRegex = [regex]::new(
         '(?s)\bpub\s+(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>{;]*>)?\s*\([^;{]*\)\s*->\s*(?:[A-Za-z0-9_:]+::)?Result\s*<[^;{}]*?,\s*String\s*,?\s*>',
         [System.Text.RegularExpressions.RegexOptions]::Compiled
@@ -1149,10 +1684,19 @@ try {
             $g6Violations += "$($entry.RelPath): public boundary returns Result<..., String>: $sig"
         }
     }
-    if ($g6Violations.Count -gt 0) {
-        throw ("Gate 6 FAILED (UNTYPED STRING ERROR AT CRATE BOUNDARY):`n" + ($g6Violations -join "`n"))
+    $allProdTextByRel = @{}
+    foreach ($f in $allRustSrcFiles) {
+        $entry = $rustCache[$f.FullName]
+        $allProdTextByRel[$entry.RelPath] = $entry.ProdText
     }
-    Write-Output "PASS [Gate 6/11]: Zero 'pub fn ... -> Result<..., String>' signatures across $($crateRustSrcFiles.Count) files in crates/p2a-*/src/."
+    $tooManyArgsBudget = Test-TooManyArgumentsBudget -ProdTextByRel $allProdTextByRel -MaxAllowed 5
+    if (-not $tooManyArgsBudget.Passed) {
+        $g6Violations += "Gate 6 FAILED (TOO_MANY_ARGUMENTS > $($tooManyArgsBudget.MaxAllowed)): found $($tooManyArgsBudget.Count) #[allow(clippy::too_many_arguments)] attributes across crates/*/src and apps/*/src:`n" + ($tooManyArgsBudget.Hits -join "`n")
+    }
+    if ($g6Violations.Count -gt 0) {
+        throw ("Gate 6 FAILED (TYPED ERROR / ARGUMENT BUDGET):`n" + ($g6Violations -join "`n"))
+    }
+    Write-Output "PASS [Gate 6/11]: Zero 'pub fn ... -> Result<..., String>' across $($crateRustSrcFiles.Count) crate files and $($tooManyArgsBudget.Count)/$($tooManyArgsBudget.MaxAllowed) #[allow(clippy::too_many_arguments)] across $($allRustSrcFiles.Count) Rust src files."
 
     # =========================================================================
     # GATE 7/11 — Legacy Naming Hygiene (Full Repo Scope)
@@ -1191,7 +1735,7 @@ try {
             $g8Files.Add($f)
         }
     }
-    $g8Pattern = '\blocalStorage\b|\bsessionStorage\b|\bdocument\.cookie\b|\bindexedDB\b|\bdangerouslySetInnerHTML\b|\.innerHTML\b|\bCONTAINER_ALLOWED_PARENTS\b|\bplanVisualHierarchySync\b|\bcollectUnpinnedLayoutAnchors\b'
+    $g8Pattern = '\blocalStorage\b|\bsessionStorage\b|\bdocument\.cookie\b|\bindexedDB\b|\bdangerouslySetInnerHTML\b|\.innerHTML\b|\bCONTAINER_ALLOWED_PARENTS\b|\bplanVisualHierarchySync\b|\bcollectUnpinnedLayoutAnchors\b|\bisHttpCapable\b'
     $g8Violations = @()
     foreach ($f in $g8Files) {
         $raw = Get-Content -Path $f.FullName -Raw
@@ -1203,12 +1747,30 @@ try {
             if ($lines[$i] -cmatch $g8Pattern) {
                 $g8Violations += "${rel}:$($i + 1): $($lines[$i].Trim())"
             }
+            if ($rel -eq "frontend/web/src/api/sseClient.ts" -and $lines[$i] -cmatch '\.dispose\s*(?:\?\.)?\s*\(') {
+                $g8Violations += "${rel}:$($i + 1): forbidden transport.dispose() in sseClient.ts: $($lines[$i].Trim())"
+            }
+            if ($rel -eq "frontend/web/src/hooks/useWorkbenchState.ts" -and $lines[$i] -cmatch '\bcbRef\b') {
+                $g8Violations += "${rel}:$($i + 1): forbidden circular cbRef in useWorkbenchState.ts: $($lines[$i].Trim())"
+            }
+            if ($rel.StartsWith("frontend/web/src/hooks/") -and $lines[$i] -cmatch '\bdocument_revision\s*(?:\+|-|\+\+|--|\+=|-=)') {
+                $g8Violations += "${rel}:$($i + 1): forbidden client-side document_revision arithmetic in hooks/: $($lines[$i].Trim())"
+            }
+        }
+    }
+    $feLintScript = Join-Path (Join-Path (Join-Path "frontend" "web") "scripts") "lint.mjs"
+    $feTsPkg = Join-Path (Join-Path (Join-Path "frontend" "web") "node_modules") "typescript"
+    $nodeCmdForLint = Get-Command node -ErrorAction SilentlyContinue
+    if ($nodeCmdForLint -and (Test-Path $feLintScript) -and (Test-Path $feTsPkg)) {
+        $lintOut = & node $feLintScript 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            $g8Violations += ($lintOut -join "`n")
         }
     }
     if ($g8Violations.Count -gt 0) {
         throw ("Gate 8 FAILED (FRONTEND SECURITY / CORE-BOUNDARY VIOLATION):`n" + ($g8Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 8/11]: Zero browser storage, innerHTML/dangerouslySetInnerHTML, or duplicated AWS core rules across $($g8Files.Count) frontend files."
+    Write-Output "PASS [Gate 8/11]: Zero browser storage, unsafe DOM, duplicated AWS core rules, sseClient dispose, isHttpCapable, client revision math, duplicate registry types, or cbRef across $($g8Files.Count) frontend files."
 
     # =========================================================================
     # GATE 9/11 — Structural Size Guard (Anti-God-File)
@@ -1230,11 +1792,13 @@ try {
 
     $g9HardViolations = @()
     $g9SoftWarnings = @()
+    $g9RelPaths = New-Object System.Collections.Generic.List[string]
     $maxLoc = 0
     $maxLocFile = ""
     foreach ($f in $g9Files) {
         $lineCount = @(Get-Content -Path $f.FullName).Count
         $rel = Get-RelPath $repoRoot $f.FullName
+        $g9RelPaths.Add($rel)
         if ($lineCount -gt $maxLoc) {
             $maxLoc = $lineCount
             $maxLocFile = $rel
@@ -1245,6 +1809,15 @@ try {
             $g9SoftWarnings += "${rel}: $lineCount LOC (soft warning > $softLocLimit LOC)"
         }
     }
+    foreach ($v in (Test-NoForbiddenUtilNames -CandidateRelPaths $g9RelPaths.ToArray())) {
+        $g9HardViolations += $v
+    }
+    $g9SubDirs = @(Get-ChildItem -Path crates, apps, $feWebSrc -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName) -notmatch '(^|/)target(/|$)|(^|/)node_modules(/|$)'
+    } | ForEach-Object { Get-RelPath $repoRoot $_.FullName })
+    foreach ($v in (Test-NoForbiddenUtilNames -CandidateRelPaths $g9SubDirs)) {
+        if ($g9HardViolations -notcontains $v) { $g9HardViolations += $v }
+    }
     if ($g9SoftWarnings.Count -gt 0) {
         Write-Output "WARN [Gate 9/11]: $($g9SoftWarnings.Count) file(s) between $($softLocLimit + 1)-$hardLocLimit LOC (soft threshold):"
         foreach ($w in ($g9SoftWarnings | Sort-Object)) {
@@ -1252,9 +1825,9 @@ try {
         }
     }
     if ($g9HardViolations.Count -gt 0) {
-        throw ("Gate 9 FAILED (GOD-FILE HARD LIMIT > $hardLocLimit LOC):`n" + ($g9HardViolations -join "`n"))
+        throw ("Gate 9 FAILED (GOD-FILE / FORBIDDEN UTIL VIOLATION):`n" + ($g9HardViolations -join "`n"))
     }
-    Write-Output "PASS [Gate 9/11]: All $($g9Files.Count) production files <= $hardLocLimit LOC (largest: $maxLocFile at $maxLoc LOC)."
+    Write-Output "PASS [Gate 9/11]: All $($g9Files.Count) production files <= $hardLocLimit LOC (largest: $maxLocFile at $maxLoc LOC) and zero utils/common/misc directories/files."
 
     # =========================================================================
     # GATE 10/11 — Bundle Budget & Vendor Allowlist Guard
@@ -1426,10 +1999,58 @@ try {
         }
     }
 
+    # 11G. Zero hardcoded "service:..." / "resource:..." catalog strings in crates/p2a-adapters/src/**.
+    $adapterSrcEntries = @($allRustSrcFiles | Where-Object {
+        (Get-RelPath $repoRoot $_.FullName).StartsWith("crates/p2a-adapters/src/")
+    } | ForEach-Object { $rustCache[$_.FullName] })
+    foreach ($v in (Test-AdaptersNoHardcodedCatalogIds -AdapterEntries $adapterSrcEntries)) {
+        $g11Violations.Add($v)
+    }
+
+    # 11H. .cargo/audit.toml ignored advisories must match active crates in Cargo.lock (zero stale ignores).
+    $auditTomlPath = ".cargo/audit.toml"
+    if (-not (Test-Path $auditTomlPath)) {
+        $g11Violations.Add("Gate 11 FAILED (AUDIT TOML): missing '$auditTomlPath'")
+    } elseif ((Test-Path $riskRegisterPath) -and (Test-Path $cargoLockPath)) {
+        foreach ($v in (Test-CargoAuditTomlParity `
+            -AuditTomlContent (Get-Content -Path $auditTomlPath -Raw) `
+            -RiskRegisterContent (Get-Content -Path $riskRegisterPath -Raw) `
+            -CargoLockContent (Get-Content -Path $cargoLockPath -Raw))) {
+            $g11Violations.Add($v)
+        }
+    }
+
+    # 11I. SSOT parity checks for aws_live_capabilities(), MCP_TOOL_REGISTRY, and CLI HELP_COMMAND_GROUPS.
+    $awsCapsPath = "crates/p2a-adapters/src/cloud/capabilities.rs"
+    $awsDiscPath = "crates/p2a-adapters/src/cloud/aws_live/discovery.rs"
+    $awsActPath = "crates/p2a-adapters/src/cloud/aws_live/actions.rs"
+    $mcpToolsModPath = "apps/prompt2aws-mcp/src/tools/mod.rs"
+    $mcpProfilesPath = "apps/prompt2aws-mcp/src/tools/profiles.rs"
+    $mcpRegTestsPath = "apps/prompt2aws-mcp/src/tools/registry_tests.rs"
+    $cliMainPath = "apps/prompt2aws-cli/src/main.rs"
+    $ssotPaths = @($awsCapsPath, $awsDiscPath, $awsActPath, $mcpToolsModPath, $mcpProfilesPath, $mcpRegTestsPath, $cliMainPath)
+    $missingSsot = @($ssotPaths | Where-Object { -not (Test-Path $_) })
+    if ($missingSsot.Count -gt 0) {
+        foreach ($mp in $missingSsot) {
+            $g11Violations.Add("Gate 11 FAILED (SSOT PARITY): missing required SSOT file '$mp'")
+        }
+    } else {
+        foreach ($v in (Test-SsotRegistryParity `
+            -AwsCapsSrc (Get-Content -Path $awsCapsPath -Raw) `
+            -AwsDiscoverySrc (Get-Content -Path $awsDiscPath -Raw) `
+            -AwsActionsSrc (Get-Content -Path $awsActPath -Raw) `
+            -McpToolsModSrc (Get-Content -Path $mcpToolsModPath -Raw) `
+            -McpProfilesSrc (Get-Content -Path $mcpProfilesPath -Raw) `
+            -McpRegistryTestsSrc (Get-Content -Path $mcpRegTestsPath -Raw) `
+            -CliMainSrc (Get-Content -Path $cliMainPath -Raw))) {
+            $g11Violations.Add($v)
+        }
+    }
+
     if ($g11Violations.Count -gt 0) {
         throw ("Gate 11 FAILED (CROSS-ENTRYPOINT PARITY / RELEASE TRUTH):`n" + ($g11Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, three-entrypoint Desktop retirement, CI lint/browser E2E/offline checks, and dependency risk register parity verified."
+    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, three-entrypoint Desktop retirement, zero adapter catalog IDs, audit.toml<->Cargo.lock parity, SSOT registries, and risk register verified."
 
     Write-Output "ALL_ARCHITECTURE_GATES_PASSED (11/11)"
 } finally {
