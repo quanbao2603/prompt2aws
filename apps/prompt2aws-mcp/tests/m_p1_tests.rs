@@ -113,9 +113,9 @@ fn schema_contains_key(val: &Value, needle: &str) -> bool {
 
 #[test]
 fn mp1_1_schemas_enums_patch_xor_and_era_dual_payloads() -> TestResult {
-    // 1. All 44 tools: clean schema metadata, enums, no `$schema` / `runtime_runs` / `SQLite` leaks.
+    // 1. All 45 tools: clean schema metadata, enums, no `$schema` / `runtime_runs` / `SQLite` leaks.
     let tools = registered_tools();
-    assert_eq!(tools.len(), 44);
+    assert_eq!(tools.len(), 45);
     for t in &tools {
         assert_eq!(
             t.meta

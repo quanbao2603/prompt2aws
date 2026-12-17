@@ -1,6 +1,6 @@
 # `prompt2aws-mcp` Quickstart Guide
 
-Connect **Claude Desktop**, **Claude Code**, **VS Code**, **Cursor**, **Windsurf**, **Antigravity**, or **Cline** to `prompt2aws-mcp` over `stdio` JSON-RPC 2.0 or opt-in Streamable HTTP `/mcp` (**MCP `2025-03-26` / `2025-06-18` / `2026-07-28`**, `44` tools across `5` toolsets, SQLite WAL `v8`).
+Connect **Claude Desktop**, **Claude Code**, **VS Code**, **Cursor**, **Windsurf**, **Antigravity**, or **Cline** to `prompt2aws-mcp` over `stdio` JSON-RPC 2.0 or opt-in Streamable HTTP `/mcp` (**MCP `2025-03-26` / `2025-06-18` / `2026-07-28`**, `45` tools across `5` toolsets, SQLite WAL `v8`).
 
 > **Safety & Human Approval Gate:** `prompt2aws-mcp` shares the workspace SQLite WAL database with `prompt2aws` CLI and `prompt2aws-server` (Local Web Canvas). Mutating proposals (`p2a_propose_*`, `p2a_generate_architecture_preview`, `p2a_import_*`, `p2a_discover_preview`, `p2a_preview_finding_autofix`, `p2a_compare_workspace_drift`, `p2a_request_*`) always persist as `pending_approval` and never auto-commit without explicit human approval in Local Web Canvas or `prompt2aws proposals approve <id>`.
 
@@ -75,7 +75,7 @@ You can also reference the multi-client snippet bundle in [`examples/mcp-config.
 
 ## Step 3: Verify with `tools/list` Smoke Test
 
-Run a bounded `stdio` handshake (`initialize` -> `notifications/initialized` -> `tools/list`) to confirm `prompt2aws-mcp` boots cleanly and exposes all `44` tools:
+Run a bounded `stdio` handshake (`initialize` -> `notifications/initialized` -> `tools/list`) to confirm `prompt2aws-mcp` boots cleanly and exposes all `45` tools:
 
 ### macOS / Linux
 
@@ -99,7 +99,7 @@ printf '%s\n' \
 
 Expected output on `stdout`:
 - Response `id: 1` includes `"protocolVersion":"2025-03-26"` and `capabilities.experimental.edge_description: true`.
-- Response `id: 2` includes `"tools"` with `44` registered `p2a_*` tools (when `--toolsets all`, the default).
+- Response `id: 2` includes `"tools"` with `45` registered `p2a_*` tools (when `--toolsets all`, the default).
 
 ---
 

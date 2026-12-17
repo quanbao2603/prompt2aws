@@ -669,8 +669,8 @@ fn p2_2_compact_resources_apps_theming_and_stdio_logging() -> TestResult {
     .with_workspace_root(&dir)
     .with_mcp_apps_enabled(true);
 
-    // 1. Registered tool count is 44 & import tools map to proposal-diff UI.
-    assert_eq!(registered_tools().len(), 44);
+    // 1. Registered tool count is 45 & import tools map to proposal-diff UI.
+    assert_eq!(registered_tools().len(), 45);
     assert_eq!(
         ui_resource_uri_for_tool("p2a_import_drawio_preview"),
         Some(UI_URI_PROPOSAL_DIFF)

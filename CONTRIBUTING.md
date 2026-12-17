@@ -68,5 +68,5 @@ Before submitting a PR, verify all gates pass cleanly:
 - [ ] `cargo deny check` and `cargo audit` pass (0 unapproved licenses, 0 CVEs).
 - [ ] `cd frontend/web && npm run typecheck && npm run lint && npm test && npm run build` passes.
 - [ ] Local Web Canvas browser E2E passes (`cd frontend/web && npm run test:e2e`).
-- [ ] `scripts/generate-release-manifest.ps1 -CheckOnly` passes (DB `v8`, `44` MCP tools, reproducible catalog SHA-256).
+- [ ] `scripts/generate-release-manifest.ps1 -CheckOnly` passes (DB `v8`, `45` MCP tools, reproducible catalog SHA-256).
 - [ ] No secrets, `.env` files, local SQLite databases, or runtime caches are committed.

@@ -779,14 +779,14 @@ fn c_p0_5_ci_release_cdk_tests() -> TestResult {
     assert!(workflow_doc.contains("prompt2aws iac import path/to/terraform --kind terraform"));
 
     let readme = fs::read_to_string(root.join("README.md"))?;
-    assert!(readme.contains("44"));
+    assert!(readme.contains("45"));
     assert!(readme.contains("36"));
     assert!(readme.contains("v8"));
 
     let mcp_readme = fs::read_to_string(root.join("integrations/mcp/README.md"))?;
     assert!(!mcp_readme.contains("and Desktop"));
     assert!(!mcp_readme.contains("Desktop prior"));
-    assert!(mcp_readme.contains("44 Tools"));
+    assert!(mcp_readme.contains("45 Tools"));
 
     // Also ensure canonical document formatting on generated files in temp is clean.
     let doc = canonicalize_document(&parse_yaml(&fs::read_to_string(fixture_path(

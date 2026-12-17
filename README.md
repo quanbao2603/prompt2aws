@@ -29,7 +29,7 @@
   <img src="https://img.shields.io/badge/Rust-1.89%2B-orange?style=flat-square&logo=rust" alt="Rust 1.89+" />
   <img src="https://img.shields.io/badge/Web-React%2019%20%7C%20React%20Flow%20%7C%20Tailwind-38bdf8?style=flat-square&logo=react" alt="React 19, React Flow & Tailwind" />
   <img src="https://img.shields.io/badge/AI-OpenAI%20%7C%20Anthropic%20%7C%20Gemini%20%7C%20Bedrock%20%7C%20Ollama-f59e0b?style=flat-square" alt="Multi-Provider AI" />
-  <img src="https://img.shields.io/badge/MCP-44%20Tools-8b5cf6?style=flat-square" alt="44 MCP Tools" />
+  <img src="https://img.shields.io/badge/MCP-45%20Tools-8b5cf6?style=flat-square" alt="45 MCP Tools" />
 </p>
 
 <p align="center">
@@ -85,9 +85,9 @@ Unlike generic LLM diagram generators that ask a language model to guess pixel c
 - **Canonical Drift & Atomic Sync (`ADR-017`):** Compare Diagram vs Terraform HCL / `terraform show -json` / CloudFormation / CDK (`SourceGraph`), inspect `stale_candidate` conflicts, and apply approval-gated 2-way sync under single-owner `WorkspaceLeasePort` and 3-way `prior_manifest` SHA-256 verification.
 - **AWS Live & MiniStack Discovery:** Scan live AWS (`aws-live`) or local MiniStack endpoints with SSRF-pinned DNS validation and preview changes on Canvas before committing.
 
-### MCP Server (`44` Tools) & CLI (`36` Subcommands)
+### MCP Server (`45` Tools) & CLI (`36` Subcommands)
 
-- **MCP (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`):** `44` versioned tools across `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, `10` zero-mutation resource URI shapes, `5` advisory prompts, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, `mcp-agent:<client>` audit tagging, and live WAL SSE integration into Web Canvas's **MCP Approval Inbox**.
+- **MCP (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`):** `45` versioned tools across `core`, `lifecycle`, `ai`, `workbench`, and `eca` toolsets, `10` zero-mutation resource URI shapes, `5` advisory prompts, `capabilities.experimental.edge_description`, one-time HMAC approval tokens, `mcp-agent:<client>` audit tagging, and live WAL SSE integration into Web Canvas's **MCP Approval Inbox**.
 - **Thin Clap CLI (`36` Visible Subcommands + `vision-score` hidden):** `validate`, `patch`, `auto-layout`, `layout`, `fingerprint`, `format`, `export-json-schema`, `auth`, `icons`, `render`, `import`, `generate`, `edit`, `ask`, `distill`, `models`, `discover`, `terraform`, `price`, `simulate`, `review`, `guardrails`, `iac`, `sync`, `proposals`, `init`, `docs` (`workspace`), `doctor`, `mcp-config`, `completions`, `open`, `policy`, `setup`, `ci-check`, `mcp`, `serve`.
 
 ---
@@ -101,7 +101,7 @@ flowchart TB
     subgraph Entrypoints["Inbound Entrypoints (Thin Adapters)"]
         CLI["prompt2aws CLI<br/>(36 visible subcommands)"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
-        MCP["prompt2aws-mcp<br/>(stdio & Streamable HTTP · 44 Tools / 5 Toolsets)"]
+        MCP["prompt2aws-mcp<br/>(stdio & Streamable HTTP · 45 Tools / 5 Toolsets)"]
     end
 
     APP["p2a-application<br/>(11 Narrow Facades, CAS Concurrency, Policy & Approval Gates)"]
@@ -239,7 +239,7 @@ See [`integrations/mcp/README.md`](integrations/mcp/README.md) and [`integration
 | **Layout & Rendering** | `p2a-layout` (integer compound + orthogonal LCA routing), pure-Rust SVG / Draw.io `mxfile` XML / Mermaid, `resvg` PNG |
 | **AI Providers** | OpenAI & Compatible, Anthropic & Compatible, Gemini, AWS Bedrock, Ollama (local), Mock |
 | **IaC & Cloud Integration** | Pure-Rust Terraform/CFN/CDK projectors & drift (`p2a-iac`, `p2a-drift`), sandboxed IaC CLI runner, AWS Live & MiniStack adapters |
-| **Agent Integration** | `prompt2aws-mcp` (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`, `44` tools / `5` toolsets) |
+| **Agent Integration** | `prompt2aws-mcp` (`stdio` JSON-RPC 2.0 & opt-in Streamable HTTP `/mcp`, `MCP 2025-03-26 / 2025-06-18 / 2026-07-28`, `45` tools / `5` toolsets) |
 
 ---
 
@@ -268,7 +268,7 @@ cargo test --workspace --all-features
 cargo check -p p2a-export --no-default-features
 cargo check -p p2a-catalog --no-default-features
 
-# Contract-derived release manifest check (DB v8, 44 MCP tools, reproducible catalog SHA-256)
+# Contract-derived release manifest check (DB v8, 45 MCP tools, reproducible catalog SHA-256)
 pwsh ./scripts/generate-release-manifest.ps1 -CheckOnly
 
 # License & vulnerability audit

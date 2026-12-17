@@ -582,7 +582,7 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
             .collect();
     let reviewer_tools = ToolProfile::Reviewer.tool_names();
     assert_eq!(by_name.len(), registered_tools().len());
-    assert_eq!(reviewer_tools.len(), 14);
+    assert_eq!(reviewer_tools.len(), 15);
     assert!(!reviewer_tools.contains(&"p2a_compare_sources"));
     assert!(!reviewer_tools.contains(&"p2a_compare_workspace_drift"));
 
@@ -652,7 +652,7 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
         .ok_or("missing resources")?
         .is_empty());
 
-    // 2. Profile ∩ Toolsets intersection (`architect ∩ eca` -> ONLY `p2a_review_architecture`).
+    // 2. Profile ∩ Toolsets intersection (`architect ∩ eca` -> `p2a_review_architecture` and `p2a_review_aws_live`).
     let (mut inter_session, _, inter_dir) = setup_legacy_session(
         "m2_2_inter",
         McpSessionConfig {
@@ -671,7 +671,13 @@ fn cm2_m2_2_profiles_reviewer_audit_intersection_prompts_and_byte_fixtures() -> 
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
-    assert_eq!(inames, vec!["p2a_review_architecture".to_string()]);
+    assert_eq!(
+        inames,
+        vec![
+            "p2a_review_architecture".to_string(),
+            "p2a_review_aws_live".to_string()
+        ]
+    );
 
     // 3. Minimal + `--read-only` keeps enforcing READ_ONLY_MODE on write tools inside minimal.
     let (mut min_ro, _, min_dir) = setup_legacy_session(
@@ -901,8 +907,8 @@ fn cm2_m2_3_dual_era_discovery_stateless_meta_and_output_schema_validation() -> 
     assert!(schema_map.contains_key("p2a_render_preview_image"));
     assert!(schema_map.contains_key("p2a_list_documents"));
     assert!(schema_map.contains_key("p2a_validate_architecture"));
-    // All 44 tools (including formerly polymorphic tools) now expose typed outputSchema (`M-P1-1`, `P2-2`).
-    assert_eq!(schema_map.len(), 44);
+    // All 45 tools (including formerly polymorphic tools) now expose typed outputSchema (`M-P1-1`, `P2-2`).
+    assert_eq!(schema_map.len(), 45);
     for typed_tool in [
         "p2a_get_topology",
         "p2a_propose_topology_patch",
