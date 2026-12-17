@@ -9,10 +9,12 @@ use crate::model::{
     WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_public_entry, is_stateful_storage_or_db, meta_bool, rule_def, FindingDraft,
-    SingleElementFinding,
+    is_public_entry, is_real_identifier, is_stateful_storage_or_db, meta_bool, meta_str, rule_def,
+    FindingDraft, SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    has_direct_kms_edge, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EncryptionAtRestRule;
@@ -52,58 +54,69 @@ impl WellArchitectedRule for EncryptionAtRestRule {
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx
-            .all_nodes
-            .iter()
-            .filter(|(_, n)| is_stateful_storage_or_db(n, ctx.catalog))
-        {
-            match meta_bool(
-                &n.metadata,
-                &["encrypted", "storage_encrypted", "kms_encrypted"],
-            ) {
-                Some(true) => {}
-                Some(false) => out.push(
-                    SingleElementFinding {
-                        rule_id: self.id(),
-                        pillar: self.pillar(),
-                        severity: FindingSeverity::High,
-                        status: FindingStatus::Open,
-                        confidence: Confidence::High,
-                        element_id: &n.id,
-                        title: format!(
-                            "Stateful resource '{}' disables encryption at rest",
-                            n.label
-                        ),
-                        rationale:
-                            "Unencrypted data stores violate security and compliance baselines.",
-                        field: "metadata.storage_encrypted",
-                        observed: "false".to_string(),
-                        expected: "true (KMS CMK or AWS-managed key)",
-                        remediation_step: "Enable storage_encrypted = true with a KMS key.",
-                        iac_hint: Some("storage_encrypted = true"),
+        for page in &ctx.canonical.pages {
+            for n in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_stateful_storage_or_db(n, ctx.catalog))
+            {
+                match meta_bool(
+                    &n.metadata,
+                    &["encrypted", "storage_encrypted", "kms_encrypted"],
+                ) {
+                    Some(true) => {}
+                    Some(false) => out.push(
+                        SingleElementFinding {
+                            rule_id: self.id(),
+                            pillar: self.pillar(),
+                            severity: FindingSeverity::High,
+                            status: FindingStatus::Open,
+                            confidence: Confidence::High,
+                            element_id: &n.id,
+                            title: format!(
+                                "Stateful resource '{}' disables encryption at rest",
+                                n.label
+                            ),
+                            rationale:
+                                "Unencrypted data stores violate security and compliance baselines.",
+                            field: "metadata.storage_encrypted",
+                            observed: "false".to_string(),
+                            expected: "true (KMS CMK or AWS-managed key)",
+                            remediation_step: "Enable storage_encrypted = true with a KMS key.",
+                            iac_hint: Some("storage_encrypted = true"),
+                        }
+                        .build(ctx.topology_fingerprint),
+                    ),
+                    None => {
+                        let has_kms_meta =
+                            meta_str(&n.metadata, &["kms_key_id", "kms_key_arn"])
+                                .is_some_and(is_real_identifier);
+                        if has_kms_meta || has_direct_kms_edge(page, &n.id, ctx.catalog) {
+                            continue;
+                        }
+                        out.push(
+                            SingleElementFinding {
+                                rule_id: self.id(),
+                                pillar: self.pillar(),
+                                severity: FindingSeverity::Unknown,
+                                status: FindingStatus::Unknown,
+                                confidence: Confidence::Low,
+                                element_id: &n.id,
+                                title: format!("Encryption at rest for '{}' is unspecified", n.label),
+                                rationale:
+                                    "Missing encryption metadata is marked unknown rather than passed silently.",
+                                field: "metadata.storage_encrypted",
+                                observed: "<missing>".to_string(),
+                                expected: "true",
+                                remediation_step:
+                                    "Document encrypted: true / kms_key_id in node metadata.",
+                                iac_hint: Some("storage_encrypted = true"),
+                            }
+                            .build(ctx.topology_fingerprint),
+                        );
                     }
-                    .build(ctx.topology_fingerprint),
-                ),
-                None => out.push(
-                    SingleElementFinding {
-                        rule_id: self.id(),
-                        pillar: self.pillar(),
-                        severity: FindingSeverity::Unknown,
-                        status: FindingStatus::Unknown,
-                        confidence: Confidence::Low,
-                        element_id: &n.id,
-                        title: format!("Encryption at rest for '{}' is unspecified", n.label),
-                        rationale:
-                            "Missing encryption metadata is marked unknown rather than passed silently.",
-                        field: "metadata.storage_encrypted",
-                        observed: "<missing>".to_string(),
-                        expected: "true",
-                        remediation_step:
-                            "Document encrypted: true / kms_key_id in node metadata.",
-                        iac_hint: Some("storage_encrypted = true"),
-                    }
-                    .build(ctx.topology_fingerprint),
-                ),
+                }
             }
         }
     }

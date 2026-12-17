@@ -8,7 +8,7 @@ use crate::model::{
     Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
     WellArchitectedPillar,
 };
-use crate::rules::helpers::{is_nat, FindingDraft, SingleElementFinding};
+use crate::rules::helpers::{is_nat, rule_def, FindingDraft, SingleElementFinding};
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
 
 pub use super::cost_bedrock::BedrockTokenBudgetRule;
@@ -26,15 +26,14 @@ impl WellArchitectedRule for NatGatewayCountRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Medium,
-            title: "Review NAT Gateway count and VPC Gateway Endpoints".to_string(),
-            description: "Multiple NAT Gateways incur hourly + per-GB processing charges; add S3/DynamoDB VPC Endpoints to reduce egress cost.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Review NAT Gateway count and VPC Gateway Endpoints",
+            "Multiple NAT Gateways incur hourly + per-GB processing charges; add S3/DynamoDB VPC Endpoints to reduce egress cost.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -90,17 +89,14 @@ impl WellArchitectedRule for IdleResourceRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Low,
-            title: "Disconnected or isolated AWS resources may incur idle cost".to_string(),
-            description:
-                "Resources with zero inbound/outbound architecture edges should be verified for active usage."
-                    .to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Low,
+            "Disconnected or isolated AWS resources may incur idle cost",
+            "Resources with zero inbound/outbound architecture edges should be verified for active usage.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
@@ -173,17 +169,14 @@ impl WellArchitectedRule for BudgetExceededRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::High,
-            title: "Estimated monthly AWS cost exceeds configured budget ceiling".to_string(),
-            description:
-                "Architecture estimated monthly spend exceeds the team's monthly budget guardrail."
-                    .to_string(),
-            guardrail: true,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::High,
+            "Estimated monthly AWS cost exceeds configured budget ceiling",
+            "Architecture estimated monthly spend exceeds the team's monthly budget guardrail.",
+            true,
+        )
     }
 
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
@@ -277,15 +270,14 @@ impl WellArchitectedRule for UnknownPricingRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Unknown,
-            title: "Some resources have unknown pricing (never assumed as $0)".to_string(),
-            description: "Resources missing pricing catalog coverage must be reported as unknown rather than zero cost.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Unknown,
+            "Some resources have unknown pricing (never assumed as $0)",
+            "Resources missing pricing catalog coverage must be reported as unknown rather than zero cost.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {

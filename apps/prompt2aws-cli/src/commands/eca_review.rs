@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
-use p2a_application::{GovernanceReportService, ReviewDocumentRequest};
+use p2a_application::{render_review_markdown, GovernanceReportService, ReviewDocumentRequest};
+use p2a_ports::{is_valid_aws_profile_name, LiveGovernanceScanRequest, LiveGovernanceSource};
 
 fn sanitize_artifact_uri(target: &InputTarget<'_>) -> String {
     match target {
@@ -94,6 +95,27 @@ pub struct ReviewArgs {
     /// Enforce workspace-local `.prompt2aws/mcp-policy.yaml` governance ceilings (`fail_on`, waivers, expiry).
     #[arg(long)]
     pub use_workspace_policy: bool,
+    /// Read official AWS Security Hub, Config, and Well-Architected Tool evidence after offline review.
+    #[arg(long)]
+    pub live_aws: bool,
+    /// AWS region used by live governance sources.
+    #[arg(long, default_value = "us-east-1")]
+    pub region: String,
+    /// Optional AWS profile name used only for this live scan.
+    #[arg(long)]
+    pub profile: Option<String>,
+    /// Comma-separated live sources: `securityhub`, `config`, `wa_tool`.
+    #[arg(long)]
+    pub sources: Option<String>,
+    /// Well-Architected workload ID for the selected live scan.
+    #[arg(long)]
+    pub wa_workload: Option<String>,
+    /// Well-Architected lens alias for the selected live scan.
+    #[arg(long)]
+    pub wa_lens: Option<String>,
+    /// Maximum normalized live findings.
+    #[arg(long, default_value_t = 500)]
+    pub max_findings: usize,
 }
 
 #[derive(Debug, Args)]
@@ -129,6 +151,51 @@ pub struct GuardrailsArgs {
     pub use_workspace_policy: bool,
 }
 
+fn parse_live_sources(raw: Option<&str>) -> Result<Vec<LiveGovernanceSource>, CliFailure> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| match value.to_ascii_lowercase().as_str() {
+            "securityhub" | "security-hub" => Ok(LiveGovernanceSource::SecurityHub),
+            "config" | "aws-config" => Ok(LiveGovernanceSource::AwsConfig),
+            "wa_tool" | "wellarchitected" | "well-architected" => {
+                Ok(LiveGovernanceSource::WellArchitectedTool)
+            }
+            _ => Err(CliFailure::runtime(format!(
+                "unknown live AWS source '{value}'; expected securityhub, config, or wa_tool"
+            ))),
+        })
+        .collect()
+}
+
+fn validate_live_aws_args(args: &ReviewArgs) -> Result<(), CliFailure> {
+    if args.region.is_empty()
+        || args.region.len() > 64
+        || !args
+            .region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(CliFailure::runtime("invalid AWS region identifier"));
+    }
+    if args
+        .profile
+        .as_deref()
+        .is_some_and(|profile| !is_valid_aws_profile_name(profile))
+    {
+        return Err(CliFailure::runtime("invalid AWS profile name"));
+    }
+    if args.max_findings == 0 || args.max_findings > 1000 {
+        return Err(CliFailure::runtime(
+            "--max-findings must be between 1 and 1000",
+        ));
+    }
+    Ok(())
+}
+
 fn single_target_label(target: &InputTarget<'_>) -> String {
     match target {
         InputTarget::File(p) => p.to_string_lossy().replace('\\', "/"),
@@ -137,7 +204,19 @@ fn single_target_label(target: &InputTarget<'_>) -> String {
     }
 }
 
-pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFailure> {
+pub fn run_review(
+    args: ReviewArgs,
+    global: &GlobalCliArgs,
+    tokio_rt: &tokio::runtime::Runtime,
+) -> Result<(), CliFailure> {
+    if args.live_aws {
+        validate_live_aws_args(&args)?;
+        if matches!(args.target.resolve()?, BatchInputTarget::Dir(_)) {
+            return Err(CliFailure::runtime(
+                "--live-aws is supported only for a single document",
+            ));
+        }
+    }
     let target = args.target.resolve()?;
     let runtime = composition::build_compute_runtime(global)?;
     let resolved_policy = resolve_governance_policy(
@@ -207,18 +286,51 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
                 }
                 _ => None,
             };
-            let bundle = runtime
-                .read_services()
-                .review_document_with_budget_policy(ReviewDocumentRequest {
-                    doc: &doc,
-                    policy_budget_usd: resolved_policy.policy_budget_usd,
-                    request_budget_usd: args.budget,
-                    waivers: resolved_policy.waivers,
-                    now_epoch_secs: unix_now_secs(),
-                    strict_guardrails: false,
-                    include_not_applicable: args.include_na,
-                })
-                .map_err(|err| CliFailure::from_application_error(&err))?;
+            let review_request = ReviewDocumentRequest {
+                doc: &doc,
+                policy_budget_usd: resolved_policy.policy_budget_usd,
+                request_budget_usd: args.budget,
+                waivers: resolved_policy.waivers,
+                now_epoch_secs: unix_now_secs(),
+                strict_guardrails: false,
+                include_not_applicable: args.include_na,
+            };
+            let read_services = runtime.read_services();
+            let (bundle, live_payload) = if args.live_aws {
+                let sources = parse_live_sources(args.sources.as_deref())?;
+                let live_request = LiveGovernanceScanRequest {
+                    region: args.region.clone(),
+                    profile: args.profile.clone(),
+                    sources,
+                    wa_workload_id: args.wa_workload.clone(),
+                    wa_lens: args.wa_lens.clone(),
+                    max_findings: args.max_findings,
+                };
+                let (live_bundle, _, _) = crate::commands::progress::run_cancellable_async(
+                    tokio_rt,
+                    None,
+                    |cancel| async move {
+                        read_services
+                            .review_document_with_live_governance(
+                                review_request,
+                                live_request,
+                                cancel.as_ref(),
+                            )
+                            .await
+                    },
+                )?;
+                let mut reconciled = live_bundle.offline.clone();
+                reconciled.review = live_bundle.reconciled_review.clone();
+                reconciled.markdown_report = render_review_markdown(&reconciled.review);
+                let live_payload = serde_json::to_value(&live_bundle)
+                    .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                (reconciled, Some(live_payload))
+            } else {
+                let bundle = read_services
+                    .review_document_with_budget_policy(review_request)
+                    .map_err(|err| CliFailure::from_application_error(&err))?;
+                (bundle, None)
+            };
             verify_policy_snapshot_unchanged(&runtime, &resolved_policy.policy_snapshot)?;
 
             let threshold_failed =
@@ -231,8 +343,12 @@ pub fn run_review(args: ReviewArgs, global: &GlobalCliArgs) -> Result<(), CliFai
             let rendered = match args.format {
                 ReviewFormat::Markdown => bundle.markdown_report.clone(),
                 ReviewFormat::Json => {
-                    let val = serde_json::to_value(&bundle)
-                        .map_err(|err| CliFailure::runtime(err.to_string()))?;
+                    let val = if let Some(live) = live_payload.clone() {
+                        serde_json::json!({ "bundle": bundle, "live_governance": live })
+                    } else {
+                        serde_json::to_value(&bundle)
+                            .map_err(|err| CliFailure::runtime(err.to_string()))?
+                    };
                     attach_budget_evaluation_json(val, &bundle.budget_evaluation)?
                 }
                 ReviewFormat::Sarif => {

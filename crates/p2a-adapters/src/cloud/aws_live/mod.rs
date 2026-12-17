@@ -24,6 +24,7 @@ mod extract_services;
 mod family_extended;
 mod family_network;
 mod family_services;
+mod governance;
 mod logs;
 mod pricing;
 mod transport;
@@ -34,6 +35,7 @@ pub use client::{
     aws_percent_encode, classify_aws_http_status, AwsLiveConfig, MAX_HTTP_BODY_BYTES,
 };
 pub use discovery::{AwsLiveDiscoveryAdapter, DISCOVERY_IAM_ACTIONS};
+pub use governance::AwsLiveGovernanceAdapter;
 pub use logs::AwsLiveLogsAdapter;
 pub use pricing::AwsOnlinePricingAdapter;
 

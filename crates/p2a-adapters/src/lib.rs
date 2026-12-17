@@ -33,7 +33,7 @@ pub use iac_sandbox::SandboxedIacCliValidator;
 #[cfg(feature = "aws-live")]
 pub use cloud::{
     resolve_aws_credentials, AwsCredentials, AwsLiveConfig, AwsLiveDiscoveryAdapter,
-    AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
+    AwsLiveGovernanceAdapter, AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
 };
 
 #[cfg(feature = "bedrock")]

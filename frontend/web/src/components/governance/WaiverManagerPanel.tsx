@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import type { GovernanceApiPort } from "../../api/client";
 import type { PolicyWaiver, WorkspaceWaiversResponse } from "../../api/types";
 import { IcoCheck, IcoShield, IcoTrash, IcoX } from "../SvgIcon";
-import { WAIVER_DEFAULTS, type WaiverPresetDraft } from "./promptPreset";
+import { createWaiverDraftFromPolicy, WAIVER_DEFAULTS, type WaiverPresetDraft } from "./promptPreset";
 
 export type WaiverDraft = WaiverPresetDraft;
 
@@ -147,14 +147,7 @@ export const WaiverManagerPanel: React.FC<WaiverManagerPanelProps> = ({
                   data-testid={`waiver-edit-${w.waiver_id}`}
                   onClick={() => {
                     setConfirmed(false);
-                    onSetDraft({
-                      waiver_id: w.waiver_id,
-                      finding_id: w.finding_id,
-                      reason: w.reason,
-                      owner: w.owner,
-                      days: Math.max(1, Math.ceil((w.expires_at_epoch_secs - Date.now() / 1000) / 86400)),
-                      approved_by: w.approved_by
-                    });
+                    onSetDraft(createWaiverDraftFromPolicy(w));
                   }}
                   className="p2a-btn-card p2a-xs"
                 >

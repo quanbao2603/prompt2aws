@@ -320,6 +320,7 @@ pub(crate) fn assemble_shared_app_services(
             watermark: params.repos.watermark,
             cloud_pricing: cloud_ports.pricing,
             cloud_logs: cloud_ports.logs,
+            cloud_governance: cloud_ports.governance,
             secret_reader,
             secret_writer,
             entropy: params.entropy,

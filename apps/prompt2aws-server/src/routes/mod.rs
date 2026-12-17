@@ -35,8 +35,9 @@ use p2a_ports::AtomicCancelFlag;
 
 use crate::dto::ApiError;
 use crate::eca_routes::{
-    create_review_run_handler, import_iac_preview_handler, review_autofix_preview_handler,
-    review_document_handler, validate_document_iac_handler,
+    create_review_run_handler, import_iac_preview_handler, list_aws_workloads_handler,
+    review_autofix_preview_handler, review_document_aws_live_handler, review_document_handler,
+    validate_document_iac_handler,
 };
 use crate::middleware::{host_guard, security_guard};
 use crate::state::{McpBridgeState, ServerState, SessionAuthState};
@@ -249,6 +250,10 @@ fn build_document_routes() -> Router<ServerState> {
         )
         .route("/documents/{id}/review", get(review_document_handler))
         .route(
+            "/documents/{id}/review/aws-live",
+            post(review_document_aws_live_handler),
+        )
+        .route(
             "/documents/{id}/review/runs",
             post(create_review_run_handler),
         )
@@ -300,6 +305,7 @@ fn build_api_routes(session_auth: SessionAuthState) -> Router<ServerState> {
         .route("/session/models/{id}", delete(delete_session_model_handler))
         .route("/discovery/targets", get(discovery_targets_handler))
         .route("/discovery/preview", post(discovery_preview_handler))
+        .route("/governance/aws-workloads", get(list_aws_workloads_handler))
         .route("/mcp-proposals", get(list_workspace_mcp_proposals_handler))
         .route("/mcp/token", get(mcp_token::get_mcp_token_handler))
         .route(

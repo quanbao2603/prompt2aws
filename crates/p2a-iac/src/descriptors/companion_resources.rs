@@ -1,3 +1,4 @@
+use super::static_props::meta;
 use super::{
     AwsResourceDescriptor, AwsResourceKey, IamDefaultActions, ResourceKindClass, BASE_DESCRIPTOR,
 };
@@ -47,10 +48,13 @@ pub(super) const COMPANION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
     AwsResourceDescriptor {
         key: AwsResourceKey::EfsFileSystem,
         catalog_slug: "amazon-efs",
+        catalog_meta: meta("amazon-efs", "service:storage:amazon-efs", "storage"),
         tf_type: "aws_efs_file_system",
         cfn_type: Some("AWS::EFS::FileSystem"),
         slug_patterns: &["efs"],
         slug_match_order: 520,
+        tf_resource_importable: true,
+        cfn_importable: true,
         ..BASE_DESCRIPTOR
     },
     AwsResourceDescriptor {
@@ -295,7 +299,9 @@ pub(super) const COMPANION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
     AwsResourceDescriptor {
         key: AwsResourceKey::ApiGatewayAuthorizer,
         tf_type: "aws_apigatewayv2_authorizer",
+        tf_aliases: &["aws_api_gateway_authorizer"],
         cfn_type: Some("AWS::ApiGatewayV2::Authorizer"),
+        cfn_aliases: &["AWS::ApiGateway::Authorizer"],
         role: ResourceKindClass::CompanionOnly,
         tf_companion_skip: true,
         cfn_companion_skip: true,
@@ -304,7 +310,9 @@ pub(super) const COMPANION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
     AwsResourceDescriptor {
         key: AwsResourceKey::ApiGatewayStage,
         tf_type: "aws_apigatewayv2_stage",
+        tf_aliases: &["aws_api_gateway_stage"],
         cfn_type: Some("AWS::ApiGatewayV2::Stage"),
+        cfn_aliases: &["AWS::ApiGateway::Stage"],
         role: ResourceKindClass::CompanionOnly,
         tf_companion_skip: true,
         cfn_companion_skip: true,
@@ -340,7 +348,11 @@ pub(super) const COMPANION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
     AwsResourceDescriptor {
         key: AwsResourceKey::SecurityGroupRule,
         tf_type: "aws_security_group_rule",
+        tf_aliases: &["aws_vpc_security_group_ingress_rule"],
+        cfn_type: Some("AWS::EC2::SecurityGroupIngress"),
         role: ResourceKindClass::CompanionOnly,
+        tf_companion_skip: true,
+        cfn_companion_skip: true,
         ..BASE_DESCRIPTOR
     },
     AwsResourceDescriptor {

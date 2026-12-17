@@ -348,7 +348,14 @@ impl WellArchitectedRule for S3LifecyclePolicyRule {
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for (_, n) in ctx.all_nodes.iter().filter(|(_, n)| is_s3(n, ctx.catalog)) {
-            let enabled = meta_bool(&n.metadata, &["lifecycle_enabled", "intelligent_tiering"]);
+            let enabled = meta_bool(
+                &n.metadata,
+                &[
+                    "lifecycle_enabled",
+                    "lifecycle_policy",
+                    "intelligent_tiering",
+                ],
+            );
             let has_rule = n.metadata.contains_key("lifecycle_rule")
                 || n.metadata.contains_key("lifecycle_rules")
                 || n.metadata.contains_key("expiration_days");

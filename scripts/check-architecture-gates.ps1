@@ -922,6 +922,97 @@ function Test-SsotRegistryParity {
     return $violations.ToArray()
 }
 
+function Test-WellArchitectedAuthorityParity {
+    param(
+        [string]$RegistrySrc,
+        [string]$AuthoritySrc,
+        [string[]]$RuleImplSources
+    )
+    $violations = New-Object System.Collections.Generic.List[string]
+
+    $regNoComments = Strip-RustCommentsOnly $RegistrySrc
+    $defaultFnMatch = [regex]::Match($regNoComments, '(?s)fn\s+default_aws_rules\s*\([^)]*\)\s*->\s*Self\s*\{(.*?)\n\s*\}')
+    if (-not $defaultFnMatch.Success) {
+        $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): could not locate RuleRegistry::default_aws_rules() in registry.rs")
+        return $violations.ToArray()
+    }
+
+    $registeredStructs = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($defaultFnMatch.Groups[1].Value, '\.with_rule\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)')) {
+        $registeredStructs.Add($m.Groups[1].Value)
+    }
+    if ($registeredStructs.Count -eq 0) {
+        $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): no .with_rule(...) registrations found in RuleRegistry::default_aws_rules()")
+        return $violations.ToArray()
+    }
+
+    $structToRuleId = @{}
+    foreach ($src in $RuleImplSources) {
+        $clean = Strip-RustCommentsOnly $src
+        $implMatches = [regex]::Matches($clean, '(?s)impl\s+WellArchitectedRule\s+for\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{(?:.*?)\bfn\s+id\s*\(\s*&self\s*\)\s*->\s*&''static\s+str\s*\{\s*"([^"]+)"\s*\}')
+        foreach ($im in $implMatches) {
+            $structToRuleId[$im.Groups[1].Value] = $im.Groups[2].Value
+        }
+    }
+
+    $registeredRuleIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($structName in $registeredStructs) {
+        if (-not $structToRuleId.ContainsKey($structName)) {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): registered rule struct '$structName' has no parsable WellArchitectedRule::id() implementation")
+            continue
+        }
+        [void]$registeredRuleIds.Add($structToRuleId[$structName])
+    }
+
+    $authClean = Strip-RustCommentsOnly $AuthoritySrc
+    $authTableMatch = [regex]::Match($authClean, '(?s)BUILTIN_RULE_AUTHORITIES\s*:\s*&\s*\[\s*BuiltinRuleAuthorityEntry\s*\]\s*=\s*&\[(.*?)\];')
+    if (-not $authTableMatch.Success) {
+        $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): missing BUILTIN_RULE_AUTHORITIES table in rules/authority.rs")
+        return $violations.ToArray()
+    }
+
+    $authorityRuleIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $entryRegex = '(?s)auth\s*\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*(?:Some\(\s*"[^"]*"\s*\)|None)\s*,\s*(?:Some\(\s*"[^"]*"\s*\)|None)\s*,\s*"([^"]*)"\s*,\s*[A-Za-z0-9_:]+\s*,?\s*\)'
+    $entryMatches = [regex]::Matches($authTableMatch.Groups[1].Value, $entryRegex)
+    if ($entryMatches.Count -eq 0) {
+        $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): no auth(...) entries parsed in BUILTIN_RULE_AUTHORITIES")
+        return $violations.ToArray()
+    }
+
+    foreach ($em in $entryMatches) {
+        $ruleId = $em.Groups[1].Value.Trim()
+        $waBpId = $em.Groups[2].Value.Trim()
+        $docUrl = $em.Groups[3].Value.Trim()
+
+        if ([string]::IsNullOrWhiteSpace($ruleId)) {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): authority.rs contains an entry with empty rule_id")
+            continue
+        }
+        if (-not $authorityRuleIds.Add($ruleId)) {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): duplicate rule_id '$ruleId' in rules/authority.rs")
+        }
+        if ($waBpId -notmatch '^(?:GEN)?(?:SEC|REL|OPS|PERF|COST|SUS)[0-9]{2}-BP[0-9]{2}$') {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): rule '$ruleId' has malformed Well-Architected best-practice ID '$waBpId'")
+        }
+        if ($docUrl -notmatch '^https://docs\.aws\.amazon\.com/[A-Za-z0-9._~/-]+$') {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): rule '$ruleId' has unsafe/non-canonical aws_doc_url '$docUrl' (expected https://docs.aws.amazon.com/<path> without Markdown delimiters)")
+        }
+    }
+
+    foreach ($regId in $registeredRuleIds) {
+        if (-not $authorityRuleIds.Contains($regId)) {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): registered rule '$regId' is missing from crates/p2a-well-architected/src/rules/authority.rs")
+        }
+    }
+    foreach ($authId in $authorityRuleIds) {
+        if (-not $registeredRuleIds.Contains($authId)) {
+            $violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): orphan entry '$authId' in rules/authority.rs is not registered in registry.rs")
+        }
+    }
+
+    return $violations.ToArray()
+}
+
 function Test-SampleRegistryParity {
     param(
         [string]$RustSampleTemplatesSrc,
@@ -2047,10 +2138,31 @@ try {
         }
     }
 
+    # 11J. Well-Architected authority.rs <-> registry.rs 100% parity & official AWS docs URL guard.
+    $waRegistryPath = "crates/p2a-well-architected/src/rules/registry.rs"
+    $waAuthorityPath = "crates/p2a-well-architected/src/rules/authority.rs"
+    $waRulesDir = "crates/p2a-well-architected/src/rules"
+    foreach ($waReq in @($waRegistryPath, $waAuthorityPath)) {
+        if (-not (Test-Path $waReq)) {
+            $g11Violations.Add("Gate 11 FAILED (WA AUTHORITY PARITY): missing required file '$waReq'")
+        }
+    }
+    if ((Test-Path $waRegistryPath) -and (Test-Path $waAuthorityPath) -and (Test-Path $waRulesDir)) {
+        $waRuleImplSources = @(Get-ChildItem -Path $waRulesDir -Recurse -Filter "*.rs" -File | ForEach-Object {
+            Get-Content -Path $_.FullName -Raw
+        })
+        foreach ($v in (Test-WellArchitectedAuthorityParity `
+            -RegistrySrc (Get-Content -Path $waRegistryPath -Raw) `
+            -AuthoritySrc (Get-Content -Path $waAuthorityPath -Raw) `
+            -RuleImplSources $waRuleImplSources)) {
+            $g11Violations.Add($v)
+        }
+    }
+
     if ($g11Violations.Count -gt 0) {
         throw ("Gate 11 FAILED (CROSS-ENTRYPOINT PARITY / RELEASE TRUTH):`n" + ($g11Violations -join "`n"))
     }
-    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, three-entrypoint Desktop retirement, zero adapter catalog IDs, audit.toml<->Cargo.lock parity, SSOT registries, and risk register verified."
+    Write-Output "PASS [Gate 11/11]: SampleId/SampleDropdown parity, release manifest & SBOM truth, catalog SHA-256, three-entrypoint Desktop retirement, zero adapter catalog IDs, audit.toml<->Cargo.lock parity, SSOT registries, WA authority parity, and risk register verified."
 
     Write-Output "ALL_ARCHITECTURE_GATES_PASSED (11/11)"
 } finally {

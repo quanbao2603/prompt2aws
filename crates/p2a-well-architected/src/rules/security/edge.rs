@@ -15,10 +15,41 @@ use crate::rules::helpers::{
     SingleElementFinding,
 };
 use crate::rules::{
-    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+    has_direct_waf_traffic_edge, AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext,
+    WellArchitectedRule,
 };
 
 pub use super::apigw::ApiGatewayAuthRule;
+
+pub(crate) fn connected_waf_nodes<'a>(
+    page: &'a ArchitecturePage,
+    cf: &Node,
+    by_id: &BTreeMap<&'a str, &'a Node>,
+    catalog: &CatalogRegistry,
+) -> Vec<&'a Node> {
+    page.topology
+        .edges
+        .iter()
+        .filter(|edge| {
+            edge.relation == Some(p2a_schema::EdgeRelation::Traffic)
+                && (edge.from == cf.id || edge.to == cf.id)
+        })
+        .filter_map(|edge| {
+            let peer_id = if edge.from == cf.id {
+                edge.to.as_str()
+            } else {
+                edge.from.as_str()
+            };
+            by_id.get(peer_id).copied()
+        })
+        .filter(|node| is_waf_node(node, catalog))
+        .fold(Vec::new(), |mut nodes, node| {
+            if !nodes.iter().any(|existing: &&Node| existing.id == node.id) {
+                nodes.push(node);
+            }
+            nodes
+        })
+}
 
 fn nodes_by_id_map(page: &ArchitecturePage) -> BTreeMap<&str, &Node> {
     page.topology
@@ -206,30 +237,6 @@ impl WellArchitectedRule for CloudFrontOacRule {
     }
 }
 
-pub(crate) fn connected_waf_nodes<'a>(
-    page: &'a ArchitecturePage,
-    cf: &Node,
-    by_id: &BTreeMap<&'a str, &'a Node>,
-    catalog: &CatalogRegistry,
-) -> Vec<&'a Node> {
-    let mut out = Vec::new();
-    for e in &page.topology.edges {
-        let peer_id = if e.from == cf.id {
-            e.to.as_str()
-        } else if e.to == cf.id {
-            e.from.as_str()
-        } else {
-            continue;
-        };
-        if let Some(peer) = by_id.get(peer_id).copied() {
-            if is_waf_node(peer, catalog) && !out.iter().any(|n: &&Node| n.id == peer.id) {
-                out.push(peer);
-            }
-        }
-    }
-    out
-}
-
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CloudFrontWafRule;
 
@@ -246,7 +253,7 @@ impl WellArchitectedRule for CloudFrontWafRule {
             self.pillar(),
             FindingSeverity::High,
             "CloudFront distributions should attach an AWS WAF WebACL",
-            "CloudFront distributions require an explicit waf_web_acl_id association; a WAF node edge or waf_enabled=true boolean alone does not prove WebACL attachment.",
+            "CloudFront distributions should associate an explicit waf_web_acl_id or connect an AWS WAF node in topology; waf_enabled=true alone without WebACL or WAF topology evidence does not pass.",
             false,
         )
     }
@@ -275,7 +282,6 @@ impl WellArchitectedRule for CloudFrontWafRule {
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
-            let by_id = nodes_by_id_map(page);
             for cf in page
                 .topology
                 .nodes
@@ -286,7 +292,7 @@ impl WellArchitectedRule for CloudFrontWafRule {
                 let raw_acl =
                     meta_str(&cf.metadata, &["waf_web_acl_id", "web_acl_id"]).map(str::trim);
                 let valid_acl = raw_acl.filter(|s| is_real_identifier(s));
-                let has_waf_edge = !connected_waf_nodes(page, cf, &by_id, ctx.catalog).is_empty();
+                let has_waf_topo = has_direct_waf_traffic_edge(page, &cf.id, ctx.catalog);
 
                 if waf_enabled == Some(false) {
                     out.push(
@@ -309,14 +315,7 @@ impl WellArchitectedRule for CloudFrontWafRule {
                     );
                 } else if valid_acl.is_some() {
                     // Valid WebACL association
-                } else if waf_enabled == Some(true) || has_waf_edge || raw_acl.is_some() {
-                    let observed = if raw_acl.is_some() {
-                        raw_acl.unwrap_or_default().to_string()
-                    } else if has_waf_edge {
-                        "WAF edge present without waf_web_acl_id".to_string()
-                    } else {
-                        "waf_enabled=true without waf_web_acl_id".to_string()
-                    };
+                } else if raw_acl.is_some() {
                     out.push(
                         SingleElementFinding {
                             rule_id: self.id(),
@@ -326,10 +325,31 @@ impl WellArchitectedRule for CloudFrontWafRule {
                             confidence: Confidence::High,
                             element_id: &cf.id,
                             title: format!("CloudFront '{}' lacks explicit waf_web_acl_id", cf.label),
-                            rationale: "A WAF node edge or waf_enabled=true flag does not prove a concrete WebACL is attached to the distribution.",
+                            rationale: "Placeholder or disabled waf_web_acl_id values do not prove a concrete WebACL is attached to the distribution.",
                             field: "metadata.waf_web_acl_id",
-                            observed,
+                            observed: raw_acl.unwrap_or_default().to_string(),
                             expected: "concrete waf_web_acl_id",
+                            remediation_step: "Bind waf_web_acl_id from the associated AWS WAF WebACL.",
+                            iac_hint: Some("web_acl_id = aws_wafv2_web_acl.<name>.arn"),
+                        }
+                        .build(ctx.topology_fingerprint),
+                    );
+                } else if has_waf_topo {
+                    // WAF attachment is present via direct edge or parent/sibling topology edge.
+                } else if waf_enabled == Some(true) {
+                    out.push(
+                        SingleElementFinding {
+                            rule_id: self.id(),
+                            pillar: self.pillar(),
+                            severity: FindingSeverity::High,
+                            status: FindingStatus::Open,
+                            confidence: Confidence::High,
+                            element_id: &cf.id,
+                            title: format!("CloudFront '{}' lacks explicit waf_web_acl_id", cf.label),
+                            rationale: "A standalone waf_enabled=true flag without waf_web_acl_id or a connected AWS WAF node does not prove WebACL attachment.",
+                            field: "metadata.waf_web_acl_id",
+                            observed: "waf_enabled=true without waf_web_acl_id".to_string(),
+                            expected: "concrete waf_web_acl_id or connected AWS WAF node",
                             remediation_step: "Bind waf_web_acl_id from the associated AWS WAF WebACL.",
                             iac_hint: Some("web_acl_id = aws_wafv2_web_acl.<name>.arn"),
                         }

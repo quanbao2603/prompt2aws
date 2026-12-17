@@ -6,6 +6,9 @@ import { docUrl, postJson, type JsonTransportPort } from "./transport";
 import type {
   AiProposalDto,
   ArchitectureReviewBundle,
+  AwsWorkloadSummary,
+  LiveGovernanceReviewBundle,
+  LiveGovernanceSource,
   DriftCompareResponse,
   DriftPreviewDiagramResponse,
   DriftSyncApplyRequest,
@@ -23,6 +26,19 @@ export interface GovernanceReviewApiPort {
     docId: string,
     options?: { budget?: number; strict?: boolean }
   ): Promise<{ document_id: string; document_revision: number; bundle: ArchitectureReviewBundle }>;
+  listAwsWorkloads?(options?: { region?: string; profile?: string }): Promise<AwsWorkloadSummary[]>;
+  reviewAwsLive?(docId: string, options: {
+    region?: string;
+    profile?: string;
+    sources?: LiveGovernanceSource[];
+    wa_workload_id?: string;
+    wa_lens?: string;
+    max_findings?: number;
+    budget?: number;
+    strict?: boolean;
+    include_not_applicable?: boolean;
+    page_id?: string;
+  }): Promise<{ document_id: string; document_revision: number; bundle: LiveGovernanceReviewBundle }>;
   previewFindingAutofix(
     docId: string,
     findingId: string,
@@ -67,6 +83,18 @@ export interface GovernanceApiPort
 
 export function createGovernanceApi(transport: JsonTransportPort): GovernanceApiPort {
   return {
+    listAwsWorkloads: async (o) => {
+      const qs = new URLSearchParams();
+      if (o?.region) qs.set("region", o.region);
+      if (o?.profile) qs.set("profile", o.profile);
+      const response = await transport.requestJson<{ workloads?: AwsWorkloadSummary[] }>(
+        `/api/v1/governance/aws-workloads${qs.toString() ? `?${qs}` : ""}`
+      );
+      return response.workloads ?? [];
+    },
+
+    reviewAwsLive: (docId, o) => postJson(transport, docUrl(docId, "/review/aws-live"), o),
+
     getReview(docId, o) {
       const qs = new URLSearchParams();
       if (o?.budget !== undefined && Number.isFinite(o.budget) && o.budget >= 0) qs.set("budget", String(o.budget));

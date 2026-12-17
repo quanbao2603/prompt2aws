@@ -119,6 +119,7 @@ fn build_test_app_services(
         watermark: Some(Arc::clone(&repo) as Arc<dyn p2a_ports::WorkspaceWatermarkPort>),
         cloud_pricing: Some(Arc::new(StubOnlinePricing)),
         cloud_logs: None,
+        cloud_governance: None,
         secret_reader: Arc::new(NoopSecrets),
         secret_writer: Arc::new(NoopSecrets),
         entropy,

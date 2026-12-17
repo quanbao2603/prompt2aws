@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 use crate::descriptors::{by_cfn_type, AwsResourceKey};
 use crate::model_helpers::{is_placeholder_value, sanitize_stable_id};
+use crate::tf_import::posture::{apply_apigw_throttle_values, normalize_apigw_auth_type};
 
 pub(super) fn enrich_cfn_edge_genai_metadata(
     rtype: &str,
@@ -26,7 +27,8 @@ pub(super) fn enrich_cfn_edge_genai_metadata(
             if let Some(name) = props.get("Name").and_then(Value::as_str) {
                 let (safe, _) = redactor.redact_text(name);
                 if !is_placeholder_value(&safe) {
-                    metadata.insert("guardrail_id".to_string(), json!(safe));
+                    metadata.insert("guardrail_id".to_string(), json!(safe.clone()));
+                    metadata.insert("bedrock_guardrail_id".to_string(), json!(safe));
                     metadata.insert("guardrails_enabled".to_string(), json!(true));
                 }
             }
@@ -239,7 +241,11 @@ fn wire_cfn_apigw_auth(
     edge_seen: &mut BTreeSet<(String, String)>,
     redactor: &Redactor,
 ) {
-    let Some(api_lid) = props.get("ApiId").and_then(extract_ref_or_att) else {
+    let Some(api_lid) = props
+        .get("ApiId")
+        .or_else(|| props.get("RestApiId"))
+        .and_then(extract_ref_or_att)
+    else {
         return;
     };
     let Some(api_id) = logical_to_id.get(api_lid).cloned() else {
@@ -247,25 +253,39 @@ fn wire_cfn_apigw_auth(
     };
     let raw_type = props
         .get("AuthorizerType")
+        .or_else(|| props.get("Type"))
         .and_then(Value::as_str)
-        .map(str::to_ascii_uppercase);
+        .and_then(normalize_apigw_auth_type);
     let uri_ref = props.get("AuthorizerUri").and_then(extract_ref_or_att);
     let jwt_cfg = props.get("JwtConfiguration");
     let cog_lid = jwt_cfg
         .and_then(|j| j.get("Issuer"))
-        .and_then(extract_nested_getatt);
+        .and_then(extract_nested_getatt)
+        .or_else(|| {
+            props
+                .get("ProviderARNs")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(extract_ref_or_att)
+        });
 
     let canon = if cog_lid.is_some() {
-        "COGNITO".to_string()
-    } else if raw_type.as_deref() == Some("REQUEST") || uri_ref.is_some() {
-        "LAMBDA".to_string()
+        Some("COGNITO")
+    } else if raw_type == Some("LAMBDA") || uri_ref.is_some() {
+        Some("LAMBDA")
+    } else if let Some(rt) = raw_type {
+        Some(rt)
+    } else if jwt_cfg.is_some() {
+        Some("JWT")
     } else {
-        raw_type.unwrap_or_else(|| "JWT".to_string())
+        None
     };
     if let Some(api_node) = nodes.iter_mut().find(|n| n.id == api_id) {
-        api_node
-            .metadata
-            .insert("authorizer_type".to_string(), json!(canon));
+        if let Some(c) = canon {
+            api_node
+                .metadata
+                .insert("authorizer_type".to_string(), json!(c));
+        }
         if let Some(iss) = jwt_cfg
             .and_then(|j| j.get("Issuer"))
             .and_then(Value::as_str)
@@ -330,22 +350,7 @@ fn wire_cfn_apigw_stage(
     let rate = drs.get("ThrottlingRateLimit").and_then(Value::as_f64);
     let burst = drs.get("ThrottlingBurstLimit").and_then(Value::as_u64);
     if let Some(api_node) = nodes.iter_mut().find(|n| n.id == *api_id) {
-        if let Some(r) = rate.filter(|v| *v > 0.0) {
-            api_node
-                .metadata
-                .insert("throttling_rate_limit".to_string(), json!(r));
-            api_node
-                .metadata
-                .insert("throttling_enabled".to_string(), json!(true));
-        }
-        if let Some(b) = burst.filter(|v| *v > 0) {
-            api_node
-                .metadata
-                .insert("throttling_burst_limit".to_string(), json!(b));
-            api_node
-                .metadata
-                .insert("throttling_enabled".to_string(), json!(true));
-        }
+        apply_apigw_throttle_values(&mut api_node.metadata, rate, burst);
     }
 }
 

@@ -4,7 +4,13 @@
 //! - `ImportIaCPreview` (Terraform HCL, Terraform JSON state/plan, CloudFormation/CDK)
 //! - `CompareArchitectureSources` + bidirectional sync proposals
 
+mod live_reconcile;
 mod preview;
+
+pub use live_reconcile::{
+    reconcile_review, LiveGovernanceMatchConfidence, LiveGovernanceNodeMatch,
+    LiveGovernanceReviewBundle,
+};
 
 use p2a_catalog::CatalogRegistry;
 use p2a_drift::{

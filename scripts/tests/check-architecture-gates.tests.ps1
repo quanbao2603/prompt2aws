@@ -718,6 +718,84 @@ Assert-HasViolation -TestName "Gate11-Negative-CliHelpGroupMissingSubcommand" `
     -Violations @(Test-SsotRegistryParity @ssotCommonArgs -CliMainSrc $cliMissingHelpSrc) `
     -ExpectedPattern "visible CLI subcommand 'new-hidden-feature'.*missing from HELP_COMMAND_GROUPS"
 
+# 6E. Gate 11J: Well-Architected authority.rs <-> registry.rs parity & official AWS docs URL guard
+$waRegOk = @'
+impl RuleRegistry {
+    pub fn default_aws_rules() -> Self {
+        Self::new()
+            .with_rule(S3PublicAccessRule)
+            .with_rule(KmsKeyRotationRule)
+    }
+}
+'@
+$waRuleImplsOk = @(
+@'
+impl WellArchitectedRule for S3PublicAccessRule {
+    fn id(&self) -> &'static str {
+        "SEC-S3-PUBLIC-001"
+    }
+}
+impl WellArchitectedRule for KmsKeyRotationRule {
+    fn id(&self) -> &'static str {
+        "SEC-KMS-ROTATION-001"
+    }
+}
+'@
+)
+$waAuthOk = @'
+pub(crate) const BUILTIN_RULE_AUTHORITIES: &[BuiltinRuleAuthorityEntry] = &[
+    auth(
+        "SEC-S3-PUBLIC-001",
+        "SEC08-BP04",
+        Some("S3.8"),
+        Some("s3-bucket-level-public-access-prohibited"),
+        "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html",
+        CONFIG,
+    ),
+    auth(
+        "SEC-KMS-ROTATION-001",
+        "SEC08-BP01",
+        Some("KMS.4"),
+        Some("cmk-backing-key-rotation-enabled"),
+        "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html",
+        CONFIG,
+    ),
+];
+'@
+Assert-ZeroViolations -TestName "Gate11-Positive-WellArchitectedAuthorityParity" `
+    -Violations @(Test-WellArchitectedAuthorityParity -RegistrySrc $waRegOk -AuthoritySrc $waAuthOk -RuleImplSources $waRuleImplsOk)
+
+$waAuthMissingRule = @'
+pub(crate) const BUILTIN_RULE_AUTHORITIES: &[BuiltinRuleAuthorityEntry] = &[
+    auth(
+        "SEC-S3-PUBLIC-001",
+        "SEC08-BP04",
+        Some("S3.8"),
+        Some("s3-bucket-level-public-access-prohibited"),
+        "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html",
+        CONFIG,
+    ),
+];
+'@
+Assert-HasViolation -TestName "Gate11-Negative-WellArchitectedAuthorityMissingRule" `
+    -Violations @(Test-WellArchitectedAuthorityParity -RegistrySrc $waRegOk -AuthoritySrc $waAuthMissingRule -RuleImplSources $waRuleImplsOk) `
+    -ExpectedPattern "registered rule 'SEC-KMS-ROTATION-001' is missing"
+
+$waAuthBadUrl = $waAuthOk.Replace("https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html", "https://example.com/fake-aws-doc")
+Assert-HasViolation -TestName "Gate11-Negative-WellArchitectedAuthorityInvalidDocUrl" `
+    -Violations @(Test-WellArchitectedAuthorityParity -RegistrySrc $waRegOk -AuthoritySrc $waAuthBadUrl -RuleImplSources $waRuleImplsOk) `
+    -ExpectedPattern "unsafe/non-canonical aws_doc_url 'https://example\.com/fake-aws-doc'"
+
+$waAuthMarkdownUrl = $waAuthOk.Replace("https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html", "https://docs.aws.amazon.com/path/)[click](https://attacker.example")
+Assert-HasViolation -TestName "Gate11-Negative-WellArchitectedAuthorityMarkdownUrl" `
+    -Violations @(Test-WellArchitectedAuthorityParity -RegistrySrc $waRegOk -AuthoritySrc $waAuthMarkdownUrl -RuleImplSources $waRuleImplsOk) `
+    -ExpectedPattern "unsafe/non-canonical aws_doc_url"
+
+$waAuthMalformedId = $waAuthOk.Replace("SEC08-BP04", "made-up-control")
+Assert-HasViolation -TestName "Gate11-Negative-WellArchitectedAuthorityMalformedId" `
+    -Violations @(Test-WellArchitectedAuthorityParity -RegistrySrc $waRegOk -AuthoritySrc $waAuthMalformedId -RuleImplSources $waRuleImplsOk) `
+    -ExpectedPattern "malformed Well-Architected best-practice ID 'made-up-control'"
+
 if ($script:FailedCases.Count -gt 0) {
     throw ("ARCHITECTURE GATE SELF-TESTS FAILED ($($script:FailedCases.Count) failure(s)):`n" + ($script:FailedCases -join "`n"))
 }

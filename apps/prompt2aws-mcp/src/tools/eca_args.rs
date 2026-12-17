@@ -25,6 +25,35 @@ pub struct ReviewArchitectureArgs {
     pub waiver_ids: Option<Vec<String>>,
 }
 
+/// Read-only official AWS governance scan reconciled with a stored architecture document.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewAwsLiveArgs {
+    pub document_id: String,
+    #[serde(default = "default_live_region")]
+    pub region: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Optional source names: `securityhub`, `config`, and `wa_tool`.
+    #[serde(default)]
+    pub sources: Option<Vec<String>>,
+    #[serde(default)]
+    pub wa_workload_id: Option<String>,
+    #[serde(default)]
+    pub wa_lens: Option<String>,
+    #[serde(default)]
+    pub max_findings: Option<usize>,
+    #[serde(default)]
+    pub monthly_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub include_not_applicable: bool,
+    #[serde(default)]
+    pub waiver_ids: Option<Vec<String>>,
+}
+
+fn default_live_region() -> String {
+    "us-east-1".to_string()
+}
+
 /// Strict Security & Cost Guardrails evaluation (read-only).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EvaluateGuardrailsArgs {

@@ -3,54 +3,56 @@
 
 use std::collections::BTreeMap;
 
-use p2a_ports::DiscoveredResource;
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::discovery_extract::{array_at, str_field, values_at, ExtractionAccumulator};
-
-fn push_ext(
-    acc: &mut ExtractionAccumulator<'_>,
-    id: String,
-    arn: Option<String>,
-    kind: &str,
-    cloud_kind: (&str, &str),
-    name: String,
-    region: &str,
-) {
-    acc.push_resource(
-        DiscoveredResource {
-            resource_id: id,
-            arn,
-            resource_kind: kind.to_string(),
-            catalog_entry_id: None,
-            name,
-            region: region.to_string(),
-            vpc_id: None,
-            subnet_id: None,
-            is_public_subnet: None,
-            tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-        }
-        .with_cloud_resource_kind(cloud_kind.0, cloud_kind.1),
-    );
-}
+use super::discovery_extract::{
+    array_at, bool_field, f64_field, insert_bool_attr, insert_str_attr, insert_u64_attr, str_field,
+    u64_field, values_at, ExtractionAccumulator,
+};
 
 pub(super) fn extract_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
-    let items = array_at(val, &[&["items"], &["Items"], &["Apis"]]);
-    for api in items.into_iter().flatten() {
+    for api in array_at(val, &[&["items"], &["Items"], &["Apis"]])
+        .into_iter()
+        .flatten()
+    {
         let Some(id) = str_field(api, &["apiId", "ApiId", "id"]) else {
             continue;
         };
         let name = str_field(api, &["name", "Name"]).unwrap_or(id).to_string();
         let arn = Some(format!("arn:aws:apigateway:{}::/apis/{id}", acc.region));
-        push_ext(
-            acc,
+        let mut attrs = BTreeMap::new();
+        insert_str_attr(
+            &mut attrs,
+            "protocol_type",
+            str_field(api, &["protocolType", "ProtocolType"]),
+        );
+        insert_bool_attr(
+            &mut attrs,
+            "disable_execute_api_endpoint",
+            bool_field(
+                api,
+                &["disableExecuteApiEndpoint", "DisableExecuteApiEndpoint"],
+            ),
+        );
+        insert_str_attr(
+            &mut attrs,
+            "authorizer_type",
+            str_field(api, &["authorizerType", "AuthorizerType"]),
+        );
+        if let Some(rate) = f64_field(api, &["throttlingRateLimit", "ThrottlingRateLimit"]) {
+            attrs.insert("throttling_rate_limit".to_string(), json!(rate));
+        }
+        insert_u64_attr(
+            &mut attrs,
+            "throttling_burst_limit",
+            u64_field(api, &["throttlingBurstLimit", "ThrottlingBurstLimit"]),
+        );
+        acc.push_ext(
             format!("apigw:{id}"),
             arn,
-            "apigateway",
-            ("apigw", "api"),
+            ("apigateway", "apigw", "api"),
             name,
-            acc.region,
+            attrs,
         );
     }
 }
@@ -65,14 +67,21 @@ pub(super) fn extract_rest_apigateway_apis(acc: &mut ExtractionAccumulator<'_>, 
         };
         let name = str_field(api, &["name", "Name"]).unwrap_or(id).to_string();
         let arn = Some(format!("arn:aws:apigateway:{}::/restapis/{id}", acc.region));
-        push_ext(
-            acc,
+        let mut attrs = BTreeMap::new();
+        insert_bool_attr(
+            &mut attrs,
+            "disable_execute_api_endpoint",
+            bool_field(
+                api,
+                &["disableExecuteApiEndpoint", "DisableExecuteApiEndpoint"],
+            ),
+        );
+        acc.push_ext(
             format!("apigw_rest:{id}"),
             arn,
-            "apigateway",
-            ("apigw", "api"),
+            ("apigateway", "apigw", "api"),
             name,
-            acc.region,
+            attrs,
         );
     }
 }
@@ -84,14 +93,12 @@ pub(super) fn extract_cognito_user_pools(acc: &mut ExtractionAccumulator<'_>, va
         };
         let name = str_field(pool, &["Name", "name"]).unwrap_or(id).to_string();
         let arn = Some(format!("arn:aws:cognito-idp:{}::userpool/{id}", acc.region));
-        push_ext(
-            acc,
+        acc.push_ext(
             format!("cognito:{id}"),
             arn,
-            "cognito",
-            ("cognito", "user_pool"),
+            ("cognito", "cognito", "user_pool"),
             name,
-            acc.region,
+            BTreeMap::new(),
         );
     }
 }
@@ -110,15 +117,13 @@ pub(super) fn extract_eventbridge_buses(acc: &mut ExtractionAccumulator<'_>, val
             name
         }
         .to_string();
-        push_ext(
-            acc,
-            id,
-            arn,
-            "eventbridge",
-            ("eventbridge", "bus"),
-            label,
-            acc.region,
+        let mut attrs = BTreeMap::new();
+        insert_str_attr(
+            &mut attrs,
+            "kms_key_id",
+            str_field(bus, &["KmsKeyIdentifier", "kmsKeyIdentifier"]),
         );
+        acc.push_ext(id, arn, ("eventbridge", "eventbridge", "bus"), label, attrs);
     }
 }
 
@@ -136,14 +141,12 @@ pub(super) fn extract_stepfunctions_state_machines(
         let name = str_field(sm, &["name", "Name"])
             .unwrap_or_else(|| arn.rsplit(':').next().unwrap_or(arn))
             .to_string();
-        push_ext(
-            acc,
+        acc.push_ext(
             arn.to_string(),
             Some(arn.to_string()),
-            "stepfunctions",
-            ("sfn", "state_machine"),
+            ("stepfunctions", "sfn", "state_machine"),
             name,
-            acc.region,
+            BTreeMap::new(),
         );
     }
 }
@@ -162,14 +165,22 @@ pub(super) fn extract_appsync_apis(acc: &mut ExtractionAccumulator<'_>, val: &Va
         let name = str_field(api, &["name", "Name"])
             .unwrap_or(if id.is_empty() { &res_id } else { id })
             .to_string();
-        push_ext(
-            acc,
+        let mut attrs = BTreeMap::new();
+        insert_str_attr(
+            &mut attrs,
+            "authorizer_type",
+            str_field(api, &["authenticationType", "AuthenticationType"]),
+        );
+        if let Some(acl) = str_field(api, &["wafWebAclArn", "WafWebAclArn"]) {
+            attrs.insert("waf_web_acl_id".to_string(), json!(acl));
+            attrs.insert("waf_enabled".to_string(), json!(true));
+        }
+        acc.push_ext(
             res_id,
             arn,
-            "appsync",
-            ("appsync", "graphql_api"),
+            ("appsync", "appsync", "graphql_api"),
             name,
-            acc.region,
+            attrs,
         );
     }
 }
@@ -177,14 +188,12 @@ pub(super) fn extract_appsync_apis(acc: &mut ExtractionAccumulator<'_>, val: &Va
 pub(super) fn extract_eks_clusters(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
     for c in array_at(val, &[&["clusters"]]).into_iter().flatten() {
         if let Some(name) = c.as_str().filter(|s| !s.is_empty()) {
-            push_ext(
-                acc,
+            acc.push_ext(
                 format!("eks:{name}"),
                 None,
-                "eks",
-                ("eks", "cluster"),
+                ("eks", "eks", "cluster"),
                 name.to_string(),
-                acc.region,
+                BTreeMap::new(),
             );
         }
     }
@@ -208,14 +217,34 @@ pub(super) fn extract_elasticache_clusters(acc: &mut ExtractionAccumulator<'_>, 
             continue;
         };
         let arn = str_field(cluster, &["ARN"]).map(str::to_string);
-        push_ext(
-            acc,
-            arn.clone().unwrap_or_else(|| format!("elasticache:{id}")),
+        let mut attrs = BTreeMap::new();
+        insert_str_attr(
+            &mut attrs,
+            "instance_type",
+            str_field(cluster, &["CacheNodeType"]),
+        );
+        insert_bool_attr(
+            &mut attrs,
+            "encrypted",
+            bool_field(cluster, &["AtRestEncryptionEnabled"]),
+        );
+        insert_bool_attr(
+            &mut attrs,
+            "tls_enabled",
+            bool_field(cluster, &["TransitEncryptionEnabled"]),
+        );
+        insert_u64_attr(
+            &mut attrs,
+            "node_count",
+            u64_field(cluster, &["NumCacheNodes"]),
+        );
+        let res_id = arn.clone().unwrap_or_else(|| format!("elasticache:{id}"));
+        acc.push_ext(
+            res_id,
             arn,
-            "elasticache",
-            ("elasticache", "cluster"),
+            ("elasticache", "elasticache", "cluster"),
             id.to_string(),
-            acc.region,
+            attrs,
         );
     }
 }
@@ -236,14 +265,13 @@ pub(super) fn extract_route53_hosted_zones(acc: &mut ExtractionAccumulator<'_>, 
             .unwrap_or(id)
             .trim_end_matches('.')
             .to_string();
-        push_ext(
-            acc,
+        acc.push_ext_in_region(
             format!("route53:{id}"),
             Some(format!("arn:aws:route53:::{id}")),
-            "route53",
-            ("route53", "hosted_zone"),
+            ("route53", "route53", "hosted_zone"),
             name,
             "global",
+            BTreeMap::new(),
         );
     }
 }
@@ -256,14 +284,13 @@ pub(super) fn extract_wafv2_web_acls(acc: &mut ExtractionAccumulator<'_>, val: &
             continue;
         }
         let name = str_field(acl, &["Name"]).unwrap_or(id).to_string();
-        push_ext(
-            acc,
-            arn.clone().unwrap_or_else(|| format!("wafv2:{id}")),
+        let res_id = arn.clone().unwrap_or_else(|| format!("wafv2:{id}"));
+        acc.push_ext(
+            res_id,
             arn,
-            "waf",
-            ("wafv2", "web_acl"),
+            ("waf", "wafv2", "web_acl"),
             name,
-            acc.region,
+            BTreeMap::new(),
         );
     }
 }
@@ -275,15 +302,13 @@ pub(super) fn extract_kms_keys(acc: &mut ExtractionAccumulator<'_>, val: &Value)
         if id.is_empty() && arn.is_none() {
             continue;
         }
-        push_ext(
-            acc,
-            arn.clone().unwrap_or_else(|| format!("kms:{id}")),
-            arn,
-            "kms",
-            ("kms", "key"),
-            id.to_string(),
-            acc.region,
-        );
+        let mut attrs = BTreeMap::new();
+        if let Some(rot) = bool_field(key, &["KeyRotationEnabled", "EnableKeyRotation"]) {
+            attrs.insert("key_rotation_enabled".to_string(), json!(rot));
+            attrs.insert("enable_key_rotation".to_string(), json!(rot));
+        }
+        let res_id = arn.clone().unwrap_or_else(|| format!("kms:{id}"));
+        acc.push_ext(res_id, arn, ("kms", "kms", "key"), id.to_string(), attrs);
     }
 }
 
@@ -296,14 +321,19 @@ pub(super) fn extract_secrets_manager_secrets(acc: &mut ExtractionAccumulator<'_
         }
         let id = arn.clone().unwrap_or_else(|| format!("secret:{name}"));
         let label = if name.is_empty() { &id } else { name }.to_string();
-        push_ext(
-            acc,
+        let mut attrs = BTreeMap::new();
+        insert_str_attr(&mut attrs, "kms_key_id", str_field(sec, &["KmsKeyId"]));
+        insert_bool_attr(
+            &mut attrs,
+            "rotation_enabled",
+            bool_field(sec, &["RotationEnabled"]),
+        );
+        acc.push_ext(
             id,
             arn,
-            "secretsmanager",
-            ("secrets_manager", "secret"),
+            ("secretsmanager", "secrets_manager", "secret"),
             label,
-            acc.region,
+            attrs,
         );
     }
 }
@@ -316,15 +346,11 @@ pub(super) fn extract_efs_file_systems(acc: &mut ExtractionAccumulator<'_>, val:
             continue;
         }
         let name = str_field(fs_val, &["Name"]).unwrap_or(id).to_string();
-        push_ext(
-            acc,
-            arn.clone().unwrap_or_else(|| format!("efs:{id}")),
-            arn,
-            "efs",
-            ("efs", "file_system"),
-            name,
-            acc.region,
-        );
+        let mut attrs = BTreeMap::new();
+        insert_bool_attr(&mut attrs, "encrypted", bool_field(fs_val, &["Encrypted"]));
+        insert_str_attr(&mut attrs, "kms_key_id", str_field(fs_val, &["KmsKeyId"]));
+        let res_id = arn.clone().unwrap_or_else(|| format!("efs:{id}"));
+        acc.push_ext(res_id, arn, ("efs", "efs", "file_system"), name, attrs);
     }
 }
 
@@ -337,29 +363,33 @@ pub(super) fn extract_ecr_repositories(acc: &mut ExtractionAccumulator<'_>, val:
         }
         let id = arn.clone().unwrap_or_else(|| format!("ecr:{name}"));
         let label = if name.is_empty() { &id } else { name }.to_string();
-        push_ext(
-            acc,
-            id,
-            arn,
-            "ecr",
-            ("ecr", "repository"),
-            label,
-            acc.region,
-        );
+        let mut attrs = BTreeMap::new();
+        if let Some(enc) = repo.get("encryptionConfiguration") {
+            if str_field(enc, &["encryptionType"]).is_some() {
+                attrs.insert("encrypted".to_string(), json!(true));
+            }
+            insert_str_attr(&mut attrs, "kms_key_id", str_field(enc, &["kmsKey"]));
+        }
+        if let Some(scan) = repo.get("imageScanningConfiguration") {
+            insert_bool_attr(
+                &mut attrs,
+                "scan_on_push",
+                bool_field(scan, &["scanOnPush"]),
+            );
+        }
+        acc.push_ext(id, arn, ("ecr", "ecr", "repository"), label, attrs);
     }
 }
 
 pub(super) fn extract_opensearch_domains(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
     for dom in array_at(val, &[&["DomainNames"]]).into_iter().flatten() {
         if let Some(name) = str_field(dom, &["DomainName"]) {
-            push_ext(
-                acc,
+            acc.push_ext(
                 format!("opensearch:{name}"),
                 None,
-                "opensearch",
-                ("opensearch", "domain"),
+                ("opensearch", "opensearch", "domain"),
                 name.to_string(),
-                acc.region,
+                BTreeMap::new(),
             );
         }
     }

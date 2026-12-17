@@ -1,15 +1,15 @@
 //! Security and Reliability rules added under `CORE-P1-4` (DynamoDB PITR, Edge WAF, KMS rotation).
 
-use std::collections::BTreeSet;
-
 use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    is_alb_or_nlb, is_apigw_node, is_dynamodb, is_kms_key, is_waf_node, meta_bool, meta_str,
-    rule_def, SingleElementFinding,
+    is_alb_or_nlb, is_apigw_node, is_cloudfront_node, is_dynamodb, is_kms_key, is_real_identifier,
+    meta_bool, meta_str, rule_def, SingleElementFinding,
 };
-use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+use crate::rules::{
+    has_direct_waf_traffic_edge, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DynamoDbPitrRule;
@@ -109,51 +109,53 @@ impl WellArchitectedRule for EdgeWafAttachmentRule {
         )
     }
     fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
-        ctx.all_nodes
-            .iter()
-            .any(|(_, n)| is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
+        ctx.all_nodes.iter().any(|(_, n)| {
+            (is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
+                && !is_cloudfront_node(n, ctx.catalog)
+        })
     }
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
         for page in &ctx.canonical.pages {
-            let waf_ids: BTreeSet<&str> = page
-                .topology
-                .nodes
-                .iter()
-                .filter(|n| is_waf_node(n, ctx.catalog))
-                .map(|n| n.id.as_str())
-                .collect();
-            for n in page
-                .topology
-                .nodes
-                .iter()
-                .filter(|n| is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
-            {
+            for n in page.topology.nodes.iter().filter(|n| {
+                (is_apigw_node(n, ctx.catalog) || is_alb_or_nlb(n, ctx.catalog))
+                    && !is_cloudfront_node(n, ctx.catalog)
+            }) {
                 let waf_enabled = meta_bool(&n.metadata, &["waf_enabled"]);
-                let has_acl = meta_str(&n.metadata, &["waf_web_acl_id", "web_acl_id"])
-                    .is_some_and(|s| !s.trim().is_empty());
-                let has_edge = page.topology.edges.iter().any(|e| {
-                    (e.from == n.id && waf_ids.contains(e.to.as_str()))
-                        || (e.to == n.id && waf_ids.contains(e.from.as_str()))
-                });
-                if waf_enabled == Some(true) || has_acl || has_edge {
+                let raw_acl = meta_str(&n.metadata, &["waf_web_acl_id", "web_acl_id"]);
+                let has_acl = raw_acl.is_some_and(is_real_identifier);
+                let has_waf_topo = has_direct_waf_traffic_edge(page, &n.id, ctx.catalog);
+                if waf_enabled != Some(false) && (has_acl || has_waf_topo) {
                     continue;
                 }
-                let (status, severity, conf, obs, suffix) = if waf_enabled == Some(false) {
-                    (
+                let (status, severity, conf, obs, suffix) = match (waf_enabled, raw_acl) {
+                    (Some(false), _) => (
                         FindingStatus::Open,
                         FindingSeverity::Medium,
                         Confidence::High,
-                        "waf_enabled=false",
+                        "waf_enabled=false".to_string(),
                         "disabled",
-                    )
-                } else {
-                    (
+                    ),
+                    (Some(true), _) => (
+                        FindingStatus::Open,
+                        FindingSeverity::Medium,
+                        Confidence::High,
+                        "waf_enabled=true without verified WebACL association".to_string(),
+                        "unverified",
+                    ),
+                    (None, Some(raw)) => (
+                        FindingStatus::Open,
+                        FindingSeverity::Medium,
+                        Confidence::High,
+                        format!("invalid or placeholder WebACL id: {raw}"),
+                        "misconfigured",
+                    ),
+                    (None, None) => (
                         FindingStatus::Unknown,
                         FindingSeverity::Unknown,
                         Confidence::Low,
-                        "<missing>",
+                        "<missing>".to_string(),
                         "unknown",
-                    )
+                    ),
                 };
                 out.push(
                     SingleElementFinding {

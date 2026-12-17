@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 
 use p2a_well_architected::{
-    aggregate_pr_review_summary, format_pr_comment_markdown, render_pr_comment,
-    render_single_review_pr_comment, ArchitectureFinding, ArchitectureReviewReport, Confidence,
-    FindingSeverity, FindingStatus, PillarSummaryStatus, PrReviewDocument, PrReviewEntry,
-    ReviewSummary, WellArchitectedPillar, MAX_PR_COMMENT_BYTES, PILLARS, PR_COMMENT_MARKER,
+    aggregate_pr_review_summary, decide_pillar_status, format_pr_comment_markdown,
+    render_pr_comment, render_single_review_pr_comment, sanitize_markdown_cell, severity_rank,
+    ArchitectureFinding, ArchitectureReviewReport, AwsAuthorityRef, Confidence, EvaluationScope,
+    FindingSeverity, FindingSource, FindingStatus, PillarSummaryStatus, PrReviewDocument,
+    PrReviewEntry, ReviewSummary, WellArchitectedPillar, MAX_PR_COMMENT_BYTES, PILLARS,
+    PR_COMMENT_MARKER,
 };
 
 fn sample_finding(
@@ -34,6 +36,9 @@ fn sample_finding(
         active_waiver_id: (status == FindingStatus::Waived).then(|| "wvr-1".to_string()),
         waiver_note: (status == FindingStatus::Waived).then(|| "approved".to_string()),
         autofix_available: false,
+        source: FindingSource::DesignTimeRule,
+        rule_default_severity: Some(severity),
+        authority: None,
     }
 }
 
@@ -324,4 +329,48 @@ fn multibyte_utf8_overflow_truncates_cleanly_below_4096_bytes() {
         md.len()
     );
     assert!(std::str::from_utf8(md.as_bytes()).is_ok());
+}
+
+#[test]
+fn pillar_status_severity_rank_sanitize_and_authority_badge_contracts() {
+    assert_eq!(PILLARS.len(), 6);
+    assert_eq!(decide_pillar_status(0, 0), PillarSummaryStatus::Pass);
+    assert_eq!(decide_pillar_status(2, 0), PillarSummaryStatus::Warn);
+    assert_eq!(decide_pillar_status(2, 1), PillarSummaryStatus::Blocked);
+    assert_eq!(decide_pillar_status(0, 1), PillarSummaryStatus::Blocked);
+
+    assert_eq!(severity_rank(FindingSeverity::Critical), 0);
+    assert_eq!(severity_rank(FindingSeverity::High), 1);
+    assert_eq!(severity_rank(FindingSeverity::Medium), 2);
+    assert_eq!(severity_rank(FindingSeverity::Low), 3);
+    assert_eq!(severity_rank(FindingSeverity::Info), 4);
+    assert_eq!(severity_rank(FindingSeverity::Unknown), 4);
+
+    let cell = sanitize_markdown_cell("line1\nAKIAIOSFODNN7EXAMPLE|pipe", 80);
+    assert!(!cell.contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(!cell.contains('\n'));
+    assert!(cell.contains("\\|pipe"));
+    assert_eq!(sanitize_markdown_cell("abcdefghij", 7), "abcd...");
+    assert_eq!(sanitize_markdown_cell("abcdef", 2), "ab");
+
+    let mut finding = sample_finding(
+        "fnd_s3",
+        "SEC-S3-PUBLIC-001",
+        WellArchitectedPillar::Security,
+        FindingSeverity::High,
+        FindingStatus::Open,
+        "S3 disables Block Public Access",
+    );
+    finding.authority = Some(AwsAuthorityRef {
+        wa_best_practice_id: "SEC08-BP04".to_string(),
+        security_hub_control_id: Some("S3.8".to_string()),
+        aws_config_rule_id: Some("s3-bucket-level-public-access-prohibited".to_string()),
+        aws_doc_url: "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html".to_string(),
+        evaluation_scope: EvaluationScope::ConfigMetadataRequired,
+    });
+    let report = build_report("doc-auth", vec![finding], 0);
+    let md = render_single_review_pr_comment(&report, "arch.p2a.yaml", Some(10.0), None, false);
+    assert!(md.contains("SEC08-BP04 / S3.8"));
+    assert!(md.contains("https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html"));
+    assert!(md.len() < MAX_PR_COMMENT_BYTES);
 }

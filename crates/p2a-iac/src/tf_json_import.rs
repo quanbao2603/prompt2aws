@@ -21,6 +21,9 @@ use crate::model_helpers::{
     build_imported_container, build_imported_node, build_root_cloud_container, sanitize_stable_id,
     ImportedElementInput,
 };
+use crate::tf_import::json_companions::apply_tf_json_companions;
+use crate::tf_import::json_posture::{enrich_tf_json_resource_posture, is_tf_json_companion};
+use crate::tf_import::posture::evaluate_s3_pab_flags;
 use crate::tf_import::{
     map_terraform_resource_type, IacImportPreview, OpaqueIacResource, TfMapping,
 };
@@ -53,7 +56,7 @@ impl TfJsonImportBuilder {
         }
     }
 
-    fn ingest_resource(&mut self, res: &Value) {
+    fn ingest_resource<'a>(&mut self, res: &'a Value, companions: &mut Vec<&'a Value>) {
         let addr = res
             .get("address")
             .and_then(Value::as_str)
@@ -61,6 +64,10 @@ impl TfJsonImportBuilder {
         let rtype = res.get("type").and_then(Value::as_str).unwrap_or_default();
         let rname = res.get("name").and_then(Value::as_str).unwrap_or(addr);
         if addr.is_empty() || rtype.is_empty() || !self.seen_addresses.insert(addr.to_string()) {
+            return;
+        }
+        if is_tf_json_companion(rtype) {
+            companions.push(res);
             return;
         }
 
@@ -152,9 +159,16 @@ pub fn import_terraform_json(
     }
 
     let mut builder = TfJsonImportBuilder::new(source_id);
+    let mut companions: Vec<&Value> = Vec::new();
     for res in raw_resources {
-        builder.ingest_resource(res);
+        builder.ingest_resource(res, &mut companions);
     }
+    apply_tf_json_companions(
+        &companions,
+        &mut builder.containers,
+        &mut builder.nodes,
+        &builder.redactor,
+    );
 
     let mapped_count = builder.containers.len().saturating_sub(1) + builder.nodes.len();
     let doc = build_tf_json_document(source_id, builder.containers, builder.nodes);
@@ -244,20 +258,26 @@ fn extract_tf_json_metadata(
             ) {
                 metadata.insert(k.clone(), cloned);
             } else if k == "web_acl_id" {
-                metadata.insert("waf_web_acl_id".to_string(), cloned);
+                if let Some(s) = cloned.as_str().filter(|s| !s.trim().is_empty()) {
+                    metadata.insert("waf_web_acl_id".to_string(), json!(s));
+                    metadata.insert("waf_enabled".to_string(), json!(true));
+                }
             } else if k == "origin_access_control_id" {
-                metadata.insert("origin_access_control".to_string(), cloned);
-                metadata.insert("oac_enabled".to_string(), json!(true));
-            } else if k == "block_public_acls" && cloned.as_bool() == Some(true) {
-                let b_pol = vals
-                    .get("block_public_policy")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if b_pol {
-                    metadata.insert("public_access_block".to_string(), json!(true));
+                if let Some(s) = cloned.as_str().filter(|s| !s.trim().is_empty()) {
+                    metadata.insert("origin_access_control".to_string(), json!(s));
+                    metadata.insert("oac_enabled".to_string(), json!(true));
                 }
             }
         }
+        if let Some(pab) = evaluate_s3_pab_flags(
+            vals.get("block_public_acls").and_then(Value::as_bool),
+            vals.get("block_public_policy").and_then(Value::as_bool),
+            vals.get("ignore_public_acls").and_then(Value::as_bool),
+            vals.get("restrict_public_buckets").and_then(Value::as_bool),
+        ) {
+            metadata.insert("public_access_block".to_string(), json!(pab));
+        }
+        enrich_tf_json_resource_posture(rtype, vals, &mut metadata, redactor);
     }
     (metadata, arn_opt, body_hint)
 }

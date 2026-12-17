@@ -9,8 +9,9 @@ use p2a_export::{
 };
 use p2a_schema::parse_yaml;
 use p2a_well_architected::{
-    review_architecture, ArchitectureFinding, ArchitectureReviewReport, Confidence,
-    FindingSeverity, FindingStatus, ReviewOptions, ReviewSummary, WellArchitectedPillar,
+    review_architecture, ArchitectureFinding, ArchitectureReviewReport, AwsAuthorityRef,
+    Confidence, EvaluationScope, FindingSeverity, FindingSource, FindingStatus, ReviewOptions,
+    ReviewSummary, WellArchitectedPillar,
 };
 use serde_json::{json, Value};
 
@@ -49,6 +50,9 @@ fn sample_finding(spec: SampleFindingSpec<'_>) -> ArchitectureFinding {
         active_waiver_id: spec.active_waiver_id.map(str::to_string),
         waiver_note: spec.waiver_note.map(str::to_string),
         autofix_available: true,
+        source: FindingSource::DesignTimeRule,
+        rule_default_severity: Some(spec.severity),
+        authority: None,
     }
 }
 
@@ -214,6 +218,22 @@ fn sarif_schema_rules_logical_locations_redaction_and_suppressions() -> TestResu
     let rendered_str = sarif.to_pretty_json()?;
     assert!(!rendered_str.contains("AKIAIOSFODNN7EXAMPLE"));
 
+    let mut unknown_report = report.clone();
+    unknown_report.findings[0].severity = FindingSeverity::Unknown;
+    unknown_report.findings[0].rule_default_severity = Some(FindingSeverity::High);
+    let unknown_sarif = build_sarif_report(&unknown_report, "doc://doc-sarif-1");
+    let unknown_json: Value = serde_json::from_slice(&unknown_sarif.to_pretty_json_bytes()?)?;
+    let unknown_result = unknown_json["runs"][0]["results"]
+        .as_array()
+        .and_then(|results| {
+            results
+                .iter()
+                .find(|result| result["properties"]["rule_default_severity"] == "high")
+        })
+        .ok_or("missing unknown finding with default severity")?;
+    assert_eq!(unknown_result["level"], "error");
+    assert_eq!(unknown_result["properties"]["severity"], "high");
+
     // Empty `affected_ids` falls back to `architecture-document` logical location.
     assert_eq!(results[2]["kind"], "pass");
     assert_eq!(
@@ -322,5 +342,70 @@ fn golden_review_and_batch_scan_are_deterministic_regardless_of_input_order() ->
         .iter()
         .any(|r| r["ruleId"] == SARIF_BATCH_READ_ERROR_RULE_ID
             && r["properties"]["batch_read_error"] == true));
+
+    // Built-in Well-Architected rules emit verified AWS helpUri and properties.aws_authority.
+    let sarif_rules = run["tool"]["driver"]["rules"]
+        .as_array()
+        .ok_or("rules array")?;
+    let wa_rules: Vec<&Value> = sarif_rules
+        .iter()
+        .filter(|r| r["id"] != SARIF_BATCH_READ_ERROR_RULE_ID)
+        .collect();
+    assert!(!wa_rules.is_empty());
+    for rule in &wa_rules {
+        let help_uri = rule["helpUri"]
+            .as_str()
+            .ok_or("expected helpUri on WA SARIF rule")?;
+        assert!(help_uri.starts_with("https://docs.aws.amazon.com/"));
+        let auth = &rule["properties"]["aws_authority"];
+        assert!(
+            auth["wa_best_practice_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "expected wa_best_practice_id on SARIF rule {}",
+            rule["id"]
+        );
+        assert_eq!(auth["aws_doc_url"].as_str(), Some(help_uri));
+    }
+
+    // Synthetic finding with explicit AwsAuthorityRef preserves FSBP & Config IDs in SARIF rule properties.
+    let mut auth_finding = sample_finding(SampleFindingSpec {
+        finding_id: "fnd_s3_auth",
+        rule_id: "SEC-S3-PUBLIC-001",
+        pillar: WellArchitectedPillar::Security,
+        severity: FindingSeverity::High,
+        status: FindingStatus::Open,
+        affected_ids: vec!["s3_data"],
+        title: "S3 public access disabled",
+        rationale: "Block Public Access is false",
+        active_waiver_id: None,
+        waiver_note: None,
+    });
+    auth_finding.authority = Some(AwsAuthorityRef {
+        wa_best_practice_id: "SEC08-BP04".to_string(),
+        security_hub_control_id: Some("S3.8".to_string()),
+        aws_config_rule_id: Some("s3-bucket-level-public-access-prohibited".to_string()),
+        aws_doc_url: "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html".to_string(),
+        evaluation_scope: EvaluationScope::ConfigMetadataRequired,
+    });
+    let auth_report = sample_report("doc-sarif-auth", vec![auth_finding]);
+    let auth_sarif = build_sarif_report(&auth_report, "doc://doc-sarif-auth").to_json_value()?;
+    let rule0 = &auth_sarif["runs"][0]["tool"]["driver"]["rules"][0];
+    assert_eq!(
+        rule0["helpUri"],
+        "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/protecting-data-at-rest.html"
+    );
+    assert_eq!(
+        rule0["properties"]["aws_authority"]["security_hub_control_id"],
+        "S3.8"
+    );
+    assert_eq!(
+        rule0["properties"]["aws_authority"]["aws_config_rule_id"],
+        "s3-bucket-level-public-access-prohibited"
+    );
+    assert_eq!(
+        rule0["properties"]["aws_authority"]["evaluation_scope"],
+        "config_metadata_required"
+    );
     Ok(())
 }

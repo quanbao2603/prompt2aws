@@ -60,12 +60,18 @@ export default defineConfig({
             norm.includes("ExportDropdown") ||
             norm.includes("SettingsDropdown") ||
             norm.includes("McpTokenModal") ||
-            norm.includes("PropertiesPanel") ||
-            norm.includes("EdgePropertiesForm") ||
-            norm.includes("AnnotationPropertiesForm") ||
             norm.includes("AnnotationAddMenu")
           ) {
             return "canvas-panels";
+          }
+          if (
+            norm.includes("PropertiesPanel") ||
+            norm.includes("EdgePropertiesForm") ||
+            norm.includes("AnnotationPropertiesForm") ||
+            norm.includes("NodePostureSection") ||
+            norm.includes("postureRegistry")
+          ) {
+            return "inspector-panel";
           }
           if (norm.includes("CanvasMiniMap")) return "canvas-minimap";
           if (norm.includes("QuickSearchModal")) return "modal-search";
@@ -114,9 +120,7 @@ export default defineConfig({
           }
           if (
             norm.includes("/src/api/governanceApi") ||
-            norm.includes("FindingsView") ||
-            norm.includes("WaiverManagerPanel") ||
-            norm.includes("DriftView")
+            norm.includes("/src/components/governance/")
           ) {
             return "workbench-governance";
           }

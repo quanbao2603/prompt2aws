@@ -5,6 +5,9 @@ use p2a_application::{
     GovernanceFailOn, ProposalWorkflowFacade, RenderArchitectureRequest, ReviewDocumentRequest,
     SourceComparisonBundle,
 };
+use p2a_ports::{
+    is_valid_aws_profile_name, CancellationCheck, LiveGovernanceScanRequest, LiveGovernanceSource,
+};
 use serde_json::{json, Value};
 
 use crate::handlers::analysis_proposal::resolve_document_or_proposal_target;
@@ -12,7 +15,9 @@ use crate::handlers::documents::open_document_or_not_found;
 use crate::protocol::policy_guard::McpPolicyGuard;
 use crate::protocol::rpc_framing::{unix_now_secs, ToolExecError};
 use crate::protocol::waivers::evaluate_policy_guardrails;
-use crate::tools::{EvaluateGuardrailsArgs, ReviewArchitectureArgs, ValidateArchitectureArgs};
+use crate::tools::{
+    EvaluateGuardrailsArgs, ReviewArchitectureArgs, ReviewAwsLiveArgs, ValidateArchitectureArgs,
+};
 
 /// Narrow dependencies for Well-Architected review and guardrail evaluation (`S4-2`).
 pub(crate) struct ArchitectureReviewDeps<'a> {
@@ -20,6 +25,7 @@ pub(crate) struct ArchitectureReviewDeps<'a> {
     pub proposals: ProposalWorkflowFacade<'a>,
     pub governance_drift: GovernanceDriftFacade<'a>,
     pub policy_guard: &'a McpPolicyGuard,
+    pub cancel: &'a dyn CancellationCheck,
 }
 
 /// Narrow input for diagram-vs-IaC comparison (`S4-2`).
@@ -99,6 +105,92 @@ pub(crate) fn review_architecture(
         "monthly_budget_advisory_mode": budget_eval.monthly_budget_advisory_mode,
         "monthly_budget_enforced": budget_eval.monthly_budget_enforced,
         "bundle": bundle
+    }))
+}
+
+pub(crate) async fn review_aws_live(
+    deps: ArchitectureReviewDeps<'_>,
+    args: ReviewAwsLiveArgs,
+) -> Result<Value, ToolExecError> {
+    let region = args.region.trim();
+    if region.is_empty()
+        || region.len() > 64
+        || !region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(ToolExecError::invalid_input(
+            "INVALID_REGION",
+            "invalid AWS region identifier",
+        ));
+    }
+    if args
+        .profile
+        .as_deref()
+        .is_some_and(|profile| !is_valid_aws_profile_name(profile))
+    {
+        return Err(ToolExecError::invalid_input(
+            "INVALID_PROFILE",
+            "invalid AWS profile name",
+        ));
+    }
+    let max_findings = args.max_findings.unwrap_or(500);
+    if !(1..=1000).contains(&max_findings) {
+        return Err(ToolExecError::invalid_input(
+            "INVALID_MAX_FINDINGS",
+            "max_findings must be between 1 and 1000",
+        ));
+    }
+    let doc = open_document_or_not_found(&deps.queries, &args.document_id)?;
+    let policy = deps.policy_guard.effective_policy();
+    let waivers = deps
+        .policy_guard
+        .resolve_trusted_waivers(doc.document_revision, args.waiver_ids.as_deref())?;
+    let sources = args
+        .sources
+        .unwrap_or_default()
+        .into_iter()
+        .map(|source| match source.trim().to_ascii_lowercase().as_str() {
+            "securityhub" | "security-hub" => Ok(LiveGovernanceSource::SecurityHub),
+            "config" | "aws-config" => Ok(LiveGovernanceSource::AwsConfig),
+            "wa_tool" | "wellarchitected" | "well-architected" => {
+                Ok(LiveGovernanceSource::WellArchitectedTool)
+            }
+            other => Err(ToolExecError::invalid_input(
+                "INVALID_LIVE_SOURCE",
+                format!("unknown live AWS source '{other}'"),
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let bundle = deps
+        .governance_drift
+        .review_document_with_live_governance(
+            ReviewDocumentRequest {
+                doc: &doc,
+                policy_budget_usd: policy.governance_monthly_budget_usd,
+                request_budget_usd: args.monthly_budget_usd,
+                waivers,
+                now_epoch_secs: unix_now_secs(),
+                strict_guardrails: false,
+                include_not_applicable: args.include_not_applicable,
+            },
+            LiveGovernanceScanRequest {
+                region: region.to_string(),
+                profile: args.profile,
+                sources,
+                wa_workload_id: args.wa_workload_id,
+                wa_lens: args.wa_lens,
+                max_findings,
+            },
+            deps.cancel,
+        )
+        .await
+        .map_err(ToolExecError::from_app_err)?;
+    Ok(json!({
+        "document_id": doc.meta.id,
+        "document_revision": doc.document_revision,
+        "region": region,
+        "bundle": bundle,
     }))
 }
 

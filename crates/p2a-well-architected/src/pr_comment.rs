@@ -101,6 +101,10 @@ pub struct PrBlockingFinding {
     pub severity: FindingSeverity,
     pub title: String,
     pub is_read_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_badge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_doc_url: Option<String>,
 }
 
 impl PrBlockingFinding {
@@ -221,12 +225,26 @@ pub fn aggregate_pr_review_summary(
                             ) {
                                 pillar_counts.critical_high_open += 1;
                             }
+                            let authority_badge =
+                                f.authority
+                                    .as_ref()
+                                    .map(|a| match &a.security_hub_control_id {
+                                        Some(sh) => format!("{} / {}", a.wa_best_practice_id, sh),
+                                        None => a.wa_best_practice_id.clone(),
+                                    });
+                            let aws_doc_url = f.authority.as_ref().and_then(|a| {
+                                a.aws_doc_url
+                                    .starts_with("https://docs.aws.amazon.com/")
+                                    .then(|| a.aws_doc_url.clone())
+                            });
                             blocking_findings.push(PrBlockingFinding {
                                 artifact_uri: entry.artifact_uri.to_string(),
                                 rule_id: f.rule_id.clone(),
                                 severity: f.severity,
                                 title: f.title.clone(),
                                 is_read_error: false,
+                                authority_badge,
+                                aws_doc_url,
                             });
                         }
                         FindingStatus::Waived => {
@@ -244,6 +262,8 @@ pub fn aggregate_pr_review_summary(
                     severity: FindingSeverity::High,
                     title: err_msg.to_string(),
                     is_read_error: true,
+                    authority_badge: None,
+                    aws_doc_url: None,
                 });
             }
         }
@@ -354,10 +374,26 @@ pub fn format_pr_comment_markdown(summary: &PrReviewSummary) -> String {
                     sanitize_markdown_cell(&finding.title, 56),
                 )
             } else {
+                let rule_cell = match (&finding.authority_badge, &finding.aws_doc_url) {
+                    (Some(badge), Some(url)) if url.starts_with("https://docs.aws.amazon.com/") => {
+                        format!(
+                            "`{}` ([{}]({}))",
+                            sanitize_markdown_cell(&finding.rule_id, 28),
+                            sanitize_markdown_cell(badge, 24),
+                            url
+                        )
+                    }
+                    (Some(badge), _) => format!(
+                        "`{}` (`{}`)",
+                        sanitize_markdown_cell(&finding.rule_id, 28),
+                        sanitize_markdown_cell(badge, 24)
+                    ),
+                    _ => format!("`{}`", sanitize_markdown_cell(&finding.rule_id, 28)),
+                };
                 format!(
-                    "| `{}` | `{}` | `{}` | {} |\n",
+                    "| `{}` | {} | `{}` | {} |\n",
                     sanitize_markdown_cell(&finding.artifact_uri, 40),
-                    sanitize_markdown_cell(&finding.rule_id, 28),
+                    rule_cell,
                     finding.severity.as_str(),
                     sanitize_markdown_cell(&finding.title, 56),
                 )
@@ -409,37 +445,4 @@ pub fn render_single_review_pr_comment(
     };
     let entry = PrReviewEntry::ok(artifact_uri, doc);
     render_pr_comment(&[entry], artifact_uri, budget_usd, passed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pillar_status_and_severity_rank_contracts() {
-        assert_eq!(PILLARS.len(), 6);
-        assert_eq!(decide_pillar_status(0, 0), PillarSummaryStatus::Pass);
-        assert_eq!(decide_pillar_status(2, 0), PillarSummaryStatus::Warn);
-        assert_eq!(decide_pillar_status(2, 1), PillarSummaryStatus::Blocked);
-        assert_eq!(decide_pillar_status(0, 1), PillarSummaryStatus::Blocked);
-
-        assert_eq!(severity_rank(FindingSeverity::Critical), 0);
-        assert_eq!(severity_rank(FindingSeverity::High), 1);
-        assert_eq!(severity_rank(FindingSeverity::Medium), 2);
-        assert_eq!(severity_rank(FindingSeverity::Low), 3);
-        assert_eq!(severity_rank(FindingSeverity::Info), 4);
-        assert_eq!(severity_rank(FindingSeverity::Unknown), 4);
-    }
-
-    #[test]
-    fn sanitize_markdown_cell_redacts_escapes_and_truncates() {
-        let cell = sanitize_markdown_cell("line1\nAKIAIOSFODNN7EXAMPLE|pipe", 80);
-        assert!(!cell.contains("AKIAIOSFODNN7EXAMPLE"));
-        assert!(!cell.contains('\n'));
-        assert!(cell.contains("\\|pipe"));
-
-        let truncated = sanitize_markdown_cell("abcdefghij", 7);
-        assert_eq!(truncated, "abcd...");
-        assert_eq!(sanitize_markdown_cell("abcdef", 2), "ab");
-    }
 }

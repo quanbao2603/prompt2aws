@@ -9,7 +9,9 @@ mod model;
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_security_core::Redactor;
-use p2a_well_architected::{ArchitectureFinding, ArchitectureReviewReport, FindingStatus};
+use p2a_well_architected::{
+    is_safe_aws_doc_url, ArchitectureFinding, ArchitectureReviewReport, FindingStatus,
+};
 use serde_json::{json, Value};
 
 pub use model::{
@@ -39,6 +41,14 @@ pub fn sanitize_relative_artifact_uri(raw: &str, fallback_filename: &str) -> Str
     }
 }
 
+fn display_severity(finding: &ArchitectureFinding) -> p2a_well_architected::FindingSeverity {
+    if finding.status == FindingStatus::Unknown {
+        finding.rule_default_severity.unwrap_or(finding.severity)
+    } else {
+        finding.severity
+    }
+}
+
 fn append_review_results(
     review: &ArchitectureReviewReport,
     artifact_uri: &str,
@@ -48,18 +58,24 @@ fn append_review_results(
 ) {
     let mut sorted_findings: Vec<&ArchitectureFinding> = review.findings.iter().collect();
     sorted_findings.sort_by(|a, b| {
-        a.severity
-            .cmp(&b.severity)
+        display_severity(a)
+            .cmp(&display_severity(b))
             .then_with(|| a.rule_id.cmp(&b.rule_id))
             .then_with(|| a.finding_id.cmp(&b.finding_id))
     });
 
     for f in sorted_findings {
-        let level = sarif_level(f.severity);
+        let resolved_severity = display_severity(f);
+        let level = sarif_level(resolved_severity);
         let (title_clean, _) = redactor.redact_text(&f.title);
         let (rationale_clean, _) = redactor.redact_text(&f.rationale);
 
-        rules_by_id
+        let help_uri = f
+            .authority
+            .as_ref()
+            .filter(|authority| is_safe_aws_doc_url(&authority.aws_doc_url))
+            .map(|authority| authority.aws_doc_url.clone());
+        let rule_entry = rules_by_id
             .entry(f.rule_id.clone())
             .or_insert_with(|| SarifRule {
                 id: f.rule_id.clone(),
@@ -70,13 +86,21 @@ fn append_review_results(
                 full_description: Some(SarifText {
                     text: rationale_clean.clone(),
                 }),
+                help_uri: help_uri.clone(),
                 default_configuration: SarifDefaultConfiguration { level },
                 properties: SarifRuleProperties {
                     pillar: f.pillar.as_str().to_string(),
-                    severity: f.severity.as_str().to_string(),
+                    severity: resolved_severity.as_str().to_string(),
                     rule_version: Some(f.rule_version.clone()),
+                    aws_authority: f.authority.clone(),
                 },
             });
+        if rule_entry.help_uri.is_none() {
+            rule_entry.help_uri = help_uri;
+        }
+        if rule_entry.properties.aws_authority.is_none() {
+            rule_entry.properties.aws_authority = f.authority.clone();
+        }
 
         let logical_locations: Vec<SarifLogicalLocation> = if f.affected_ids.is_empty() {
             vec![SarifLogicalLocation {
@@ -133,10 +157,14 @@ fn append_review_results(
                 finding_id: Some(f.finding_id.clone()),
                 status: f.status.as_str().to_string(),
                 pillar: Some(f.pillar.as_str().to_string()),
-                severity: f.severity.as_str().to_string(),
+                severity: resolved_severity.as_str().to_string(),
                 autofix_available: Some(f.autofix_available),
                 active_waiver_id: f.active_waiver_id.clone(),
                 batch_read_error: None,
+                rule_default_severity: f
+                    .rule_default_severity
+                    .map(|severity| severity.as_str().to_string()),
+                source: Some(f.source),
             },
             suppressions,
         });
@@ -159,6 +187,7 @@ fn append_read_error_result(
                 text: "Document could not be read or parsed during batch scan".to_string(),
             },
             full_description: None,
+            help_uri: None,
             default_configuration: SarifDefaultConfiguration {
                 level: SarifLevel::Error,
             },
@@ -166,6 +195,7 @@ fn append_read_error_result(
                 pillar: "operational_excellence".to_string(),
                 severity: "high".to_string(),
                 rule_version: None,
+                aws_authority: None,
             },
         });
 
@@ -191,6 +221,8 @@ fn append_read_error_result(
             autofix_available: None,
             active_waiver_id: None,
             batch_read_error: Some(true),
+            rule_default_severity: None,
+            source: None,
         },
         suppressions: Vec::new(),
     });

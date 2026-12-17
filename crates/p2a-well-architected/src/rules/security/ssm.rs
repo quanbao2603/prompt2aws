@@ -11,11 +11,12 @@ use crate::model::{
     Confidence, FindingSeverity, FindingStatus, RuleDefinition, WellArchitectedPillar,
 };
 use crate::rules::helpers::{
-    doc_policy_bool, is_compute_caller, is_ssm_parameter, meta_bool, meta_str, rule_def,
-    SingleElementFinding,
+    doc_policy_bool, is_compute_caller, is_real_identifier, is_ssm_parameter, meta_bool, meta_str,
+    rule_def, SingleElementFinding,
 };
 use crate::rules::{
-    AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule,
+    has_direct_kms_edge, AutoFixEligibilityContext, Pillar, ReviewFinding, RuleEvalContext,
+    WellArchitectedRule,
 };
 
 fn ssm_param_type(node: &Node) -> Option<&str> {
@@ -100,84 +101,93 @@ impl WellArchitectedRule for SsmSecureStringKmsRule {
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (_, n) in ctx
-            .all_nodes
-            .iter()
-            .filter(|(_, n)| is_ssm_parameter(n, ctx.catalog))
-        {
-            let Some(ptype) = ssm_param_type(n) else {
-                out.push(
-                    SingleElementFinding {
-                        rule_id: self.id(),
-                        pillar: self.pillar(),
-                        severity: FindingSeverity::Unknown,
-                        status: FindingStatus::Unknown,
-                        confidence: Confidence::Low,
-                        element_id: &n.id,
-                        title: format!("SSM parameter '{}' type is unspecified", n.label),
-                        rationale: "Cannot verify whether parameter stores secrets as SecureString without metadata.parameter_type.",
-                        field: "metadata.parameter_type",
-                        observed: "<missing>".to_string(),
-                        expected: "SecureString (or explicit String/StringList classification)",
-                        remediation_step: "Record parameter_type (SecureString | String | StringList) in metadata.",
-                        iac_hint: Some("type = \"SecureString\" on aws_ssm_parameter"),
+        for page in &ctx.canonical.pages {
+            for n in page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| is_ssm_parameter(n, ctx.catalog))
+            {
+                let has_kms_edge = has_direct_kms_edge(page, &n.id, ctx.catalog);
+                let Some(ptype) = ssm_param_type(n) else {
+                    let has_kms_key = meta_str(&n.metadata, &["key_id", "kms_key_id"])
+                        .is_some_and(is_real_identifier);
+                    if has_kms_edge || has_kms_key {
+                        continue;
                     }
-                    .build(ctx.topology_fingerprint),
-                );
-                continue;
-            };
-
-            if ptype.eq_ignore_ascii_case("SecureString") {
-                let key_id = meta_str(&n.metadata, &["key_id", "kms_key_id"])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let uses_default_kms = key_id.is_none()
-                    || key_id.is_some_and(|k| k.eq_ignore_ascii_case("alias/aws/ssm"));
-                if uses_default_kms && ssm_requires_cmk(n, ctx) {
                     out.push(
                         SingleElementFinding {
                             rule_id: self.id(),
                             pillar: self.pillar(),
-                            severity: FindingSeverity::Medium,
+                            severity: FindingSeverity::Unknown,
+                            status: FindingStatus::Unknown,
+                            confidence: Confidence::Low,
+                            element_id: &n.id,
+                            title: format!("SSM parameter '{}' type is unspecified", n.label),
+                            rationale: "Cannot verify whether parameter stores secrets as SecureString without metadata.parameter_type.",
+                            field: "metadata.parameter_type",
+                            observed: "<missing>".to_string(),
+                            expected: "SecureString (or explicit String/StringList classification)",
+                            remediation_step: "Record parameter_type (SecureString | String | StringList) in metadata.",
+                            iac_hint: Some("type = \"SecureString\" on aws_ssm_parameter"),
+                        }
+                        .build(ctx.topology_fingerprint),
+                    );
+                    continue;
+                };
+
+                if ptype.eq_ignore_ascii_case("SecureString") {
+                    let key_id = meta_str(&n.metadata, &["key_id", "kms_key_id"])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let uses_default_kms = key_id.is_none()
+                        || key_id.is_some_and(|k| k.eq_ignore_ascii_case("alias/aws/ssm"));
+                    if uses_default_kms && !has_kms_edge && ssm_requires_cmk(n, ctx) {
+                        out.push(
+                            SingleElementFinding {
+                                rule_id: self.id(),
+                                pillar: self.pillar(),
+                                severity: FindingSeverity::Medium,
+                                status: FindingStatus::Open,
+                                confidence: Confidence::High,
+                                element_id: &n.id,
+                                title: format!(
+                                    "SecureString parameter '{}' uses default AWS KMS key (alias/aws/ssm) but policy requires CMK",
+                                    n.label
+                                ),
+                                rationale: "SecureString is KMS-encrypted by default via alias/aws/ssm, but active policy requires a customer-managed KMS key (CMK) for key rotation/access control.",
+                                field: "metadata.key_id",
+                                observed: key_id.unwrap_or("alias/aws/ssm (default)").to_string(),
+                                expected: "Customer Managed Key (CMK) ARN/ID",
+                                remediation_step: "Configure an existing customer-managed KMS key (key_id) and grant caller kms:Decrypt.",
+                                iac_hint: Some("key_id = var.ssm_kms_key_id"),
+                            }
+                            .build(ctx.topology_fingerprint),
+                        );
+                    }
+                } else if ssm_is_sensitive(n) {
+                    out.push(
+                        SingleElementFinding {
+                            rule_id: self.id(),
+                            pillar: self.pillar(),
+                            severity: FindingSeverity::High,
                             status: FindingStatus::Open,
                             confidence: Confidence::High,
                             element_id: &n.id,
                             title: format!(
-                                "SecureString parameter '{}' uses default AWS KMS key (alias/aws/ssm) but policy requires CMK",
-                                n.label
+                                "Sensitive SSM parameter '{}' uses plaintext type '{}'",
+                                n.label, ptype
                             ),
-                            rationale: "SecureString is KMS-encrypted by default via alias/aws/ssm, but active policy requires a customer-managed KMS key (CMK) for key rotation/access control.",
-                            field: "metadata.key_id",
-                            observed: key_id.unwrap_or("alias/aws/ssm (default)").to_string(),
-                            expected: "Customer Managed Key (CMK) ARN/ID",
-                            remediation_step: "Configure an existing customer-managed KMS key (key_id) and grant caller kms:Decrypt.",
-                            iac_hint: Some("key_id = var.ssm_kms_key_id"),
+                            rationale: "Sensitive configuration/secrets stored in SSM Parameter Store must use SecureString KMS encryption rather than plaintext String/StringList.",
+                            field: "metadata.parameter_type",
+                            observed: ptype.to_string(),
+                            expected: "SecureString",
+                            remediation_step: "Use SecureString parameter type (Terraform aws_ssm_parameter or out-of-band provisioning; CFN AWS::SSM::Parameter does not create SecureString).",
+                            iac_hint: Some("type = \"SecureString\""),
                         }
                         .build(ctx.topology_fingerprint),
                     );
                 }
-            } else if ssm_is_sensitive(n) {
-                out.push(
-                    SingleElementFinding {
-                        rule_id: self.id(),
-                        pillar: self.pillar(),
-                        severity: FindingSeverity::High,
-                        status: FindingStatus::Open,
-                        confidence: Confidence::High,
-                        element_id: &n.id,
-                        title: format!(
-                            "Sensitive SSM parameter '{}' uses plaintext type '{}'",
-                            n.label, ptype
-                        ),
-                        rationale: "Sensitive configuration/secrets stored in SSM Parameter Store must use SecureString KMS encryption rather than plaintext String/StringList.",
-                        field: "metadata.parameter_type",
-                        observed: ptype.to_string(),
-                        expected: "SecureString",
-                        remediation_step: "Use SecureString parameter type (Terraform aws_ssm_parameter or out-of-band provisioning; CFN AWS::SSM::Parameter does not create SecureString).",
-                        iac_hint: Some("type = \"SecureString\""),
-                    }
-                    .build(ctx.topology_fingerprint),
-                );
             }
         }
     }

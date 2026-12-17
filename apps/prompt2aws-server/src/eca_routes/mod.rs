@@ -19,7 +19,10 @@ pub use autofix::review_autofix_preview_handler;
 pub use drift::{
     drift_compare_handler, preview_drift_diagram_handler, validate_document_iac_handler,
 };
-pub use review::{create_review_run_handler, review_document_handler, ReviewRouteQuery};
+pub use review::{
+    create_review_run_handler, list_aws_workloads_handler, review_document_aws_live_handler,
+    review_document_handler, ReviewRouteQuery,
+};
 pub use waivers::{
     create_workspace_waiver_handler, delete_workspace_waiver_handler,
     list_workspace_waivers_handler, update_workspace_waiver_handler,

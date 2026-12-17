@@ -1,10 +1,22 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GovernanceApiPort } from "../../api/client";
 import type { ArchitectureFinding, ArchitectureReviewBundle, DriftCompareResponse, FindingAutoFixPreview } from "../../api/types";
 import { DriftWorkbenchView } from "./DriftView";
+import { isSafeAwsDocUrl } from "./FindingCard";
+import {
+  filterFindingsBucket,
+  isOfficialAwsDocUrl,
+  partitionFindings,
+  reconcileFiltersForTab,
+  resolveFindingBadges
+} from "./findingPresentation";
 import { FindingsWorkbenchView } from "./FindingsView";
+
+afterEach(() => {
+  cleanup();
+});
 
 const U10_RULE_IDS = [
   "SEC-BEDROCK-GUARDRAILS-001",
@@ -307,5 +319,216 @@ describe("U10 Governance views", () => {
       });
     }
     expect(screen.getByText(/stale_candidate/i)).toBeTruthy();
+  });
+});
+
+function makeG1Api(findings: ArchitectureFinding[]): GovernanceApiPort {
+  const base = makeApiStub();
+  const openCount = findings.filter((f) => f.status === "open").length;
+  const unknownCount = findings.filter((f) => f.status === "unknown").length;
+  const bundle: ArchitectureReviewBundle = {
+    review: {
+      engine_version: "1.0",
+      ruleset_version: "aws-wa-guardrails/1.2",
+      ruleset_hash: "sha256:g1rules",
+      document_id: "doc_g1",
+      document_revision: 1,
+      topology_fingerprint: "sha256:g1topo",
+      strict_guardrails: false,
+      guardrail_passed: openCount === 0,
+      summary: {
+        total_findings: findings.length,
+        open_count: openCount,
+        unknown_count: unknownCount,
+        waived_count: 0,
+        expired_waivers_count: 0,
+        not_applicable_count: 0,
+        blocking_guardrails: 0,
+        by_severity: {},
+        by_pillar: {}
+      },
+      findings
+    },
+    pricing: {
+      engine_version: "1.0",
+      price_source: "catalog-baseline",
+      effective_date: "2026-12-01",
+      ttl_days: 30,
+      confidence: "medium",
+      currency: "USD",
+      region: "us-east-1",
+      document_id: "doc_g1",
+      document_revision: 1,
+      topology_fingerprint: "sha256:g1topo",
+      line_items: [],
+      totals_by_container: {},
+      total_monthly_usd_min: 10,
+      total_monthly_usd_est: 20,
+      total_monthly_usd_max: 30,
+      unpriced_node_ids: []
+    },
+    markdown_report: "# G1 Review"
+  };
+  return {
+    ...base,
+    getReview: vi.fn().mockResolvedValue({ document_id: "doc_g1", document_revision: 1, bundle })
+  };
+}
+
+describe("Wave G1 Findings UX & AWS Authority Badges", () => {
+  it("splits Actionable vs Verification Checklist, eliminates double UNKNOWN badges, and wires Set Posture", async () => {
+    const actionable: ArchitectureFinding = {
+      ...makeFinding("SEC-S3-PUBLIC-001", 1),
+      finding_id: "f_open",
+      severity: "high",
+      status: "open",
+      affected_ids: ["s3_public"],
+      authority: {
+        wa_best_practice_id: "SEC08-BP01",
+        security_hub_control_id: "S3.8",
+        aws_config_rule_id: "s3-bucket-level-public-access-prohibited",
+        aws_doc_url: "https://docs.aws.amazon.com/wellarchitected/latest/security-pillar/sec_protect_data_at_rest.html",
+        evaluation_scope: "config_metadata_required"
+      }
+    };
+    const unknownWithDefault: ArchitectureFinding = {
+      ...makeFinding("REL-MULTI-AZ-MISSING-001", 2),
+      finding_id: "f_unk_default",
+      severity: "unknown",
+      rule_default_severity: "high",
+      status: "unknown",
+      affected_ids: ["rds_primary"],
+      authority: {
+        wa_best_practice_id: "REL10-BP01",
+        security_hub_control_id: "RDS.5",
+        aws_config_rule_id: "rds-multi-az-support",
+        aws_doc_url: "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation.html",
+        evaluation_scope: "config_metadata_required"
+      }
+    };
+    const unknownBare: ArchitectureFinding = {
+      ...makeFinding("COST-UNKNOWN-PRICING-001", 3),
+      finding_id: "f_unk_bare",
+      severity: "unknown",
+      rule_default_severity: "unknown",
+      status: "unknown",
+      affected_ids: ["custom_node"]
+    };
+
+    const onHighlight = vi.fn();
+    const onJump = vi.fn();
+    render(
+      <FindingsWorkbenchView
+        api={makeG1Api([actionable, unknownWithDefault, unknownBare])}
+        docId="doc_g1"
+        onHighlightAffected={onHighlight}
+        onJumpToCanvas={onJump}
+      />
+    );
+
+    expect(await screen.findByTestId("findings-tab-actionable")).toBeTruthy();
+    expect(screen.getByTestId("findings-tab-actionable").textContent).toContain("(1)");
+    expect(screen.getByTestId("findings-tab-checklist").textContent).toContain("(2)");
+
+    // Default Actionable tab shows open finding + authority pills, hides checklist items
+    expect(screen.getByTestId("finding-card-f_open")).toBeTruthy();
+    expect(screen.queryByTestId("finding-card-f_unk_default")).toBeNull();
+    const authBox = screen.getByTestId("finding-authority-f_open");
+    expect(authBox.textContent).toContain("WA: SEC08-BP01");
+    expect(authBox.textContent).toContain("FSBP: S3.8");
+    expect(authBox.textContent).toContain("Config: s3-bucket-level-public-access-prohibited");
+    const docLink = screen.getByTestId("finding-aws-doc-f_open") as HTMLAnchorElement;
+    expect(docLink.href).toContain("https://docs.aws.amazon.com/");
+    expect(docLink.target).toBe("_blank");
+    expect(docLink.rel).toBe("noopener noreferrer");
+
+    // Switch to Verification Checklist tab
+    fireEvent.click(screen.getByTestId("findings-tab-checklist"));
+    const cardDefault = screen.getByTestId("finding-card-f_unk_default");
+    expect(within(cardDefault).getByTestId("finding-sev-badge-f_unk_default").textContent).toBe("high");
+    expect(within(cardDefault).getByTestId("finding-status-badge-f_unk_default").textContent).toBe("NEEDS CONFIG");
+    expect(cardDefault.textContent).not.toMatch(/unknown\s*unknown/i);
+
+    // Bare unknown finding omits redundant unknown severity pill completely
+    const cardBare = screen.getByTestId("finding-card-f_unk_bare");
+    expect(within(cardBare).queryByTestId("finding-sev-badge-f_unk_bare")).toBeNull();
+    expect(within(cardBare).getByTestId("finding-status-badge-f_unk_bare").textContent).toBe("NEEDS CONFIG");
+
+    // Set Posture button highlights affected node & jumps to canvas
+    fireEvent.click(screen.getByTestId("finding-set-posture-f_unk_default"));
+    expect(onHighlight).toHaveBeenCalledWith(["rds_primary"]);
+    expect(onJump).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows positive empty banner when 0 actionable violations exist and rejects unsafe doc URLs", async () => {
+    expect(isSafeAwsDocUrl("https://docs.aws.amazon.com/s3/")).toBe(true);
+    expect(isOfficialAwsDocUrl("https://docs.aws.amazon.com/s3/")).toBe(true);
+    expect(isSafeAwsDocUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeAwsDocUrl("http://docs.aws.amazon.com/s3/")).toBe(false);
+    expect(isSafeAwsDocUrl("https://evil.example.com/docs.aws.amazon.com/")).toBe(false);
+    expect(isOfficialAwsDocUrl("https://docs.aws.amazon.com@evil.com/s3/")).toBe(false);
+    expect(isOfficialAwsDocUrl("https://docs.aws.amazon.com:8443/s3/")).toBe(false);
+
+    const unknownWithBadUrl: ArchitectureFinding = {
+      ...makeFinding("SEC-ENCRYPTION-MISSING-001", 10),
+      finding_id: "f_xss",
+      severity: "unknown",
+      rule_default_severity: "high",
+      status: "unknown",
+      affected_ids: ["s3_1"],
+      authority: {
+        wa_best_practice_id: "SEC08-BP02",
+        aws_doc_url: "javascript:alert(1)",
+        evaluation_scope: "config_metadata_required"
+      }
+    };
+
+    render(
+      <FindingsWorkbenchView
+        api={makeG1Api([unknownWithBadUrl])}
+        docId="doc_g1"
+        onHighlightAffected={vi.fn()}
+        onJumpToCanvas={vi.fn()}
+      />
+    );
+
+    const emptyBanner = await screen.findByTestId("findings-actionable-empty");
+    expect(emptyBanner.textContent).toContain("No confirmed violations");
+
+    fireEvent.click(screen.getByTestId("switch-to-checklist-btn"));
+    expect(screen.getByTestId("finding-card-f_xss")).toBeTruthy();
+    expect(screen.getByTestId("finding-authority-f_xss").textContent).toContain("WA: SEC08-BP02");
+    expect(screen.queryByTestId("finding-aws-doc-f_xss")).toBeNull();
+    expect(document.querySelectorAll('a[href^="javascript:"]').length).toBe(0);
+
+    // Status filter "unknown" also automatically shows checklist when on actionable tab
+    fireEvent.click(screen.getByTestId("findings-tab-actionable"));
+    expect(screen.getByTestId("findings-actionable-empty")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("findings-filter-status"), { target: { value: "unknown" } });
+    expect(screen.getByTestId("finding-card-f_xss")).toBeTruthy();
+  });
+
+  it("partitions, filters, and resolves finding badges purely without double UNKNOWN", () => {
+    const openF = makeFinding("SEC-APIGW-AUTH-001", 1);
+    const unkF: ArchitectureFinding = {
+      ...makeFinding("REL-MULTI-AZ-MISSING-001", 2),
+      severity: "unknown",
+      rule_default_severity: "unknown",
+      status: "unknown"
+    };
+    const { actionable, checklist, pillars } = partitionFindings([openF, unkF]);
+    expect(actionable).toHaveLength(1);
+    expect(checklist).toHaveLength(1);
+    expect(pillars).toEqual(["security", "reliability"]);
+    expect(reconcileFiltersForTab("actionable", "unknown", "unknown")).toEqual({
+      statusFilter: "all",
+      sevFilter: "all"
+    });
+    expect(
+      filterFindingsBucket(checklist, { severity: "all", pillar: "reliability", status: "all", autofixOnly: false })
+    ).toHaveLength(1);
+    const badges = resolveFindingBadges(unkF);
+    expect(badges.severityLabel).toBeNull();
+    expect(badges.statusLabel).toBe("NEEDS CONFIG");
   });
 });

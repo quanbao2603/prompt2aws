@@ -4,21 +4,22 @@ pub use super::eca_args::{
     CompareSourcesArgs, CompareWorkspaceDriftArgs, EvaluateGuardrailsArgs, GetDriftReportArgs,
     ImportCloudFormationPreviewArgs, ImportIacPreviewArgs, ListWorkspaceIacFilesArgs,
     PreviewFindingAutofixArgs, ProposeDiagramToIacArgs, ProposeIacToDiagramArgs,
-    ReviewArchitectureArgs, ValidateIacArgs,
+    ReviewArchitectureArgs, ReviewAwsLiveArgs, ValidateIacArgs,
 };
 use super::output_schemas::{
     CompareSourcesOutput, CompareWorkspaceDriftOutput, EvaluateGuardrailsOutput,
     GetDriftReportOutput, IacImportPreviewOutput, ListWorkspaceIacFilesOutput,
     PreviewFindingAutofixOutput, ProposeDiagramToIacOutput, ProposeIacToDiagramOutput,
-    ReviewArchitectureOutput, ValidateIacOutput,
+    ReviewArchitectureOutput, ReviewAwsLiveOutput, ValidateIacOutput,
 };
 use super::profiles::ToolProfile;
 use super::types::{
-    build_tool, McpToolAnnotationsSpec, McpToolEntry, McpToolHandlerFn, RegisteredTool,
-    ToolExecutionPolicy, ToolToolset,
+    build_tool, ActionScope, McpToolAnnotationsSpec, McpToolEntry, McpToolHandlerFn,
+    RegisteredTool, ToolExecutionPolicy, ToolToolset,
 };
 use crate::handlers::{analysis, analysis_proposal, iac_sim, workspace_drift};
 use crate::protocol::mcp_apps::UI_URI_PROPOSAL_DIFF;
+use crate::protocol::tool_router::ToolReplyPayload;
 
 pub(crate) const ECA_TOOL_ENTRIES: &[McpToolEntry] = &[
     build_tool::<ReviewArchitectureArgs>(
@@ -40,6 +41,30 @@ pub(crate) const ECA_TOOL_ENTRIES: &[McpToolEntry] = &[
     )
     .with_output_schema::<ReviewArchitectureOutput>()
     .with_profiles(&[ToolProfile::Reviewer, ToolProfile::Architect]),
+    build_tool::<ReviewAwsLiveArgs>(
+        "p2a_review_aws_live",
+        "Read official AWS Security Hub, Config, and Well-Architected Tool observations and reconcile them with a stored architecture document; never mutates AWS or workspace state.",
+        &[ToolToolset::Eca],
+        ToolExecutionPolicy::NetworkReadOnly,
+        McpToolAnnotationsSpec {
+            title: "Review Live AWS Governance",
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: true,
+        },
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                analysis::review_aws_live(c.architecture_review_deps(), args)
+                    .await
+                    .map(ToolReplyPayload::Json)
+            })
+        }),
+    )
+    .with_output_schema::<ReviewAwsLiveOutput>()
+    .with_profiles(&[ToolProfile::Reviewer, ToolProfile::Architect])
+    .with_scopes(&[ActionScope::NetworkRead]),
     build_tool::<EvaluateGuardrailsArgs>(
         "p2a_evaluate_guardrails",
         "Evaluate strict Security & Cost Guardrails against a stored document and optional monthly USD budget.",

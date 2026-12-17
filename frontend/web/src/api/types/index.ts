@@ -7,6 +7,7 @@ export * from "./document";
 export * from "./layout";
 export * from "./ai";
 export * from "./budget";
+export * from "./governance";
 export * from "./mcp";
 export * from "./waivers";
 export * from "./workbench";

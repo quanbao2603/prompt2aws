@@ -1,6 +1,6 @@
 //! Open/Closed rule registry for AWS Well-Architected & Security/Cost Guardrails.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use p2a_catalog::CatalogRegistry;
 use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
@@ -9,14 +9,13 @@ use sha2::{Digest, Sha256};
 use crate::autofix::{AutoFixContext, AutoFixPlan};
 use crate::error::WellArchitectedError;
 use crate::model::{
-    ArchitectureFinding, ArchitectureReviewReport, Confidence, FindingSeverity, FindingStatus,
-    PolicyWaiver, ReviewOptions, ReviewSummary, RuleDefinition,
+    ArchitectureFinding, ArchitectureReviewReport, FindingSeverity, FindingSource, FindingStatus,
+    ReviewOptions, RuleDefinition,
 };
 use crate::rules::cost::{
     BedrockTokenBudgetRule, BudgetExceededRule, IdleResourceRule, NatGatewayCountRule,
     UnknownPricingRule,
 };
-use crate::rules::helpers::make_finding_id;
 use crate::rules::operational_excellence::{
     AuditLoggingMissingRule, BedrockInvocationLoggingRule, LogRetentionPolicyRule,
 };
@@ -24,6 +23,7 @@ use crate::rules::performance::{
     DynamoDbPitrRule, EdgeWafAttachmentRule, GravitonRightSizingRule, KmsKeyRotationRule,
     S3LifecyclePolicyRule, SyncBottleneckRule, VpcGatewayEndpointRule,
 };
+use crate::rules::post_process::{append_not_applicable, apply_waivers, build_summary};
 use crate::rules::reliability::{
     ApiGatewayThrottlingRule, DatabaseBackupRetentionRule, EcsMultiAzRule, EksMultiAzRule,
     EventBridgeDeliveryRule, LambdaFailureHandlingRule, MultiAzDatabaseRule,
@@ -195,6 +195,16 @@ impl RuleRegistry {
         for rule in &self.rules {
             let before = findings.len();
             rule.evaluate(&ctx, &mut findings);
+            if findings.len() > before {
+                let def = rule.definition();
+                for f in &mut findings[before..] {
+                    f.source = FindingSource::DesignTimeRule;
+                    f.rule_default_severity = Some(def.default_severity);
+                    if f.authority.is_none() {
+                        f.authority = def.authority.clone();
+                    }
+                }
+            }
             if findings.len() > before || rule.is_applicable(&ctx) {
                 triggered_rules.insert(rule.id());
             }
@@ -335,115 +345,4 @@ impl RuleRegistry {
             })
         })
     }
-}
-
-fn append_not_applicable(
-    rules: &[Box<dyn WellArchitectedRule>],
-    triggered_rules: &BTreeSet<&'static str>,
-    doc_id: &str,
-    topo_fp: &str,
-    findings: &mut Vec<ArchitectureFinding>,
-) {
-    for rule in rules {
-        if triggered_rules.contains(rule.id()) {
-            continue;
-        }
-        let def = rule.definition();
-        let affected = vec![doc_id.to_string()];
-        findings.push(ArchitectureFinding {
-            finding_id: make_finding_id(&def.rule_id, &affected),
-            rule_id: def.rule_id,
-            pillar: def.pillar,
-            severity: FindingSeverity::Info,
-            status: FindingStatus::NotApplicable,
-            affected_ids: affected,
-            title: def.title,
-            rationale: "Rule did not match applicable resources in this architecture.".to_string(),
-            evidence: Vec::new(),
-            remediation: Vec::new(),
-            confidence: Confidence::High,
-            source_fingerprint: topo_fp.to_string(),
-            rule_version: def.version,
-            active_waiver_id: None,
-            waiver_note: None,
-            autofix_available: false,
-        });
-    }
-}
-
-fn apply_waivers(findings: &mut [ArchitectureFinding], options: &ReviewOptions) -> usize {
-    let mut expired_waivers_count = 0usize;
-    let waiver_map: BTreeMap<&str, &PolicyWaiver> = options
-        .waivers
-        .iter()
-        .map(|w| (w.finding_id.as_str(), w))
-        .collect();
-    for f in findings {
-        if let Some(w) = waiver_map.get(f.finding_id.as_str()) {
-            if options.now_epoch_secs <= w.expires_at_epoch_secs {
-                f.status = FindingStatus::Waived;
-                f.active_waiver_id = Some(w.waiver_id.clone());
-                f.waiver_note = Some(format!(
-                    "Waived by {} (owner: {}, reason: {}) until {}",
-                    w.approved_by, w.owner, w.reason, w.expires_at_epoch_secs
-                ));
-            } else {
-                expired_waivers_count += 1;
-                if matches!(
-                    f.status,
-                    FindingStatus::Waived | FindingStatus::Acknowledged
-                ) {
-                    f.status = FindingStatus::Open;
-                }
-                f.active_waiver_id = None;
-                f.waiver_note = Some(format!(
-                    "Waiver '{}' expired at {}; finding returned to {}",
-                    w.waiver_id,
-                    w.expires_at_epoch_secs,
-                    f.status.as_str()
-                ));
-            }
-        }
-    }
-    expired_waivers_count
-}
-
-fn build_summary(
-    findings: &[ArchitectureFinding],
-    guardrail_ids: &BTreeSet<String>,
-    expired_waivers_count: usize,
-) -> ReviewSummary {
-    let mut summary = ReviewSummary {
-        total_findings: findings.len(),
-        expired_waivers_count,
-        ..Default::default()
-    };
-    for f in findings {
-        match f.status {
-            FindingStatus::Open => summary.open_count += 1,
-            FindingStatus::Unknown => summary.unknown_count += 1,
-            FindingStatus::Waived => summary.waived_count += 1,
-            FindingStatus::NotApplicable => summary.not_applicable_count += 1,
-            FindingStatus::Acknowledged | FindingStatus::Resolved => {}
-        }
-        *summary
-            .by_severity
-            .entry(f.severity.as_str().to_string())
-            .or_insert(0) += 1;
-        *summary
-            .by_pillar
-            .entry(f.pillar.as_str().to_string())
-            .or_insert(0) += 1;
-
-        if guardrail_ids.contains(&f.rule_id)
-            && matches!(f.status, FindingStatus::Open)
-            && matches!(
-                f.severity,
-                FindingSeverity::Critical | FindingSeverity::High
-            )
-        {
-            summary.blocking_guardrails += 1;
-        }
-    }
-    summary
 }

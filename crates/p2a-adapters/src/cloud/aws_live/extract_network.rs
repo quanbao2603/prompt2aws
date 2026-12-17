@@ -4,9 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::discovery_extract::{array_at, extract_tag_name, str_field, ExtractionAccumulator};
+use super::discovery_extract::{
+    array_at, extract_tag_name, insert_bool_attr, insert_str_attr, insert_u64_attr, str_field,
+    values_at, ExtractionAccumulator,
+};
 
 /// Identifies subnets whose route table contains a `0.0.0.0/0` route targeting an `igw-*` gateway.
 pub(super) fn collect_public_subnets_from_route_tables(val: &Value, out: &mut BTreeSet<String>) {
@@ -54,6 +57,12 @@ pub(super) fn extract_vpcs(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
             continue;
         };
         let name = extract_tag_name(v).unwrap_or_else(|| id.to_string());
+        let mut attributes = BTreeMap::new();
+        insert_str_attr(
+            &mut attributes,
+            "cidr_block",
+            str_field(v, &["CidrBlock", "cidrBlock"]),
+        );
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
             arn: None,
@@ -65,7 +74,7 @@ pub(super) fn extract_vpcs(acc: &mut ExtractionAccumulator<'_>, val: &Value) {
             subnet_id: None,
             is_public_subnet: None,
             tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
+            attributes,
         });
     }
 }
@@ -88,6 +97,17 @@ pub(super) fn extract_subnets(acc: &mut ExtractionAccumulator<'_>, val: &Value) 
             || s.get("MapPublicIpOnLaunch")
                 .or_else(|| s.get("mapPublicIpOnLaunch"))
                 .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+        let mut attributes = BTreeMap::new();
+        insert_str_attr(
+            &mut attributes,
+            "availability_zone",
+            str_field(s, &["AvailabilityZone", "availabilityZone"]),
+        );
+        insert_str_attr(
+            &mut attributes,
+            "cidr_block",
+            str_field(s, &["CidrBlock", "cidrBlock"]),
+        );
         acc.push_resource(DiscoveredResource {
             resource_id: id.to_string(),
             arn: None,
@@ -99,7 +119,7 @@ pub(super) fn extract_subnets(acc: &mut ExtractionAccumulator<'_>, val: &Value) 
             subnet_id: Some(id.to_string()),
             is_public_subnet: Some(is_pub),
             tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
+            attributes,
         });
     }
 }
@@ -200,18 +220,31 @@ pub(super) fn extract_load_balancers(acc: &mut ExtractionAccumulator<'_>, val: &
         let name = str_field(lb, &["LoadBalancerName"])
             .unwrap_or(id)
             .to_string();
-        let subnet_id = array_at(
+        let az_entries = array_at(
             lb,
             &[&["AvailabilityZones", "member"], &["AvailabilityZones"]],
-        )
-        .and_then(|arr| arr.first())
-        .and_then(|az| str_field(az, &["SubnetId"]))
-        .map(str::to_string);
+        );
+        let subnet_id = az_entries
+            .and_then(|arr| arr.first())
+            .and_then(|az| str_field(az, &["SubnetId"]))
+            .map(str::to_string);
         let lb_kind = match str_field(lb, &["Type"]) {
             Some("network") => "nlb",
             Some("application") => "alb",
             _ => "alb",
         };
+        let mut attributes = BTreeMap::new();
+        insert_str_attr(&mut attributes, "scheme", str_field(lb, &["Scheme"]));
+        if let Some(arr) = az_entries {
+            let distinct_azs: BTreeSet<&str> = arr
+                .iter()
+                .filter_map(|az| str_field(az, &["ZoneName"]))
+                .collect();
+            if !distinct_azs.is_empty() {
+                insert_u64_attr(&mut attributes, "az_count", Some(distinct_azs.len() as u64));
+                insert_bool_attr(&mut attributes, "multi_az", Some(distinct_azs.len() >= 2));
+            }
+        }
         acc.push_resource(
             DiscoveredResource {
                 resource_id: id.to_string(),
@@ -224,7 +257,7 @@ pub(super) fn extract_load_balancers(acc: &mut ExtractionAccumulator<'_>, val: &
                 subnet_id,
                 is_public_subnet: None,
                 tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
+                attributes,
             }
             .with_cloud_resource_kind("elb", lb_kind),
         );
@@ -329,6 +362,39 @@ pub(super) fn extract_cloudfront_distributions(acc: &mut ExtractionAccumulator<'
         let name = str_field(dist, &["DomainName", "domainName"])
             .unwrap_or(id)
             .to_string();
+        let mut attributes = BTreeMap::new();
+        if let Some(acl) = str_field(dist, &["WebACLId", "webACLId"]) {
+            attributes.insert("waf_web_acl_id".to_string(), json!(acl));
+            attributes.insert("waf_enabled".to_string(), json!(true));
+        }
+        for origin in values_at(
+            dist,
+            &[
+                &["Origins", "Items", "Origin"],
+                &["Origins", "Items"],
+                &["Origins"],
+            ],
+        ) {
+            if let Some(oac) =
+                str_field(origin, &["OriginAccessControlId", "originAccessControlId"])
+            {
+                attributes.insert("origin_access_control".to_string(), json!(oac));
+                attributes.insert("oac_enabled".to_string(), json!(true));
+                break;
+            }
+        }
+        if let Some(vpp) = dist
+            .get("DefaultCacheBehavior")
+            .and_then(|b| str_field(b, &["ViewerProtocolPolicy", "viewerProtocolPolicy"]))
+        {
+            if vpp.eq_ignore_ascii_case("redirect-to-https")
+                || vpp.eq_ignore_ascii_case("https-only")
+            {
+                attributes.insert("https_only".to_string(), json!(true));
+            } else if vpp.eq_ignore_ascii_case("allow-all") {
+                attributes.insert("https_only".to_string(), json!(false));
+            }
+        }
         acc.push_resource(
             DiscoveredResource {
                 resource_id: format!("cf:{id}"),
@@ -341,7 +407,7 @@ pub(super) fn extract_cloudfront_distributions(acc: &mut ExtractionAccumulator<'
                 subnet_id: None,
                 is_public_subnet: None,
                 tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
+                attributes,
             }
             .with_cloud_resource_kind("cloudfront", "distribution"),
         );

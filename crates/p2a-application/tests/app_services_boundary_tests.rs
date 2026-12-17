@@ -471,6 +471,7 @@ fn build_services(store: Arc<MemStore>) -> Result<AppServices, Box<dyn std::erro
         watermark: None,
         cloud_pricing: None,
         cloud_logs: None,
+        cloud_governance: None,
         secret_reader: Arc::clone(&store) as Arc<dyn SecretReader>,
         secret_writer: store as Arc<dyn SecretWriter>,
         entropy,

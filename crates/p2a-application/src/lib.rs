@@ -83,9 +83,11 @@ pub use facades::{
 };
 pub use governance_report::GovernanceReportService;
 pub use governance_service::{
-    parse_guardrail_policy, ArchitectureGovernanceService, ArchitectureReviewBundle,
-    CompareDiagramIacRequest, FindingAutoFixPreview, FindingAutoFixRequest, PatchGuardrailPreview,
-    PreviewPatchGuardrailsRequest, ReviewDocumentRequest, SourceComparisonBundle,
+    parse_guardrail_policy, reconcile_review, ArchitectureGovernanceService,
+    ArchitectureReviewBundle, CompareDiagramIacRequest, FindingAutoFixPreview,
+    FindingAutoFixRequest, LiveGovernanceMatchConfidence, LiveGovernanceNodeMatch,
+    LiveGovernanceReviewBundle, PatchGuardrailPreview, PreviewPatchGuardrailsRequest,
+    ReviewDocumentRequest, SourceComparisonBundle,
 };
 pub use iac_service::{
     IacImportPreviewBundle, IacService, IacTargetFormat, SandboxHclValidationResult,
@@ -110,7 +112,7 @@ pub use p2a_export::{
 pub use p2a_iac::{HclValidationReport, IacImportPreview, TerraformBundle};
 pub use p2a_simulation::SimulationConfig;
 pub use p2a_validator::ValidatorOptions;
-pub use p2a_well_architected::{AutoFixPlan, PolicyWaiver};
+pub use p2a_well_architected::{render_review_markdown, AutoFixPlan, PolicyWaiver};
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
     compare_pricing_reports, compute_cost_delta, compute_cost_delta_with_options,

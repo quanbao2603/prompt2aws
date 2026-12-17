@@ -3,9 +3,17 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { downloadTextFile } from "../../api/artifactDownload";
 import type { GovernanceApiPort } from "../../api/client";
 import type { ArchitectureReviewBundle, FindingAutoFixPreview, HclValidationReport, WorkspaceWaiversResponse } from "../../api/types";
-import { IcoAlert, IcoCheck, IcoDownload, IcoRefresh, IcoShield, IcoSparkles } from "../SvgIcon";
+import { IcoAlert, IcoCheck, IcoDownload, IcoRefresh, IcoShield } from "../SvgIcon";
 import { BudgetEstimateBanner, EmptyWorkbenchNotice, errMsg, JsonDownloadBtn, OptSel, useWorkbenchTask, WorkbenchError } from "../workbench/WorkbenchShared";
-import { buildFindingAiPatchPrompt, createDefaultWaiverDraft } from "./promptPreset";
+import { FindingCard } from "./FindingCard";
+import {
+  filterFindingsBucket,
+  partitionFindings,
+  reconcileFiltersForTab,
+  resolveEffectiveFindingsTab,
+  type FindingsViewTab
+} from "./findingPresentation";
+import { AwsLiveGovernancePanel } from "./AwsLiveGovernancePanel";
 import { WaiverManagerPanel, type WaiverDraft } from "./WaiverManagerPanel";
 
 const StatCard: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
@@ -31,12 +39,6 @@ export interface FindingsViewProps {
 
 const BUDGET_DEBOUNCE_MS = 300;
 
-function formatCostDelta(delta: number): string {
-  if (!Number.isFinite(delta) || Math.abs(delta) < 0.005) return "$0.00/mo";
-  const sign = delta > 0 ? "+" : "-";
-  return `${sign}$${Math.abs(delta).toFixed(2)}/mo`;
-}
-
 export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   api,
   docId,
@@ -53,6 +55,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   const [budget, setBudget] = useState("");
   const [debouncedBudget, setDebouncedBudget] = useState("");
   const [strict, setStrict] = useState(false);
+  const [viewTab, setViewTab] = useState<FindingsViewTab>("actionable");
   const [sevFilter, setSevFilter] = useState("all");
   const [pillarFilter, setPillarFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -102,17 +105,36 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
   }, [executeReview, debouncedBudget]);
 
   const findings = bundle?.review.findings ?? [];
-  const pillars = useMemo(() => Array.from(new Set(findings.map((f) => f.pillar))), [findings]);
+  const { actionable: actionableFindings, checklist: checklistFindings, pillars } = useMemo(
+    () => partitionFindings(findings),
+    [findings]
+  );
+
+  const effectiveTab = resolveEffectiveFindingsTab(viewTab, statusFilter, sevFilter);
+
+  const handleSelectTab = (tab: FindingsViewTab) => {
+    setViewTab(tab);
+    const next = reconcileFiltersForTab(tab, statusFilter, sevFilter);
+    if (next.statusFilter !== statusFilter) setStatusFilter(next.statusFilter);
+    if (next.sevFilter !== sevFilter) setSevFilter(next.sevFilter);
+  };
+
+  const handleStatusFilterChange = (val: string) => {
+    setStatusFilter(val);
+    if (val === "unknown") setViewTab("checklist");
+    else if (val === "open" || val === "waived") setViewTab("actionable");
+  };
+
+  const activeBucket = effectiveTab === "checklist" ? checklistFindings : actionableFindings;
   const filteredFindings = useMemo(
     () =>
-      findings.filter(
-        (f) =>
-          (sevFilter === "all" || f.severity === sevFilter) &&
-          (pillarFilter === "all" || f.pillar === pillarFilter) &&
-          (statusFilter === "all" || f.status === statusFilter) &&
-          (!autofixOnly || Boolean(f.autofix_available))
-      ),
-    [findings, sevFilter, pillarFilter, statusFilter, autofixOnly]
+      filterFindingsBucket(activeBucket, {
+        severity: sevFilter,
+        pillar: pillarFilter,
+        status: statusFilter,
+        autofixOnly
+      }),
+    [activeBucket, sevFilter, pillarFilter, statusFilter, autofixOnly]
   );
 
   const handlePreviewAutofix = async (findingId: string) => {
@@ -165,6 +187,11 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
       {error ? <WorkbenchError message={error} /> : null}
 
       <div className="p2a-s3 flex-1 overflow-y-auto p-4">
+        <AwsLiveGovernancePanel
+          api={api}
+          docId={docId}
+          onReconciledReview={(nextBundle) => setBundle(nextBundle)}
+        />
         {bundle ? (
           <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -176,7 +203,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
               </StatCard>
               {([
                 ["Open", bundle.review.summary.open_count, "p2a-twarn"],
-                ["Unknown", bundle.review.summary.unknown_count, "p2a-sub"],
+                ["Needs Config", bundle.review.summary.unknown_count, "p2a-sub"],
                 ["Blocking", bundle.review.summary.blocking_guardrails, "p2a-terr"]
               ] as const).map(([l, v, cls]) => (
                 <StatCard key={l} label={l}><div className={`mt-1 text-lg font-bold ${cls}`}>{v}</div></StatCard>
@@ -224,75 +251,83 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
                 <button key={s} type="button" data-testid={`findings-sev-${s}`} onClick={() => setSevFilter(s)} className={sevFilter === s ? "p2a-btn-navy" : "p2a-btn-card"}>{s === "all" ? "All" : s}</button>
               ))}
               <OptSel ariaLabel="Filter Pillar" testId="findings-filter-pillar" value={pillarFilter} onChange={setPillarFilter} options={[["all", "Pillars"], ...pillars.map((p) => [p, p.replace(/_/g, " ")] as const)]} />
-              <OptSel ariaLabel="Filter Status" testId="findings-filter-status" value={statusFilter} onChange={setStatusFilter} options={[["all", "Status"], "open", "unknown", "waived"]} />
+              <OptSel ariaLabel="Filter Status" testId="findings-filter-status" value={statusFilter} onChange={handleStatusFilterChange} options={[["all", "Status"], "open", "unknown", "waived"]} />
               <label className="flex items-center gap-1 px-1.5 p2a-xs p2a-sub">
                 <input type="checkbox" data-testid="findings-filter-autofix" checked={autofixOnly} onChange={(e) => setAutofixOnly(e.target.checked)} />
-                Autofix ({findings.filter((f) => f.autofix_available).length})
+                Autofix ({activeBucket.filter((f) => f.autofix_available).length})
               </label>
             </div>
 
+            <div role="tablist" aria-label="Findings categories" className="flex flex-wrap items-center gap-1.5 border-b p2a-bdr pb-2">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "actionable"}
+                data-testid="findings-tab-actionable"
+                onClick={() => handleSelectTab("actionable")}
+                className={effectiveTab === "actionable" ? "p2a-btn-navy" : "p2a-btn-card"}
+              >
+                Actionable Findings ({actionableFindings.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "checklist"}
+                data-testid="findings-tab-checklist"
+                onClick={() => handleSelectTab("checklist")}
+                className={effectiveTab === "checklist" ? "p2a-btn-navy" : "p2a-btn-card"}
+              >
+                Verification Checklist — Needs Config ({checklistFindings.length})
+              </button>
+            </div>
+
             <div className="p2a-s2">
-              {filteredFindings.map((f, idx) => (
-                <div key={f.finding_id} className="p2a-card rounded border p-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="p2a-s1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="p2a-chip font-mono">{f.rule_id}</span>
-                        <span className="rounded p2a-inf px-1.5 py-0.5 p2a-xs font-semibold uppercase p2a-tinf">{f.pillar.replace(/_/g, " ")}</span>
-                        <span className={`p2a-tag uppercase ${f.severity === "critical" || f.severity === "high" ? "p2a-badge-danger" : f.severity === "unknown" ? "p2a-bdr p2a-bg-ch p2a-sub" : "p2a-btn-accent"}`}>{f.severity}</span>
-                        <span className="p2a-tag p2a-bdr p2a-muted uppercase">{f.status}</span>
-                      </div>
-                      <h3 className="text-xs font-bold">{f.title}</h3>
-                      <p className="p2a-sub text-xs">{f.rationale}</p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {autofixDeltas[f.finding_id] !== undefined ? (
-                        <span data-testid={`autofix-cost-delta-${f.finding_id}`} className="p2a-chip border p2a-bdr px-2 font-mono p2a-sm p2a-txt">
-                          {formatCostDelta(autofixDeltas[f.finding_id])}
-                        </span>
-                      ) : null}
-                      {f.autofix_available ? (
-                        <button type="button" disabled={autofixBusyId === f.finding_id} data-testid={`preview-fix-${f.finding_id}`} onClick={() => void handlePreviewAutofix(f.finding_id)} className="p2a-btn-emerald p2a-sm">
-                          {autofixBusyId === f.finding_id ? "Previewing..." : "Preview Fix"}
-                        </button>
-                      ) : null}
-                      {f.affected_ids.length ? (
-                        <button type="button" onClick={() => { onHighlightAffected(f.affected_ids); onJumpToCanvas(); }} className="p2a-btn-accent p2a-ib shrink-0 px-2 py-1 p2a-sm font-medium hover:opacity-90">
-                          Highlight ({f.affected_ids.length})
-                        </button>
-                      ) : null}
-                      {waiversSnap?.configured ? (
-                        <button
-                          type="button"
-                          data-testid={`finding-waive-btn-${f.finding_id}`}
-                          onClick={() => {
-                            const existing = waiversSnap.waivers.find((w) => w.finding_id === f.finding_id || w.waiver_id === f.active_waiver_id);
-                            setWaiverDraft(existing ? {
-                              waiver_id: existing.waiver_id,
-                              finding_id: existing.finding_id,
-                              reason: existing.reason,
-                              owner: existing.owner,
-                              days: Math.max(1, Math.ceil((existing.expires_at_epoch_secs - Date.now() / 1000) / 86400)),
-                              approved_by: existing.approved_by
-                            } : createDefaultWaiverDraft(f.finding_id));
-                          }}
-                          className="p2a-btn-card p2a-sm"
-                        >
-                          {f.active_waiver_id ? "Edit Waiver" : "Waive"}
-                        </button>
-                      ) : null}
-                      <button type="button" data-testid={`finding-send-ai-btn-${idx}`} onClick={() => onSendFindingToAi?.(buildFindingAiPatchPrompt(f), f.affected_ids)} className="p2a-cbtn">
-                        <IcoSparkles className="h-3 w-3 p2a-aws" /> Send to AI Patch
-                      </button>
+              {effectiveTab === "actionable" && actionableFindings.length === 0 ? (
+                <div data-testid="findings-actionable-empty" className="p2a-badge-success flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <IcoShield className="h-4 w-4 shrink-0" />
+                    <div>
+                      <div className="font-bold">No confirmed violations</div>
+                      <p className="p2a-sm opacity-90">All evaluated architecture rules have zero open violations.</p>
                     </div>
                   </div>
-                  {f.remediation.length ? (
-                    <div className="p2a-sub mt-2 rounded p2a-bg-s px-2 py-1.5 p2a-sm">
-                      <span className="font-semibold">Remediation: </span>{f.remediation.map((r) => r.step).join(" | ")}
-                    </div>
+                  {checklistFindings.length > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="switch-to-checklist-btn"
+                      onClick={() => handleSelectTab("checklist")}
+                      className="p2a-btn-navy p2a-sm"
+                    >
+                      Verification Checklist ({checklistFindings.length})
+                    </button>
                   ) : null}
                 </div>
-              ))}
+              ) : effectiveTab === "checklist" && checklistFindings.length === 0 ? (
+                <div data-testid="findings-checklist-empty" className="p2a-badge-success flex items-center gap-2 rounded border p-3 text-xs">
+                  <IcoCheck className="h-4 w-4 shrink-0" />
+                  <span className="font-semibold">All design-time configuration checks are verified.</span>
+                </div>
+              ) : filteredFindings.length === 0 ? (
+                <div className="p2a-card rounded border p-3 text-xs p2a-muted">
+                  No findings match the active filters.
+                </div>
+              ) : (
+                filteredFindings.map((f, idx) => (
+                  <FindingCard
+                    key={f.finding_id}
+                    finding={f}
+                    idx={idx}
+                    autofixBusy={autofixBusyId === f.finding_id}
+                    autofixDelta={autofixDeltas[f.finding_id]}
+                    waiversSnap={waiversSnap}
+                    onPreviewAutofix={(id) => void handlePreviewAutofix(id)}
+                    onHighlightAffected={onHighlightAffected}
+                    onJumpToCanvas={onJumpToCanvas}
+                    onSetWaiverDraft={setWaiverDraft}
+                    onSendFindingToAi={onSendFindingToAi}
+                  />
+                ))
+              )}
             </div>
           </>
         ) : null}

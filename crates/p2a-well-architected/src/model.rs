@@ -118,6 +118,96 @@ pub enum Confidence {
     Low,
 }
 
+/// Whether a rule can be verified from topology alone or requires AWS configuration metadata.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationScope {
+    TopologyVerifiable,
+    #[default]
+    ConfigMetadataRequired,
+}
+
+impl EvaluationScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::TopologyVerifiable => "topology_verifiable",
+            Self::ConfigMetadataRequired => "config_metadata_required",
+        }
+    }
+}
+
+/// Provenance source that produced an architecture finding.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingSource {
+    #[default]
+    DesignTimeRule,
+    AwsSecurityHub,
+    AwsConfig,
+    AwsWellArchitectedTool,
+}
+
+impl FindingSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DesignTimeRule => "design_time_rule",
+            Self::AwsSecurityHub => "aws_security_hub",
+            Self::AwsConfig => "aws_config",
+            Self::AwsWellArchitectedTool => "aws_well_architected_tool",
+        }
+    }
+}
+
+/// Accepts only canonical HTTPS links on the official AWS documentation host with a safe path.
+pub fn is_safe_aws_doc_url(url: &str) -> bool {
+    const PREFIX: &str = "https://docs.aws.amazon.com/";
+    let Some(path) = url.strip_prefix(PREFIX) else {
+        return false;
+    };
+    !path.is_empty()
+        && path.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'~' | b'-')
+        })
+}
+
+/// Verified official AWS Well-Architected, Security Hub FSBP, and AWS Config authority metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AwsAuthorityRef {
+    pub wa_best_practice_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_hub_control_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_config_rule_id: Option<String>,
+    pub aws_doc_url: String,
+    pub evaluation_scope: EvaluationScope,
+}
+
 /// Concrete machine-inspectable evidence backing a finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindingEvidence {
@@ -159,6 +249,12 @@ pub struct ArchitectureFinding {
     pub waiver_note: Option<String>,
     #[serde(default)]
     pub autofix_available: bool,
+    #[serde(default)]
+    pub source: FindingSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_default_severity: Option<FindingSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AwsAuthorityRef>,
 }
 
 /// Time-bounded policy exception (§3.2). Expired waivers revert findings to `Open` without deletion.
@@ -184,6 +280,8 @@ pub struct RuleDefinition {
     pub title: String,
     pub description: String,
     pub guardrail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<AwsAuthorityRef>,
 }
 
 /// Evaluation options passed to the Well-Architected & guardrail engine.

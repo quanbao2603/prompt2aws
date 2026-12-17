@@ -143,6 +143,7 @@ pub(super) const CORE_FOUNDATION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
             "networking-content-delivery",
         ),
         tf_type: "aws_apigatewayv2_api",
+        tf_aliases: &["aws_api_gateway_rest_api"],
         cfn_type: Some("AWS::ApiGatewayV2::Api"),
         cfn_aliases: &["AWS::ApiGateway::RestApi"],
         slug_exact_aliases: &["apigw"],
@@ -179,6 +180,7 @@ pub(super) const CORE_FOUNDATION_DESCRIPTORS: &[AwsResourceDescriptor] = &[
         slug_patterns: &["aurora"],
         slug_match_order: 40,
         role: ResourceKindClass::Node(NodeKind::Database),
+        tf_resource_importable: true,
         cfn_importable: true,
         cdk_construct: Some(CdkConstructSpec {
             import_clause: "aws_rds as rds",

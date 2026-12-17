@@ -5,6 +5,10 @@ use p2a_security_core::Redactor;
 use serde_json::{json, Value};
 
 use super::builder::ParsedTfResource;
+use super::posture::{
+    apply_apigw_throttle_values, evaluate_s3_pab_flags, normalize_apigw_auth_type,
+};
+use super::posture_companions::find_ref_addr_by_types;
 use crate::descriptors::{addr_is_resource, by_tf_type, AwsResourceKey};
 use crate::model_helpers::{is_placeholder_value, sanitize_stable_id};
 
@@ -84,12 +88,13 @@ pub(super) fn apply_edge_companion_wiring(
                 {
                     let b_acls = extract_hcl_nested_bool(&res.body, "block_public_acls");
                     let b_pol = extract_hcl_nested_bool(&res.body, "block_public_policy");
+                    let ign_acls = extract_hcl_nested_bool(&res.body, "ignore_public_acls");
                     let r_pub = extract_hcl_nested_bool(&res.body, "restrict_public_buckets");
-                    let enabled =
-                        b_acls == Some(true) && b_pol == Some(true) && r_pub.unwrap_or(true);
-                    if let Some(n) = nodes.iter_mut().find(|n| n.id == s3_id) {
-                        n.metadata
-                            .insert("public_access_block".to_string(), json!(enabled));
+                    if let Some(enabled) = evaluate_s3_pab_flags(b_acls, b_pol, ign_acls, r_pub) {
+                        if let Some(n) = nodes.iter_mut().find(|n| n.id == s3_id) {
+                            n.metadata
+                                .insert("public_access_block".to_string(), json!(enabled));
+                        }
                     }
                 }
             }
@@ -210,8 +215,11 @@ fn apply_apigw_authorizer(
     edge_seen: &mut BTreeSet<(String, String)>,
     redactor: &Redactor,
 ) {
-    let Some((_, api_id)) = find_ref_addr(&res.body, addr_to_id, AwsResourceKey::ApiGatewayV2Api)
-    else {
+    let Some((_, api_id)) = find_ref_addr_by_types(
+        &res.body,
+        addr_to_id,
+        &["aws_apigatewayv2_api", "aws_api_gateway_rest_api"],
+    ) else {
         return;
     };
     let cog_peer = find_ref_addr(&res.body, addr_to_id, AwsResourceKey::CognitoUserPool);
@@ -219,20 +227,27 @@ fn apply_apigw_authorizer(
     let raw_type = res
         .attrs
         .get("authorizer_type")
-        .map(|s| s.trim_matches('"').to_ascii_uppercase());
+        .or_else(|| res.attrs.get("type"))
+        .and_then(|s| normalize_apigw_auth_type(s));
     let canon_type = if cog_peer.is_some() {
-        "COGNITO".to_string()
-    } else if raw_type.as_deref() == Some("REQUEST") || lam_peer.is_some() {
-        "LAMBDA".to_string()
+        Some("COGNITO")
+    } else if raw_type == Some("LAMBDA") || lam_peer.is_some() {
+        Some("LAMBDA")
+    } else if let Some(rt) = raw_type {
+        Some(rt)
+    } else if res.body.contains("jwt_configuration") {
+        Some("JWT")
     } else {
-        raw_type.unwrap_or_else(|| "JWT".to_string())
+        None
     };
     let cog_prefix = format!("{}.", AwsResourceKey::CognitoUserPool.tf_type());
     let lam_prefix = format!("{}.", AwsResourceKey::LambdaFunction.tf_type());
     if let Some(api_node) = nodes.iter_mut().find(|n| n.id == api_id) {
-        api_node
-            .metadata
-            .insert("authorizer_type".to_string(), json!(canon_type));
+        if let Some(ct) = canon_type {
+            api_node
+                .metadata
+                .insert("authorizer_type".to_string(), json!(ct));
+        }
         if let Some(iss) = extract_hcl_nested_str(&res.body, "issuer") {
             if !iss.contains(&cog_prefix) {
                 let (safe, _) = redactor.redact_text(&iss);
@@ -283,29 +298,17 @@ fn apply_apigw_stage(
     addr_to_id: &BTreeMap<String, String>,
     nodes: &mut [Node],
 ) {
-    let Some((_, api_id)) = find_ref_addr(&res.body, addr_to_id, AwsResourceKey::ApiGatewayV2Api)
-    else {
+    let Some((_, api_id)) = find_ref_addr_by_types(
+        &res.body,
+        addr_to_id,
+        &["aws_apigatewayv2_api", "aws_api_gateway_rest_api"],
+    ) else {
         return;
     };
     let rate = extract_hcl_nested_f64(&res.body, "throttling_rate_limit");
     let burst = extract_hcl_nested_u64(&res.body, "throttling_burst_limit");
     if let Some(api_node) = nodes.iter_mut().find(|n| n.id == api_id) {
-        if let Some(r) = rate.filter(|v| *v > 0.0) {
-            api_node
-                .metadata
-                .insert("throttling_rate_limit".to_string(), json!(r));
-            api_node
-                .metadata
-                .insert("throttling_enabled".to_string(), json!(true));
-        }
-        if let Some(b) = burst.filter(|v| *v > 0) {
-            api_node
-                .metadata
-                .insert("throttling_burst_limit".to_string(), json!(b));
-            api_node
-                .metadata
-                .insert("throttling_enabled".to_string(), json!(true));
-        }
+        apply_apigw_throttle_values(&mut api_node.metadata, rate, burst);
     }
 }
 
@@ -376,7 +379,7 @@ pub(super) fn extract_hcl_nested_u64(body: &str, key: &str) -> Option<u64> {
     extract_hcl_nested_str(body, key)?.parse::<u64>().ok()
 }
 
-fn extract_hcl_nested_f64(body: &str, key: &str) -> Option<f64> {
+pub(super) fn extract_hcl_nested_f64(body: &str, key: &str) -> Option<f64> {
     extract_hcl_nested_str(body, key)?.parse::<f64>().ok()
 }
 

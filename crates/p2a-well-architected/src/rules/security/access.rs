@@ -202,6 +202,11 @@ impl WellArchitectedRule for PublicDatabaseRule {
             true,
         )
     }
+    fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
+        ctx.all_nodes
+            .iter()
+            .any(|(_, node)| is_rds_or_db(node, ctx.catalog))
+    }
 
     fn supports_autofix(&self) -> bool {
         true
@@ -215,16 +220,16 @@ impl WellArchitectedRule for PublicDatabaseRule {
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
-        for (page_id, n) in ctx
+        for (page_id, node) in ctx
             .all_nodes
             .iter()
-            .filter(|(_, n)| is_rds_or_db(n, ctx.catalog))
+            .filter(|(_, node)| is_rds_or_db(node, ctx.catalog))
         {
-            let cmap = ctx.container_maps.get(*page_id);
-            let in_public =
-                cmap.is_some_and(|m| container_ancestors_public(n.parent.as_deref(), m));
-            let explicit_public = meta_bool(&n.metadata, &["publicly_accessible"]).unwrap_or(false);
-            if in_public || explicit_public {
+            let containers = ctx.container_maps.get(*page_id);
+            let in_public = containers
+                .is_some_and(|map| container_ancestors_public(node.parent.as_deref(), map));
+            let publicly_accessible = meta_bool(&node.metadata, &["publicly_accessible"]);
+            if in_public || publicly_accessible == Some(true) {
                 out.push(
                     SingleElementFinding {
                         rule_id: self.id(),
@@ -232,19 +237,41 @@ impl WellArchitectedRule for PublicDatabaseRule {
                         severity: FindingSeverity::Critical,
                         status: FindingStatus::Open,
                         confidence: Confidence::High,
-                        element_id: &n.id,
+                        element_id: &node.id,
                         title: format!(
                             "Database '{}' is placed in a public subnet or publicly accessible",
-                            n.label
+                            node.label
                         ),
                         rationale: "Exposing databases directly to public subnets creates severe unauthorized access risk.",
                         field: "parent / metadata.publicly_accessible",
                         observed: format!(
-                            "in_public_subnet={in_public}, publicly_accessible={explicit_public}"
+                            "in_public_subnet={in_public}, publicly_accessible={}",
+                            publicly_accessible
+                                .map(|value| value.to_string())
+                                .unwrap_or_else(|| "<missing>".to_string())
                         ),
                         expected: "private_subnet and publicly_accessible=false",
                         remediation_step: "Move database into a private_subnet container and set publicly_accessible = false.",
                         iac_hint: Some("publicly_accessible = false; db_subnet_group_name = private subnets"),
+                    }
+                    .build(ctx.topology_fingerprint),
+                );
+            } else if publicly_accessible.is_none() {
+                out.push(
+                    SingleElementFinding {
+                        rule_id: self.id(),
+                        pillar: self.pillar(),
+                        severity: FindingSeverity::Unknown,
+                        status: FindingStatus::Unknown,
+                        confidence: Confidence::Low,
+                        element_id: &node.id,
+                        title: format!("Database '{}' public access is unverified", node.label),
+                        rationale: "A private subnet placement alone does not prove the database PubliclyAccessible configuration is disabled.",
+                        field: "metadata.publicly_accessible",
+                        observed: "<missing>".to_string(),
+                        expected: "explicit false from IaC or AWS configuration",
+                        remediation_step: "Import IaC/AWS configuration or explicitly record publicly_accessible=false.",
+                        iac_hint: Some("publicly_accessible = false"),
                     }
                     .build(ctx.topology_fingerprint),
                 );

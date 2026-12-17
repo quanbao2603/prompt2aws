@@ -11,12 +11,12 @@ use std::sync::Arc;
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, CatalogArchiveSyncPort, ChatHistoryRepository,
-    CloudDiscoveryFactoryPort, CloudLogsPort, CloudPricingPort, DocumentReadPort,
-    DocumentWritePort, DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort,
-    HistoryCursorPort, PolicyPort, ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore,
-    SecretReader, SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader,
-    WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
-    WorkspaceWatermarkPort,
+    CloudDiscoveryFactoryPort, CloudGovernancePort, CloudLogsPort, CloudPricingPort,
+    DocumentReadPort, DocumentWritePort, DriftIntentRepository, EndpointUrlValidatorPort,
+    EntropySourcePort, HistoryCursorPort, PolicyPort, ProposalLifecyclePort, ProposalQueryPort,
+    RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort,
+    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort,
+    WorkspaceWaiverPort, WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 
@@ -69,6 +69,7 @@ pub struct AppServices {
     pub(crate) policy: Arc<dyn PolicyPort>,
     pub(crate) approval_verifier: Arc<dyn ApprovalTokenVerifierPort>,
     pub(crate) cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
+    pub(crate) cloud_governance: Option<Arc<dyn CloudGovernancePort>>,
     pub(crate) aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
     pub(crate) workspace_iac_reader: Arc<dyn WorkspaceIacReader>,
     pub(crate) workspace_iac_writer: Arc<dyn WorkspaceIacWriter>,
@@ -136,6 +137,7 @@ impl AppServices {
             policy: ports.policy,
             approval_verifier: ports.approval_verifier,
             cloud_discovery_factory: ports.cloud_discovery_factory,
+            cloud_governance: ports.cloud_governance,
             aws_profiles: ports.aws_profiles,
             workspace_iac_reader: ports.workspace_iac_reader,
             workspace_iac_writer: ports.workspace_iac_writer,
@@ -241,6 +243,9 @@ impl AppServices {
             cloud_discovery_factory: overrides
                 .cloud_discovery_factory
                 .unwrap_or_else(|| Arc::clone(&self.cloud_discovery_factory)),
+            cloud_governance: overrides
+                .cloud_governance
+                .unwrap_or_else(|| self.cloud_governance.clone()),
             aws_profiles: overrides
                 .aws_profiles
                 .unwrap_or_else(|| Arc::clone(&self.aws_profiles)),

@@ -54,15 +54,29 @@ fn apply_event_target(
         let (safe_arn, _) = redactor.redact_text(arn.trim_matches('"'));
         target_entry.insert("arn".to_string(), json!(safe_arn));
     }
-    if let Some(rp) = extract_nested_retry_policy(&res.body) {
-        target_entry.insert("retry_policy".to_string(), rp);
+    let retry_policy = extract_nested_retry_policy(&res.body);
+    let dead_letter = extract_nested_dlq(&res.body, redactor);
+    if let Some(ref rp) = retry_policy {
+        target_entry.insert("retry_policy".to_string(), rp.clone());
     }
-    if let Some(dlq) = extract_nested_dlq(&res.body, redactor) {
-        target_entry.insert("dead_letter_config".to_string(), dlq);
+    if let Some(ref dlq) = dead_letter {
+        target_entry.insert("dead_letter_config".to_string(), dlq.clone());
     }
 
     if let Some((rule_addr, rule_id)) = rule_ref {
         if let Some(rule_node) = nodes.iter_mut().find(|n| n.id == rule_id) {
+            if let Some(rp) = retry_policy {
+                rule_node
+                    .metadata
+                    .entry("retry_policy".to_string())
+                    .or_insert(rp);
+            }
+            if let Some(dlq) = dead_letter {
+                rule_node
+                    .metadata
+                    .entry("dead_letter_config".to_string())
+                    .or_insert(dlq);
+            }
             let arr = rule_node
                 .metadata
                 .entry("targets".to_string())
@@ -189,6 +203,18 @@ pub(super) fn enrich_serverless_tf_metadata(
     redactor: &Redactor,
 ) {
     if res.rtype == AwsResourceKey::SsmParameter.tf_type() {
+        if let Some(raw_type) = res.attrs.get("type") {
+            let cleaned = raw_type.trim().trim_matches('"');
+            if !cleaned.is_empty() {
+                metadata.insert("parameter_type".to_string(), json!(cleaned));
+            }
+        }
+        if let Some(raw_key) = res.attrs.get("key_id") {
+            let (safe_key, _) = redactor.redact_text(raw_key.trim().trim_matches('"'));
+            if !safe_key.is_empty() && !crate::model_helpers::is_placeholder_value(&safe_key) {
+                metadata.insert("kms_key_id".to_string(), json!(safe_key));
+            }
+        }
         let is_secure = res
             .attrs
             .get("type")

@@ -128,6 +128,7 @@ impl AppServices {
             simulation: &self.simulation,
             drift_config: self.drift_config(),
             workspace_iac_reader: self.workspace_iac_reader.as_ref(),
+            cloud_governance: self.cloud_governance.as_deref(),
             workspace_iac_writer: self.workspace_iac_writer.as_ref(),
             waivers: self.waivers(),
         }

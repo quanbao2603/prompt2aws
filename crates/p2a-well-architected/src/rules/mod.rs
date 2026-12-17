@@ -1,5 +1,6 @@
 //! Open/Closed AWS Well-Architected + Security/Cost Guardrail rule engine.
 
+pub(crate) mod authority;
 pub(crate) mod az_classifier;
 pub(crate) mod catalog_classifiers;
 pub mod cost;
@@ -8,7 +9,11 @@ pub mod helpers;
 pub mod operational_excellence;
 mod ops_bedrock;
 pub mod performance;
+mod post_process;
 pub mod registry;
+mod topology_evidence;
+
+pub(crate) use topology_evidence::{has_direct_kms_edge, has_direct_waf_traffic_edge};
 pub mod reliability;
 pub mod security;
 pub mod sustainability;
@@ -153,6 +158,16 @@ pub trait WellArchitectedRule: Send + Sync {
     fn pillar(&self) -> Pillar;
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>);
 
+    /// The default severity to display when the finding's evaluated severity is Unknown.
+    fn default_severity(&self) -> FindingSeverity {
+        FindingSeverity::Medium
+    }
+
+    /// The verified AWS authority descriptor for this rule, if one is registered.
+    fn authority(&self) -> Option<crate::model::AwsAuthorityRef> {
+        crate::rules::authority::builtin_rule_authority(self.id())
+    }
+
     /// Metadata entry returned by [`RuleRegistry::catalog`] and included in [`ruleset_hash`].
     fn definition(&self) -> RuleDefinition {
         RuleDefinition {
@@ -163,6 +178,7 @@ pub trait WellArchitectedRule: Send + Sync {
             title: self.id().to_string(),
             description: String::new(),
             guardrail: false,
+            authority: None,
         }
     }
 

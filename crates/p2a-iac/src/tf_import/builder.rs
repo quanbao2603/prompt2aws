@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use super::edge::{apply_edge_companion_wiring, enrich_edge_genai_tf_metadata};
 use super::genai_containers::apply_genai_containers_companion_wiring;
 use super::mapping::{map_terraform_resource_type, TfMapping};
+use super::posture::{enrich_posture_tf_metadata, parse_explicit_bool};
+use super::posture_companions::{apply_posture_companion_wiring, is_tf_posture_companion};
 use super::serverless::{apply_companion_wiring, enrich_serverless_tf_metadata};
 use crate::descriptors::by_tf_type;
 use crate::model_helpers::{
@@ -52,12 +54,15 @@ impl TfImportBuilder {
     }
 
     pub(super) fn register_resource(&mut self, res: &ParsedTfResource, stable_id: String) {
-        if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip) {
+        if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip)
+            || is_tf_posture_companion(&res.rtype)
+        {
             return;
         }
         let mut metadata = build_tf_metadata(&res.addr, &res.rtype, &res.attrs, &self.redactor);
         enrich_serverless_tf_metadata(res, &mut metadata, &mut self.warnings, &self.redactor);
         enrich_edge_genai_tf_metadata(res, &mut metadata, &self.redactor);
+        enrich_posture_tf_metadata(res, &mut metadata, &self.redactor);
         match map_terraform_resource_type(&res.rtype, &res.body) {
             Some(TfMapping::Container(ckind)) => {
                 self.container_ids.insert(stable_id.clone());
@@ -132,10 +137,21 @@ impl TfImportBuilder {
             &mut self.nodes,
             &self.redactor,
         );
+        apply_posture_companion_wiring(
+            parsed_resources,
+            addr_to_id,
+            &mut self.containers,
+            &mut self.nodes,
+            &mut self.edges,
+            &mut edge_seen,
+            &self.redactor,
+        );
 
         let node_ids: BTreeSet<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
         for res in parsed_resources {
-            if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip) {
+            if by_tf_type(&res.rtype).is_some_and(|d| d.tf_companion_skip)
+                || is_tf_posture_companion(&res.rtype)
+            {
                 continue;
             }
             let Some(src_id) = addr_to_id.get(&res.addr).cloned() else {
@@ -198,11 +214,19 @@ pub(super) fn build_tf_metadata(
     metadata.insert("terraform_type".to_string(), json!(rtype));
     for (k, v) in attrs {
         let (safe_v, _) = redactor.redact_text(v);
-        if k == "storage_encrypted" || k == "multi_az" || k == "publicly_accessible" {
-            metadata.insert(k.clone(), json!(safe_v.trim_matches('"') == "true"));
+        if k == "storage_encrypted" {
+            if let Some(b) = parse_explicit_bool(&safe_v) {
+                metadata.insert("storage_encrypted".to_string(), json!(b));
+                metadata.insert("encrypted".to_string(), json!(b));
+            }
+        } else if k == "multi_az" || k == "publicly_accessible" {
+            if let Some(b) = parse_explicit_bool(&safe_v) {
+                metadata.insert(k.clone(), json!(b));
+            }
         } else if k == "backup_retention_period" {
             if let Ok(n) = safe_v.trim_matches('"').parse::<u64>() {
                 metadata.insert(k.clone(), json!(n));
+                metadata.insert("backup_retention_days".to_string(), json!(n));
             }
         } else if k == "cidr_blocks" || k == "ingress_cidr" {
             metadata.insert("ingress_cidr".to_string(), json!(safe_v));

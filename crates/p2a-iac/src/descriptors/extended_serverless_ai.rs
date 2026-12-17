@@ -40,6 +40,7 @@ const LOG_GROUP_META: &[(&str, &str)] = &[
 const SSM_PARAM_META: &[(&str, &str)] = &[
     ("Name", "name"),
     ("Type", "parameter_type"),
+    ("KeyId", "kms_key_id"),
     ("Description", "description"),
     ("Tier", "tier"),
     ("DataType", "data_type"),
@@ -235,7 +236,9 @@ pub(super) const EXTENDED_SERVERLESS_AI_DESCRIPTORS: &[AwsResourceDescriptor] = 
         cfn_type: Some("AWS::KMS::Key"),
         slug_patterns: &["kms", "key-management"],
         slug_match_order: 480,
+        tf_resource_importable: true,
         tf_data_importable: true,
+        cfn_importable: true,
         iam_default_actions: Some(IamDefaultActions {
             compute_principal: None,
             cfn_cdk_caller: false,

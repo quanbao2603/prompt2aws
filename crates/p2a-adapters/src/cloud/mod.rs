@@ -13,7 +13,8 @@ pub use crate::shared::aws_sigv4::{
 pub use crate::shared::aws_sigv4::{resolve_aws_credentials, AwsCredentials};
 #[cfg(feature = "aws-live")]
 pub use aws_live::{
-    AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveLogsAdapter, AwsOnlinePricingAdapter,
+    AwsLiveConfig, AwsLiveDiscoveryAdapter, AwsLiveGovernanceAdapter, AwsLiveLogsAdapter,
+    AwsOnlinePricingAdapter,
 };
 pub use capabilities::{aws_live_capabilities, ministack_capabilities, mock_capabilities};
 pub use discovery_factory::{

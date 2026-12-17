@@ -68,6 +68,8 @@ fn resolve_container_subnets_and_azs(
             if !azs.is_empty() {
                 node.metadata
                     .insert("az_count".to_string(), json!(azs.len()));
+                node.metadata
+                    .insert("multi_az".to_string(), json!(azs.len() >= 2));
             }
         }
     }
@@ -108,6 +110,10 @@ fn sync_ecs_service_to_cluster(
                 .metadata
                 .entry("az_count".to_string())
                 .or_insert_with(|| json!(azs.len()));
+            target
+                .metadata
+                .entry("multi_az".to_string())
+                .or_insert_with(|| json!(azs.len() >= 2));
         }
     }
 }
@@ -140,6 +146,9 @@ fn sync_eks_nodegroup_to_cluster(
             cluster_node
                 .metadata
                 .insert("az_count".to_string(), json!(azs.len()));
+            cluster_node
+                .metadata
+                .insert("multi_az".to_string(), json!(azs.len() >= 2));
         }
     }
 }
@@ -194,7 +203,8 @@ fn apply_bedrock_guardrail(
                 meta.insert("terraform_address".to_string(), json!(res.addr));
                 meta.insert("terraform_guardrail_type".to_string(), json!(res.rtype));
                 meta.insert("guardrails_enabled".to_string(), json!(true));
-                meta.insert("guardrail_id".to_string(), json!(gr_name));
+                meta.insert("guardrail_id".to_string(), json!(gr_name.clone()));
+                meta.insert("bedrock_guardrail_id".to_string(), json!(gr_name));
                 let mut node = build_imported_node(
                     spec,
                     ImportedElementInput {
@@ -216,6 +226,8 @@ fn apply_bedrock_guardrail(
             .insert("guardrails_enabled".to_string(), json!(true));
         n.metadata
             .insert("guardrail_id".to_string(), json!(gr_name.clone()));
+        n.metadata
+            .insert("bedrock_guardrail_id".to_string(), json!(gr_name.clone()));
     }
 }
 

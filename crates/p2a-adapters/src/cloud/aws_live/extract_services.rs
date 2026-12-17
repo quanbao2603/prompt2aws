@@ -4,14 +4,30 @@
 use std::collections::BTreeMap;
 
 use p2a_ports::{DiscoveredRelation, DiscoveredResource};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::discovery_extract::{array_at, extract_tag_name, str_field, ExtractionAccumulator};
+use super::discovery_extract::{
+    array_at, bool_field, extract_tag_name, insert_bool_attr, insert_str_attr, insert_u64_attr,
+    str_field, u64_field, ExtractionAccumulator,
+};
 
 fn push_ec2_instance(acc: &mut ExtractionAccumulator<'_>, inst: &Value) {
     let Some(id) = str_field(inst, &["InstanceId", "instanceId"]) else {
         return;
     };
+    let mut attributes = BTreeMap::new();
+    insert_str_attr(
+        &mut attributes,
+        "instance_type",
+        str_field(inst, &["InstanceType", "instanceType"]),
+    );
+    insert_str_attr(
+        &mut attributes,
+        "availability_zone",
+        inst.get("Placement")
+            .or_else(|| inst.get("placement"))
+            .and_then(|p| str_field(p, &["AvailabilityZone", "availabilityZone"])),
+    );
     acc.push_resource(
         DiscoveredResource {
             resource_id: id.to_string(),
@@ -24,7 +40,7 @@ fn push_ec2_instance(acc: &mut ExtractionAccumulator<'_>, inst: &Value) {
             subnet_id: str_field(inst, &["SubnetId", "subnetId"]).map(str::to_string),
             is_public_subnet: None,
             tags: BTreeMap::new(),
-            attributes: BTreeMap::new(),
+            attributes,
         }
         .with_cloud_resource_kind("ec2", "instance"),
     );
@@ -91,6 +107,28 @@ pub(super) fn extract_rds_instances(acc: &mut ExtractionAccumulator<'_>, val: &V
                     .and_then(|s| str_field(s, &["SubnetIdentifier", "SubnetId"]))
             })
             .map(str::to_string);
+        let mut attributes = BTreeMap::new();
+        insert_bool_attr(&mut attributes, "multi_az", bool_field(db, &["MultiAZ"]));
+        if let Some(enc) = bool_field(db, &["StorageEncrypted"]) {
+            attributes.insert("encrypted".to_string(), json!(enc));
+            attributes.insert("storage_encrypted".to_string(), json!(enc));
+        }
+        if let Some(days) = u64_field(db, &["BackupRetentionPeriod"]) {
+            attributes.insert("backup_retention_days".to_string(), json!(days));
+            attributes.insert("backup_retention_period".to_string(), json!(days));
+        }
+        insert_bool_attr(
+            &mut attributes,
+            "publicly_accessible",
+            bool_field(db, &["PubliclyAccessible"]),
+        );
+        insert_str_attr(&mut attributes, "kms_key_id", str_field(db, &["KmsKeyId"]));
+        insert_str_attr(
+            &mut attributes,
+            "instance_class",
+            str_field(db, &["DBInstanceClass"]),
+        );
+        insert_str_attr(&mut attributes, "engine", str_field(db, &["Engine"]));
         acc.push_resource(
             DiscoveredResource {
                 resource_id: id.to_string(),
@@ -103,7 +141,7 @@ pub(super) fn extract_rds_instances(acc: &mut ExtractionAccumulator<'_>, val: &V
                 subnet_id,
                 is_public_subnet: None,
                 tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
+                attributes,
             }
             .with_cloud_resource_kind("rds", "db_instance"),
         );
@@ -155,6 +193,32 @@ pub(super) fn extract_lambda_functions(acc: &mut ExtractionAccumulator<'_>, val:
             continue;
         };
         let id = str_field(f, &["FunctionArn"]).unwrap_or(name).to_string();
+        let mut attributes = BTreeMap::new();
+        if let Some(target_arn) = f
+            .get("DeadLetterConfig")
+            .and_then(|d| str_field(d, &["TargetArn"]))
+        {
+            attributes.insert("dead_letter_target_arn".to_string(), json!(target_arn));
+            attributes.insert("has_dlq".to_string(), json!(true));
+        }
+        insert_str_attr(&mut attributes, "kms_key_id", str_field(f, &["KMSKeyArn"]));
+        insert_str_attr(&mut attributes, "runtime", str_field(f, &["Runtime"]));
+        insert_u64_attr(
+            &mut attributes,
+            "memory_size",
+            u64_field(f, &["MemorySize"]),
+        );
+        insert_u64_attr(&mut attributes, "timeout", u64_field(f, &["Timeout"]));
+        if let Some(arch) = f
+            .get("Architectures")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            attributes.insert("architecture".to_string(), json!(arch));
+        }
         acc.push_resource(
             DiscoveredResource {
                 resource_id: id,
@@ -167,7 +231,7 @@ pub(super) fn extract_lambda_functions(acc: &mut ExtractionAccumulator<'_>, val:
                 subnet_id: None,
                 is_public_subnet: None,
                 tags: BTreeMap::new(),
-                attributes: BTreeMap::new(),
+                attributes,
             }
             .with_cloud_resource_kind("lambda", "function"),
         );
@@ -249,6 +313,59 @@ pub(super) fn extract_dynamodb_tables(acc: &mut ExtractionAccumulator<'_>, val: 
                 .with_cloud_resource_kind("dynamodb", "table"),
             );
         }
+    }
+    let table_objs: Vec<&Value> = val
+        .get("Tables")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().collect())
+        .unwrap_or_else(|| val.get("Table").into_iter().collect());
+    for tbl in table_objs {
+        let Some(name) = str_field(tbl, &["TableName"]) else {
+            continue;
+        };
+        let mut attributes = BTreeMap::new();
+        if let Some(sse) = tbl.get("SSEDescription") {
+            match str_field(sse, &["Status"]) {
+                Some(s) if s.eq_ignore_ascii_case("ENABLED") => {
+                    attributes.insert("encrypted".to_string(), json!(true));
+                }
+                Some(s) if s.eq_ignore_ascii_case("DISABLED") => {
+                    attributes.insert("encrypted".to_string(), json!(false));
+                }
+                _ => {}
+            }
+            insert_str_attr(
+                &mut attributes,
+                "kms_key_id",
+                str_field(sse, &["KMSMasterKeyArn"]),
+            );
+        }
+        if let Some(pitr_status) = tbl
+            .get("PointInTimeRecoveryDescription")
+            .and_then(|p| str_field(p, &["PointInTimeRecoveryStatus"]))
+        {
+            if pitr_status.eq_ignore_ascii_case("ENABLED") {
+                attributes.insert("pitr_enabled".to_string(), json!(true));
+            } else if pitr_status.eq_ignore_ascii_case("DISABLED") {
+                attributes.insert("pitr_enabled".to_string(), json!(false));
+            }
+        }
+        acc.push_resource(
+            DiscoveredResource {
+                resource_id: format!("ddb:{name}"),
+                arn: str_field(tbl, &["TableArn"]).map(str::to_string),
+                resource_kind: "dynamodb".to_string(),
+                catalog_entry_id: None,
+                name: name.to_string(),
+                region: acc.region.to_string(),
+                vpc_id: None,
+                subnet_id: None,
+                is_public_subnet: None,
+                tags: BTreeMap::new(),
+                attributes,
+            }
+            .with_cloud_resource_kind("dynamodb", "table"),
+        );
     }
 }
 

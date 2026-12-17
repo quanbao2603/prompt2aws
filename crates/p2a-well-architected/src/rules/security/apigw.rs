@@ -101,8 +101,14 @@ impl WellArchitectedRule for ApiGatewayAuthRule {
                 .iter()
                 .filter(|n| is_apigw_node(n, ctx.catalog))
             {
-                let auth_enabled =
-                    meta_bool(&n.metadata, &["auth_enabled", "authorization_enabled"]);
+                let auth_enabled = meta_bool(
+                    &n.metadata,
+                    &[
+                        "auth_enabled",
+                        "authorization_enabled",
+                        "authorizer_configured",
+                    ],
+                );
                 let raw_type = meta_str(
                     &n.metadata,
                     &["authorizer_type", "authorization_type", "auth_type"],
@@ -137,7 +143,7 @@ impl WellArchitectedRule for ApiGatewayAuthRule {
                 } else if raw_type
                     .as_deref()
                     .is_some_and(is_valid_apigw_authorizer_type)
-                    || (raw_type.is_none() && has_auth_edge)
+                    || (raw_type.is_none() && (has_auth_edge || auth_enabled == Some(true)))
                 {
                     // Authenticated API Gateway
                 } else {

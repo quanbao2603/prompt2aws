@@ -895,6 +895,7 @@ fn s0_1_export_architecture_with_scale_preserves_verified_svg_icons() -> TestRes
         watermark: None,
         cloud_pricing: None,
         cloud_logs: None,
+        cloud_governance: None,
         secret_reader: Arc::clone(&noop) as Arc<dyn SecretReader>,
         secret_writer: Arc::clone(&noop) as Arc<dyn SecretWriter>,
         entropy,

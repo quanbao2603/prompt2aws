@@ -209,7 +209,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Terraform(args) => commands::iac_sim::run_terraform(args, global),
         Commands::Price(args) => commands::iac_sim::run_price(args, global, tokio_rt),
         Commands::Simulate(args) => commands::iac_sim::run_simulate(args, global, tokio_rt),
-        Commands::Review(args) => commands::eca_review::run_review(args, global),
+        Commands::Review(args) => commands::eca_review::run_review(args, global, tokio_rt),
         Commands::Guardrails(args) => commands::eca_review::run_guardrails(args, global),
         Commands::Iac { command } => commands::eca_iac::run_iac(command, global),
         Commands::Sync { command } => commands::eca_sync::run_sync(command, global),

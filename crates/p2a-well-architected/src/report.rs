@@ -1,6 +1,6 @@
 //! Deterministic Markdown & JSON workload report exporter for Well-Architected reviews.
 
-use crate::model::ArchitectureReviewReport;
+use crate::model::{is_safe_aws_doc_url, ArchitectureReviewReport};
 
 /// Renders a deterministic Markdown report suitable for PR reviews, CLI output, and downloads.
 pub fn render_review_markdown(report: &ArchitectureReviewReport) -> String {
@@ -56,6 +56,25 @@ pub fn render_review_markdown(report: &ArchitectureReviewReport) -> String {
             f.status.as_str()
         ));
         out.push_str(&format!("- **Finding ID:** `{}`\n", f.finding_id));
+        if let Some(ref auth) = f.authority {
+            let mut refs = vec![format!("WA `{}`", auth.wa_best_practice_id)];
+            if let Some(ref sh) = auth.security_hub_control_id {
+                refs.push(format!("FSBP `{sh}`"));
+            }
+            if let Some(ref cfg) = auth.aws_config_rule_id {
+                refs.push(format!("Config `{cfg}`"));
+            }
+            if is_safe_aws_doc_url(&auth.aws_doc_url) {
+                let doc_url = &auth.aws_doc_url;
+                out.push_str(&format!(
+                    "- **AWS Authority:** {} · [AWS Docs]({})\n",
+                    refs.join(" · "),
+                    doc_url
+                ));
+            } else {
+                out.push_str(&format!("- **AWS Authority:** {}\n", refs.join(" · ")));
+            }
+        }
         out.push_str(&format!("- **Rationale:** {}\n", f.rationale));
         if let Some(ref note) = f.waiver_note {
             out.push_str(&format!("- **Waiver:** {note}\n"));

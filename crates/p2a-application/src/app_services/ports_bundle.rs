@@ -6,12 +6,13 @@ use p2a_export::{DrawioImportOptions, NoIconAssets};
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, CancellationCheck, CatalogArchiveSyncPort,
-    ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudLogsPort, CloudPricingPort,
-    DocumentReadPort, DocumentWritePort, DriftIntentRepository, EndpointUrlValidatorPort,
-    EntropySourcePort, HistoryCursorPort, PolicyPort, PortError, ProposalLifecyclePort,
-    ProposalQueryPort, RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort,
-    WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort,
-    WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort, WorkspaceWatermarkPort,
+    ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudGovernancePort, CloudLogsPort,
+    CloudPricingPort, DocumentReadPort, DocumentWritePort, DriftIntentRepository,
+    EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort, PolicyPort, PortError,
+    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader, SecretWriter,
+    VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter,
+    WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
+    WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -177,6 +178,7 @@ pub struct AppServicePorts {
     pub policy: Arc<dyn PolicyPort>,
     pub approval_verifier: Arc<dyn ApprovalTokenVerifierPort>,
     pub cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort>,
+    pub cloud_governance: Option<Arc<dyn CloudGovernancePort>>,
     pub aws_profiles: Arc<dyn AwsProfileDiscoveryPort>,
     pub workspace_iac_reader: Arc<dyn WorkspaceIacReader>,
     pub workspace_iac_writer: Arc<dyn WorkspaceIacWriter>,
@@ -211,6 +213,7 @@ pub struct AppServicePortOverrides {
     pub policy: Option<Arc<dyn PolicyPort>>,
     pub approval_verifier: Option<Arc<dyn ApprovalTokenVerifierPort>>,
     pub cloud_discovery_factory: Option<Arc<dyn CloudDiscoveryFactoryPort>>,
+    pub cloud_governance: Option<Option<Arc<dyn CloudGovernancePort>>>,
     pub aws_profiles: Option<Arc<dyn AwsProfileDiscoveryPort>>,
     pub workspace_iac_reader: Option<Arc<dyn WorkspaceIacReader>>,
     pub workspace_iac_writer: Option<Arc<dyn WorkspaceIacWriter>>,

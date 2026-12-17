@@ -2,7 +2,8 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 
 import { LocalCanvasApiClient, type LocalCanvasApiPort } from "./api/client";
 import { ALLOWED_IMPORT_EXTS } from "./api/limits";
-import { ArchitectureCanvas } from "./components/canvas/ArchitectureCanvas";
+import type { ArchitectureDocument } from "./api/types";
+import { ArchitectureCanvas, type SelectedElement } from "./components/canvas/ArchitectureCanvas";
 import { CanvasToolDock } from "./components/canvas/CanvasToolDock";
 import { TopToolbar } from "./components/toolbar/TopToolbar";
 import { WorkspaceBanners } from "./components/WorkspaceBanners";
@@ -19,6 +20,22 @@ const McpTokenModal = lazy(() => import("./components/toolbar/McpTokenModal"));
 const WorkspaceOverlays = lazy(() => import("./components/WorkspaceOverlays"));
 
 const S: React.FC<{ children: React.ReactNode }> = ({ children }) => <Suspense fallback={null}>{children}</Suspense>;
+
+function locateElementInDocument(
+  document: ArchitectureDocument | null,
+  elementId: string
+): { pageId: string; selected: SelectedElement } | null {
+  if (!document || !elementId) return null;
+  for (const page of document.pages) {
+    if (page.topology.nodes.some((n) => n.id === elementId)) {
+      return { pageId: page.id, selected: { type: "node", id: elementId } };
+    }
+    if (page.topology.containers.some((c) => c.id === elementId)) {
+      return { pageId: page.id, selected: { type: "container", id: elementId } };
+    }
+  }
+  return null;
+}
 
 interface AppProps {
   client?: LocalCanvasApiPort;
@@ -77,6 +94,15 @@ export const App: React.FC<AppProps> = ({ client }) => {
     history.setVersionsOpen(false);
     mcpInbox.setInboxOpen(false);
     void doc.loadDocument("");
+  };
+
+  const handleHighlightNodes = (ids: string[]) => {
+    setBottleneckNodeIds(new Set(ids));
+    if (activeTab !== "findings" || ids.length === 0) return;
+    const match = locateElementInDocument(doc.activeDoc, ids[0]);
+    if (!match) return;
+    if (match.pageId !== doc.activePageId) doc.handleSwitchPage(match.pageId);
+    setSelected(match.selected);
   };
 
   return (
@@ -239,7 +265,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
               <WorkbenchRouter
                 api={api} activeTab={activeTab} activeDocId={doc.activeDocId} activePageId={doc.activePageId}
                 document={doc.activeDoc} topologyFingerprint={doc.topoFp} bottleneckNodeIds={bottleneckNodeIds}
-                onHighlightNodes={(ids) => setBottleneckNodeIds(new Set(ids))}
+                onHighlightNodes={handleHighlightNodes}
                 onJumpToCanvas={() => setActiveTab("canvas")}
                 onSelectPage={doc.handleSwitchPage}
                 onDocMutated={() => refreshAll(doc.activeDocId || undefined)}

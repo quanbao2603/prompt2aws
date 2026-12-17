@@ -7,15 +7,15 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use p2a_application::{
-    resolve_effective_monthly_budget_usd, AppServices, ApplicationError, ArchitectureReviewBundle,
-    ReviewDocumentRequest,
+    reconcile_review, resolve_effective_monthly_budget_usd, AppServices, ApplicationError,
+    ArchitectureReviewBundle, ReviewDocumentRequest,
 };
-use p2a_ports::RuntimeRunRecord;
+use p2a_ports::{is_valid_aws_profile_name, LiveGovernanceScanRequest, RuntimeRunRecord};
 use p2a_schema::{fingerprint_topology, ArchitectureDocument};
 use serde::Deserialize;
 
-use crate::dto::{ApiError, API_CONTRACT_VERSION};
-use crate::routes::{server_join_error, unix_now_secs};
+use crate::dto::{ApiError, AwsLiveReviewRequestDto, AwsWorkloadsQueryDto, API_CONTRACT_VERSION};
+use crate::routes::{server_join_error, unix_now_secs, CancelOnDrop};
 use crate::state::AppFacadeState;
 
 pub(crate) fn normalize_page_id(page_id: Option<String>) -> Option<String> {
@@ -173,6 +173,113 @@ pub async fn review_document_handler(
 
 /// `POST /api/v1/documents/{id}/review/runs` — Executes review and persists deduped
 /// `architecture_findings` `RuntimeRunRecord` using hard-fail CSPRNG (`S0-7`).
+fn validated_live_region(region: Option<String>) -> Result<String, ApiError> {
+    let region = region
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "us-east-1".to_string());
+    if region.len() > 64
+        || !region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REGION",
+            "invalid AWS region identifier",
+            false,
+        ));
+    }
+    Ok(region)
+}
+
+fn validate_live_profile(profile: &Option<String>) -> Result<(), ApiError> {
+    if profile
+        .as_deref()
+        .is_some_and(|name| !is_valid_aws_profile_name(name))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PROFILE",
+            "invalid AWS profile name; expected [A-Za-z0-9_.-]{1,64} without '..'",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+pub async fn list_aws_workloads_handler(
+    State(app): State<AppFacadeState>,
+    Query(query): Query<AwsWorkloadsQueryDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    validate_live_profile(&query.profile)?;
+    let region = validated_live_region(query.region)?;
+    let cancel = CancelOnDrop::new();
+    let workloads = app
+        .governance_drift()
+        .list_wa_workloads(
+            LiveGovernanceScanRequest {
+                region: region.clone(),
+                profile: query.profile,
+                max_findings: 1,
+                ..LiveGovernanceScanRequest::default()
+            },
+            cancel.flag(),
+        )
+        .await
+        .map_err(ApiError::from_app)?;
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "region": region,
+        "workloads": workloads
+    })))
+}
+
+pub async fn review_document_aws_live_handler(
+    State(app): State<AppFacadeState>,
+    AxumPath(doc_id): AxumPath<String>,
+    Json(request): Json<AwsLiveReviewRequestDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    validate_live_profile(&request.profile)?;
+    let region = validated_live_region(request.region.clone())?;
+    let query = ReviewRouteQuery {
+        budget: request.budget,
+        strict: request.strict,
+        include_not_applicable: request.include_not_applicable,
+        page_id: request.page_id.clone(),
+    };
+    let services = app.services_arc();
+    let app_for_eval = app.clone();
+    let now = unix_now_secs();
+    let eval = tokio::task::spawn_blocking(move || {
+        evaluate_review(&app_for_eval, &services, &doc_id, &query, now)
+    })
+    .await
+    .map_err(server_join_error)??;
+    let live_request = LiveGovernanceScanRequest {
+        region,
+        profile: request.profile,
+        sources: request.sources,
+        wa_workload_id: request.wa_workload_id,
+        wa_lens: request.wa_lens,
+        max_findings: request.max_findings.unwrap_or(500).clamp(1, 1000),
+    };
+    let cancel = CancelOnDrop::new();
+    let live = app
+        .governance_drift()
+        .scan_live_governance(live_request, cancel.flag())
+        .await
+        .map_err(ApiError::from_app)?;
+    let document_id = eval.doc.meta.id.clone();
+    let document_revision = eval.doc.document_revision;
+    let bundle = reconcile_review(&eval.doc_for_review, eval.bundle, live);
+    Ok(Json(serde_json::json!({
+        "api_version": API_CONTRACT_VERSION,
+        "document_id": document_id,
+        "document_revision": document_revision,
+        "bundle": bundle
+    })))
+}
+
 pub async fn create_review_run_handler(
     State(app): State<AppFacadeState>,
     AxumPath(doc_id): AxumPath<String>,

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use p2a_drift::SourceOfTruthPolicy;
 use p2a_iac::{HclValidationReport, IacImportPreview, TerraformBundle};
 use p2a_ports::{
-    CancellationCheck, IacCliValidatorPort, WorkspaceIacFileEntry, WorkspaceIacReader,
+    CancellationCheck, CloudGovernancePort, CloudTargetKind, IacCliValidatorPort,
+    LiveGovernanceReport, LiveGovernanceScanRequest, LiveGovernanceSourceReport,
+    LiveGovernanceSourceStatus, WaWorkloadSummary, WorkspaceIacFileEntry, WorkspaceIacReader,
 };
 use p2a_schema::patch::{PatchActor, TopologyPatch};
 use p2a_schema::ArchitectureDocument;
@@ -22,9 +24,10 @@ use crate::drift_sync::{
 };
 use crate::governance_report::GovernanceReportService;
 use crate::governance_service::{
-    ArchitectureGovernanceService, ArchitectureReviewBundle, CompareDiagramIacRequest,
-    FindingAutoFixPreview, FindingAutoFixRequest, PatchGuardrailPreview,
-    PreviewPatchGuardrailsRequest, ReviewDocumentRequest, SourceComparisonBundle,
+    reconcile_review, ArchitectureGovernanceService, ArchitectureReviewBundle,
+    CompareDiagramIacRequest, FindingAutoFixPreview, FindingAutoFixRequest,
+    LiveGovernanceReviewBundle, PatchGuardrailPreview, PreviewPatchGuardrailsRequest,
+    ReviewDocumentRequest, SourceComparisonBundle,
 };
 use crate::iac_service::{IacService, IacTargetFormat, SandboxHclValidationResult};
 use crate::simulation_service::{SimulationOutcome, SimulationService};
@@ -93,6 +96,7 @@ pub struct GovernanceDriftFacade<'a> {
     pub(crate) simulation: &'a SimulationService,
     pub(crate) drift_config: DriftCoordinatorConfig<'a>,
     pub(crate) workspace_iac_reader: &'a dyn WorkspaceIacReader,
+    pub(crate) cloud_governance: Option<&'a dyn CloudGovernancePort>,
     pub(crate) workspace_iac_writer: &'a dyn p2a_ports::WorkspaceIacWriter,
     pub(crate) waivers: WaiverService,
 }
@@ -100,6 +104,44 @@ pub struct GovernanceDriftFacade<'a> {
 impl std::fmt::Debug for GovernanceDriftFacade<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GovernanceDriftFacade").finish()
+    }
+}
+
+fn unconfigured_live_governance_report(
+    request: &LiveGovernanceScanRequest,
+) -> LiveGovernanceReport {
+    let sources = if request.sources.is_empty() {
+        LiveGovernanceScanRequest::default().sources
+    } else {
+        request.sources.clone()
+    };
+    let message =
+        "live AWS governance is not configured; build with the aws-live feature to enable it";
+    let source_reports = sources
+        .into_iter()
+        .map(|source| {
+            (
+                source.as_str().to_string(),
+                LiveGovernanceSourceReport {
+                    source,
+                    status: LiveGovernanceSourceStatus::NotConfigured,
+                    findings: Vec::new(),
+                    compliance_items: Vec::new(),
+                    wa_summary: None,
+                    error: Some(message.to_string()),
+                },
+            )
+        })
+        .collect();
+    LiveGovernanceReport {
+        target_kind: CloudTargetKind::AwsLive,
+        region: request.region.clone(),
+        source_reports,
+        findings: Vec::new(),
+        compliance_items: Vec::new(),
+        wa_summary: None,
+        partial_failures: vec![message.to_string()],
+        truncated_at_limit: false,
     }
 }
 
@@ -122,6 +164,46 @@ impl<'a> GovernanceDriftFacade<'a> {
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
         let snap = self.catalog.snapshot();
         self.governance.review_document_with_catalog(&snap, req)
+    }
+
+    pub async fn scan_live_governance(
+        &self,
+        request: LiveGovernanceScanRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<LiveGovernanceReport, ApplicationError> {
+        let Some(port) = self.cloud_governance else {
+            return Ok(unconfigured_live_governance_report(&request));
+        };
+        port.scan(request, cancel)
+            .await
+            .map_err(ApplicationError::Port)
+    }
+
+    pub async fn review_document_with_live_governance(
+        &self,
+        review_request: ReviewDocumentRequest<'_>,
+        live_request: LiveGovernanceScanRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<LiveGovernanceReviewBundle, ApplicationError> {
+        let doc = review_request.doc;
+        let offline = self.review_document_with_budget_policy(review_request)?;
+        let live = self.scan_live_governance(live_request, cancel).await?;
+        Ok(reconcile_review(doc, offline, live))
+    }
+
+    pub async fn list_wa_workloads(
+        &self,
+        request: LiveGovernanceScanRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<Vec<WaWorkloadSummary>, ApplicationError> {
+        let Some(port) = self.cloud_governance else {
+            return Err(ApplicationError::Port(
+                p2a_ports::PortError::not_configured("live AWS governance is not configured"),
+            ));
+        };
+        port.list_wa_workloads(request, cancel)
+            .await
+            .map_err(ApplicationError::Port)
     }
 
     pub fn preview_patch_guardrails_with_budget_policy(

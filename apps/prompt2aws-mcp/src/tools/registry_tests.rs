@@ -17,7 +17,7 @@ use crate::protocol::mcp_apps::{
 
 #[test]
 fn registry_has_unique_names_and_valid_schemas_for_all_tools() {
-    assert_eq!(MCP_TOOL_REGISTRY.len(), 44);
+    assert_eq!(MCP_TOOL_REGISTRY.len(), 45);
     assert_eq!(all_registered_tools().len(), MCP_TOOL_REGISTRY.len());
 
     let mut seen = BTreeSet::new();
@@ -112,10 +112,10 @@ fn registry_drives_profiles_async_ui_policy_and_scopes_with_full_parity() {
     }
 
     assert_eq!(ToolProfile::Minimal.tool_names().len(), 10);
-    assert_eq!(ToolProfile::Reviewer.tool_names().len(), 14);
-    assert_eq!(ToolProfile::Architect.tool_names().len(), 21);
+    assert_eq!(ToolProfile::Reviewer.tool_names().len(), 15);
+    assert_eq!(ToolProfile::Architect.tool_names().len(), 22);
     assert_eq!(ToolProfile::Iac.tool_names().len(), 15);
-    assert_eq!(ToolProfile::Full.tool_names().len(), 44);
+    assert_eq!(ToolProfile::Full.tool_names().len(), 45);
 
     let mut async_count = 0usize;
     let mut ui_count = 0usize;
@@ -186,6 +186,6 @@ fn registry_drives_profiles_async_ui_policy_and_scopes_with_full_parity() {
             );
         }
     }
-    assert_eq!(async_count, 6);
+    assert_eq!(async_count, 7);
     assert_eq!(ui_count, 20);
 }

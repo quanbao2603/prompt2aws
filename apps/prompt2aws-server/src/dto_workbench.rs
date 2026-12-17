@@ -229,3 +229,35 @@ pub struct ExportBundleRequestDto {
     #[serde(default)]
     pub strict_aws: bool,
 }
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AwsWorkloadsQueryDto {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AwsLiveReviewRequestDto {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<p2a_ports::LiveGovernanceSource>,
+    #[serde(default)]
+    pub wa_workload_id: Option<String>,
+    #[serde(default)]
+    pub wa_lens: Option<String>,
+    #[serde(default)]
+    pub max_findings: Option<usize>,
+    #[serde(default)]
+    pub budget: Option<f64>,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub include_not_applicable: bool,
+    #[serde(default)]
+    pub page_id: Option<String>,
+}

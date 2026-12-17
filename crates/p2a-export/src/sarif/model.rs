@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use p2a_well_architected::{ArchitectureReviewReport, FindingSeverity, FindingStatus};
+use p2a_well_architected::{
+    ArchitectureReviewReport, AwsAuthorityRef, FindingSeverity, FindingSource, FindingStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,6 +88,8 @@ pub struct SarifRuleProperties {
     pub severity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_authority: Option<AwsAuthorityRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +100,8 @@ pub struct SarifRule {
     pub short_description: SarifText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_description: Option<SarifText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_uri: Option<String>,
     pub default_configuration: SarifDefaultConfiguration,
     pub properties: SarifRuleProperties,
 }
@@ -168,6 +174,10 @@ pub struct SarifResultProperties {
     pub active_waiver_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_read_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_default_severity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<FindingSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

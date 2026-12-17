@@ -62,30 +62,46 @@ pub(crate) fn check_meta_configured(map: &BTreeMap<String, Value>, keys: &[&str]
     None
 }
 
+fn text_indicates_dlq_or_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "dlq",
+        "dead letter",
+        "dead-letter",
+        "dead_letter",
+        "on_failure",
+        "on-failure",
+        "on failure",
+        "failure_dest",
+        "failure destination",
+        "failure-dest",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 pub(crate) fn edge_mentions_dlq(
     edge: &Edge,
     dst: Option<&Node>,
     catalog: &CatalogRegistry,
 ) -> bool {
-    let lbl = edge
-        .label
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let desc = edge
-        .description
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let is_dlq_label = lbl.contains("dlq")
-        || lbl.contains("dead letter")
-        || lbl.contains("dead-letter")
-        || desc.contains("dlq")
-        || desc.contains("dead letter");
-    let dst_is_dlq = dst.is_some_and(|n| {
+    let edge_indicates = text_indicates_dlq_or_failure(&edge.id)
+        || edge
+            .label
+            .as_deref()
+            .is_some_and(text_indicates_dlq_or_failure)
+        || edge
+            .description
+            .as_deref()
+            .is_some_and(text_indicates_dlq_or_failure);
+    let dst_is_queue_or_topic = dst.is_some_and(|n| is_sqs(n, catalog) || is_sns(n, catalog));
+    let dst_indicates = dst.is_some_and(|n| {
         meta_bool(&n.metadata, &["is_dlq"]).unwrap_or(false)
-            || n.label.to_ascii_lowercase().contains("dlq")
-            || n.label.to_ascii_lowercase().contains("dead letter")
+            || text_indicates_dlq_or_failure(&n.id)
+            || text_indicates_dlq_or_failure(&n.label)
+            || n.subtitle
+                .as_deref()
+                .is_some_and(text_indicates_dlq_or_failure)
     });
-    is_dlq_label || (dst_is_dlq && dst.is_some_and(|n| is_sqs(n, catalog) || is_sns(n, catalog)))
+    edge_indicates || (dst_is_queue_or_topic && dst_indicates)
 }

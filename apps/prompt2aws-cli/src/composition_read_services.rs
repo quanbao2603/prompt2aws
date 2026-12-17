@@ -15,16 +15,17 @@ use p2a_application::{
     DocumentExportResult, DrawioImportOptions, ExportArchitectureRequest, ExportArchitectureResult,
     FindingAutoFixPreview, GenerateTopologyRequest, GovernanceFailOn, GovernanceReportService,
     HclValidationReport, IacImportPreview, IacTargetFormat, ImportArchitectureResult,
-    LoopbackRuntimeDescriptor, McpPolicyRequest, MultipageBundleRequest, OnlinePricingOutcome,
-    PatchTopologyRequest, PolicyWaiver, PreparedMultipageBundle, PricingEstimateOptions,
-    RenderArchitectureRequest, RenderArchitectureResult, ReviewDocumentRequest,
-    SandboxHclValidationResult, SourceComparisonBundle, SourceOfTruthPolicy, StickyPolicySnapshot,
-    TerraformBundle, ToolCatalogView, ValidatorOptions, WorkspacePolicySpec,
+    LiveGovernanceReviewBundle, LoopbackRuntimeDescriptor, McpPolicyRequest,
+    MultipageBundleRequest, OnlinePricingOutcome, PatchTopologyRequest, PolicyWaiver,
+    PreparedMultipageBundle, PricingEstimateOptions, RenderArchitectureRequest,
+    RenderArchitectureResult, ReviewDocumentRequest, SandboxHclValidationResult,
+    SourceComparisonBundle, SourceOfTruthPolicy, StickyPolicySnapshot, TerraformBundle,
+    ToolCatalogView, ValidatorOptions, WorkspacePolicySpec,
 };
 use p2a_ports::cloud::AvailableAwsProfiles;
 use p2a_ports::{
     AiDeltaSink, AiProviderPort, CancellationCheck, CloudDiscoveryTargetRequest, DiscoveryRequest,
-    IacCliValidatorPort,
+    IacCliValidatorPort, LiveGovernanceScanRequest,
 };
 use p2a_schema::catalog::CatalogIconEntry;
 use p2a_schema::{ArchitectureDocument, ValidationReport};
@@ -135,6 +136,18 @@ impl<'a> CliReadServices<'a> {
         self.0
             .governance_drift()
             .review_document_with_budget_policy(req)
+    }
+
+    pub async fn review_document_with_live_governance(
+        &self,
+        req: ReviewDocumentRequest<'_>,
+        live_request: LiveGovernanceScanRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<LiveGovernanceReviewBundle, ApplicationError> {
+        self.0
+            .governance_drift()
+            .review_document_with_live_governance(req, live_request, cancel)
+            .await
     }
 
     pub fn preview_finding_autofix_with_live_catalog(

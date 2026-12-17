@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use super::edge::wire_cfn_edge_relationships;
 use super::genai_containers::wire_cfn_containers_relationships;
 use super::mapping::{build_cfn_metadata, extract_depends_on, map_cfn_type, CfnMapping};
+use super::posture_companions::{is_cfn_posture_companion, wire_cfn_posture_relationships};
 use crate::descriptors::{by_cfn_type, descriptor, imported_node_spec, AwsResourceKey};
 use crate::model_helpers::{
     build_imported_container, build_imported_node, build_root_cloud_container,
@@ -49,7 +50,9 @@ impl CfnImportBuilder {
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
         let desc = by_cfn_type(rtype);
-        if desc.is_some_and(|d| d.cfn_companion_skip || d.key == AwsResourceKey::LambdaPermission) {
+        if desc.is_some_and(|d| d.cfn_companion_skip || d.key == AwsResourceKey::LambdaPermission)
+            || is_cfn_posture_companion(rtype)
+        {
             return;
         }
         let props = entry.get("Properties").cloned().unwrap_or(Value::Null);
@@ -188,6 +191,15 @@ impl CfnImportBuilder {
             logical_to_id,
             &self.containers,
             &mut self.nodes,
+        );
+        wire_cfn_posture_relationships(
+            resources_map,
+            logical_to_id,
+            &mut self.containers,
+            &mut self.nodes,
+            &mut self.edges,
+            &mut edge_seen,
+            &self.redactor,
         );
     }
 

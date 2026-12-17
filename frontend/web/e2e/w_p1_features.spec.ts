@@ -206,6 +206,64 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("G1: Findings checklist opens posture editor and clears an Unknown after explicit confirmation", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.locator("header")).toBeVisible();
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /3-Tier HA Web App/i }).click();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+    await page.getByRole("button", { name: /Save Copy/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Saved persistent copy");
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    await page.getByTestId("findings-tab-checklist").click();
+    const s3Finding = page.locator("[data-testid^='finding-card-']").filter({ hasText: "SEC-S3-PUBLIC-001" });
+    await expect(s3Finding).toBeVisible();
+    await s3Finding.getByTestId(/finding-set-posture-/).click();
+
+    const posture = page.getByTestId("node-posture-section");
+    await expect(posture).toBeVisible();
+    const publicAccessBlock = page.getByTestId("posture-field-public_access_block");
+    await expect(publicAccessBlock).toBeVisible();
+    await publicAccessBlock.selectOption("true");
+    await expect(page.getByTestId("status-banner")).toContainText(/Saved changes to/i);
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    await page.getByTestId("findings-tab-checklist").click();
+    await expect(page.locator("[data-testid^='finding-card-']").filter({ hasText: "SEC-S3-PUBLIC-001" })).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("G2: live governance preview returns source statuses without a backend 500", async ({ page }) => {
+    test.setTimeout(120_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /3-Tier HA Web App/i }).click();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+    await page.getByRole("button", { name: /Save Copy/i }).click();
+    await expect(page.getByTestId("status-banner")).toContainText("Saved persistent copy");
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Findings/i }).click();
+    const panel = page.getByTestId("aws-live-governance-panel");
+    await expect(panel).toBeVisible();
+    await panel.getByTestId("aws-live-run-review").click();
+
+    for (const source of ["securityhub", "config", "wa_tool"]) {
+      await expect(panel.getByTestId(`aws-live-source-${source}`)).toBeVisible({ timeout: 30_000 });
+    }
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
   test("W-P1-4: --doc and --print-url print loopback deep-link to stderr and open doc directly", async ({ page }) => {
     const serverBin = resolveServerBinary();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "p2a-wp1-e2e-"));

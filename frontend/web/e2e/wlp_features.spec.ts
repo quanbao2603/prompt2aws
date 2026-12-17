@@ -657,10 +657,11 @@ resource "aws_sqs_queue" "jobs" {
     await previewBanner.getByRole("button", { name: "Discard" }).click();
     await expect(previewBanner).toHaveCount(0);
 
-    // 5. WLP-7B: Switch to Findings tab -> Send to AI Patch -> opens AI drawer in patch mode with prefilled prompt (NO auto-submit).
+    // 5. WLP-7B: Switch to Findings tab -> Checklist -> Send to AI Patch -> opens AI drawer in patch mode with prefilled prompt (NO auto-submit).
     await page.getByTestId("workbench-tools-trigger").click();
     await page.getByRole("menuitem", { name: /^Findings/i }).click();
     await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+    await page.getByTestId("findings-tab-checklist").click();
 
     const sendToAiBtn = page.getByTestId("finding-send-ai-btn-0");
     await expect(sendToAiBtn).toBeVisible();

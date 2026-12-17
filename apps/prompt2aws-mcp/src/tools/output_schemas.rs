@@ -1,4 +1,4 @@
-//! Typed MCP `outputSchema` definitions for all 42 tools (`M2-3`, `M-P1-1`).
+//! Typed MCP `outputSchema` definitions for all 45 tools (`M2-3`, `M-P1-1`).
 #![allow(dead_code)]
 
 use schemars::JsonSchema;
@@ -131,6 +131,14 @@ pub(crate) struct ReviewArchitectureOutput {
     pub estimate_status: String,
     pub budget_evaluation: BudgetEvaluationSchema,
     pub monthly_budget_estimate_enforced: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct ReviewAwsLiveOutput {
+    pub document_id: String,
+    pub document_revision: u64,
+    pub region: String,
+    pub bundle: Value,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -8,8 +8,8 @@ use p2a_schema::{
 use p2a_well_architected::autofix::merge_node_metadata_op;
 use p2a_well_architected::{
     make_finding_id, review_architecture_with_catalog, AutoFixContext, AutoFixEligibilityContext,
-    AutoFixPlan, Confidence, FindingEvidence, FindingSeverity, FindingStatus, Pillar,
-    RemediationStep, ReviewFinding, ReviewOptions, RuleEvalContext, RuleRegistry,
+    AutoFixPlan, Confidence, FindingEvidence, FindingSeverity, FindingSource, FindingStatus,
+    Pillar, RemediationStep, ReviewFinding, ReviewOptions, RuleEvalContext, RuleRegistry,
     WellArchitectedError, WellArchitectedRule,
 };
 use serde_json::json;
@@ -81,6 +81,9 @@ impl WellArchitectedRule for CustomOwnerTagRule {
                 active_waiver_id: None,
                 waiver_note: None,
                 autofix_available: false,
+                source: FindingSource::DesignTimeRule,
+                rule_default_severity: None,
+                authority: None,
             });
         }
     }

@@ -1,4 +1,4 @@
-import type { ArchitectureFinding } from "../../api/types";
+import type { ArchitectureFinding, PolicyWaiver } from "../../api/types";
 
 export interface WaiverPresetDraft {
   waiver_id?: string;
@@ -45,5 +45,19 @@ export function createDefaultWaiverDraft(findingId: string): WaiverPresetDraft {
     owner: "",
     days: WAIVER_DEFAULTS.days,
     approved_by: WAIVER_DEFAULTS.approvedBy
+  };
+}
+
+export function createWaiverDraftFromPolicy(
+  waiver: PolicyWaiver,
+  nowMs: number = Date.now()
+): WaiverPresetDraft {
+  return {
+    waiver_id: waiver.waiver_id,
+    finding_id: waiver.finding_id,
+    reason: waiver.reason,
+    owner: waiver.owner,
+    days: Math.max(WAIVER_DEFAULTS.minDays, Math.ceil((waiver.expires_at_epoch_secs - nowMs / 1000) / 86400)),
+    approved_by: waiver.approved_by
   };
 }

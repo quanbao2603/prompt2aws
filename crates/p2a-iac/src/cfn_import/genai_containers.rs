@@ -64,6 +64,8 @@ fn resolve_cfn_container_subnets(
             if az_count > 0 {
                 node.metadata
                     .insert("az_count".to_string(), json!(az_count));
+                node.metadata
+                    .insert("multi_az".to_string(), json!(az_count >= 2));
             }
         }
     }
@@ -105,6 +107,9 @@ fn wire_cfn_ecs_service_to_cluster(
             cl_node
                 .metadata
                 .insert("az_count".to_string(), json!(az_count));
+            cl_node
+                .metadata
+                .insert("multi_az".to_string(), json!(az_count >= 2));
         }
     }
 }
@@ -145,6 +150,9 @@ fn wire_cfn_eks_nodegroup(
             cluster_node
                 .metadata
                 .insert("az_count".to_string(), json!(az_count));
+            cluster_node
+                .metadata
+                .insert("multi_az".to_string(), json!(az_count >= 2));
         }
     }
 }

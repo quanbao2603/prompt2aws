@@ -19,8 +19,9 @@ pub use autofix::{
 
 pub use error::{well_architected_error_codes, WellArchitectedError};
 pub use model::{
-    ArchitectureFinding, ArchitectureReviewReport, Confidence, FindingEvidence, FindingSeverity,
-    FindingStatus, PolicyWaiver, RemediationStep, ReviewOptions, ReviewSummary, RuleDefinition,
+    is_safe_aws_doc_url, ArchitectureFinding, ArchitectureReviewReport, AwsAuthorityRef,
+    Confidence, EvaluationScope, FindingEvidence, FindingSeverity, FindingSource, FindingStatus,
+    PolicyWaiver, RemediationStep, ReviewOptions, ReviewSummary, RuleDefinition,
     WellArchitectedPillar,
 };
 pub use pr_comment::{

@@ -139,6 +139,7 @@ impl<'a> McpToolCtx<'a> {
             proposals: self.proposals(),
             governance_drift: self.governance(),
             policy_guard: self.ctx.policy(),
+            cancel: self.cancel,
         }
     }
     pub(crate) fn governance_proposal_deps(&self) -> GovernanceProposalDeps<'_> {
@@ -216,6 +217,16 @@ impl McpAsyncToolCtx<'_> {
             policy_guard: self.ctx.policy(),
             nonce_source: self.ctx.nonce_source(),
             actor: self.ctx.actor(),
+        }
+    }
+
+    pub(crate) fn architecture_review_deps(&self) -> ArchitectureReviewDeps<'_> {
+        ArchitectureReviewDeps {
+            queries: self.queries(),
+            proposals: self.ctx.services().proposal_workflow(),
+            governance_drift: self.ctx.services().governance_drift(),
+            policy_guard: self.ctx.policy(),
+            cancel: self.cancel.as_check(),
         }
     }
 }

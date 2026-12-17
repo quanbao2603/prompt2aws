@@ -1,16 +1,16 @@
-//! Shared deterministic finding builders and `CatalogRegistry`-backed AWS classifiers.
-
-use std::collections::BTreeMap;
+//! Shared metadata parsing and deterministic finding-construction helpers.
 
 use p2a_schema::{ArchitectureDocument, Container, ContainerKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 use crate::model::{
-    ArchitectureFinding, Confidence, FindingEvidence, FindingSeverity, FindingStatus,
-    RemediationStep, RuleDefinition, WellArchitectedPillar,
+    ArchitectureFinding, Confidence, FindingEvidence, FindingSeverity, FindingSource,
+    FindingStatus, RemediationStep, RuleDefinition, WellArchitectedPillar,
 };
 
+pub(crate) use super::authority::builtin_rule_authority;
 pub(crate) use super::az_classifier::resolved_node_az_count;
 pub(crate) use super::catalog_classifiers::*;
 
@@ -249,6 +249,9 @@ impl FindingDraft {
             active_waiver_id: None,
             waiver_note: None,
             autofix_available: false,
+            source: FindingSource::DesignTimeRule,
+            rule_default_severity: None,
+            authority: None,
         }
     }
 }
@@ -269,6 +272,7 @@ pub(crate) fn rule_def(
         title: title.to_string(),
         description: description.to_string(),
         guardrail,
+        authority: builtin_rule_authority(rule_id),
     }
 }
 

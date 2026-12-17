@@ -642,6 +642,11 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.getByTestId("workbench-tools-trigger").click();
     await page.getByRole("menuitem", { name: /^Findings/i }).click();
     await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+    await expect(page.getByTestId("findings-actionable-empty")).toContainText("No confirmed violations");
+
+    await page.getByTestId("findings-tab-checklist").click();
+    await expect(page.locator("[data-testid^='finding-status-badge-']").first()).toHaveText("NEEDS CONFIG");
+    await expect(page.locator("[data-testid^='finding-authority-']").first()).toContainText("WA:");
 
     const firstFixBtn = page.locator("[data-testid^='preview-fix-']").first();
     await expect(firstFixBtn).toBeVisible();
@@ -661,6 +666,8 @@ test.describe("prompt2aws Local Web Canvas Production E2E (P0.2)", () => {
     await page.getByTestId("workbench-tools-trigger").click();
     await page.getByRole("menuitem", { name: /^Findings/i }).click();
     await expect(page.getByText(/AWS Well-Architected & Security\/Cost Guardrails/i)).toBeVisible();
+    await page.getByTestId("findings-tab-checklist").click();
+    await expect(page.locator("[data-testid^='finding-card-']").first()).toBeVisible();
     if (fixTestId) {
       await expect(page.getByTestId(fixTestId)).toHaveCount(0);
     }

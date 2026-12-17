@@ -8,8 +8,12 @@ mod builder;
 mod edge;
 mod genai_containers;
 mod hcl_context;
+pub(crate) mod json_companions;
+pub(crate) mod json_posture;
 mod mapping;
 mod module_mapper;
+pub(crate) mod posture;
+mod posture_companions;
 mod serverless;
 
 use std::collections::BTreeMap;

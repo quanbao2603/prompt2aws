@@ -4,7 +4,7 @@ use crate::model::{
     Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
     WellArchitectedPillar,
 };
-use crate::rules::helpers::{is_public_entry, FindingDraft};
+use crate::rules::helpers::{is_public_entry, rule_def, FindingDraft};
 use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -20,15 +20,14 @@ impl WellArchitectedRule for DataTransferEdgeCachingRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Low,
-            title: "Consider edge caching (CloudFront) or serverless scaling to reduce redundant transfer/idle compute".to_string(),
-            description: "Public web/API entry points serving static or read-heavy traffic benefit from CloudFront edge caching.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Low,
+            "Consider edge caching (CloudFront) or serverless scaling to reduce redundant transfer/idle compute",
+            "Public web/API entry points serving static or read-heavy traffic benefit from CloudFront edge caching.",
+            false,
+        )
     }
 
     fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {

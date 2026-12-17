@@ -5,6 +5,7 @@ import { IcoCheck, IcoTrash, IcoX } from "./SvgIcon";
 import type { AnnotationKind, ArchitectureDocument, EdgeChangesPayload, EdgeRoutingStyleValue } from "../api/types";
 import { collectDescendantContainerIds, findReverseDuplicateEdge } from "../canvas/topologyPatchBuilder";
 import type { SelectedElement } from "./canvas/ArchitectureCanvas";
+import { NodePostureSection } from "./NodePostureSection";
 
 const EdgePropertiesForm = lazy(() => import("./EdgePropertiesForm"));
 const AnnotationPropertiesForm = lazy(() => import("./AnnotationPropertiesForm"));
@@ -101,7 +102,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const inpCls = "p2a-input w-full rounded border px-2 py-1 text-xs";
 
   return (
-    <div className="p2a-panel border-b p-3 text-xs">
+    <div className="p2a-panel overflow-y-auto border-b p-3 text-xs">
           <div className="p2a-row">
             <div>
               <span className="p2a-chip uppercase">{selected.type}</span>
@@ -175,6 +176,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   />
                 </div>
               )}
+              {node ? (
+                <NodePostureSection
+                  node={node}
+                  busy={busy}
+                  onUpdateMetadata={(metadata) => onUpdateNode(node.id, { metadata })}
+                />
+              ) : null}
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <button type="submit" disabled={busy || !label.trim()} className="p2a-btn-navy p2a-sm"><IcoCheck className="h-3 w-3" /> Save</button>
                 {!confirmDelete ? (

@@ -46,10 +46,14 @@ pub use catalog::{
 };
 pub use clock::{ClockPort, FixedClock};
 pub use cloud::{
-    CloudDiscoveryFactoryPort, CloudDiscoveryPort, CloudDiscoveryTargetInfo,
-    CloudDiscoveryTargetRequest, CloudLogsPort, CloudPricingPort, CloudResourceKind,
-    CloudTargetKind, DiscoveredGraph, DiscoveredRelation, DiscoveredResource, DiscoveryRequest,
-    LogEvent, LogQueryRequest, LogQueryResponse, PriceQuote, PriceQuoteRequest,
+    is_valid_aws_profile_name, CloudDiscoveryFactoryPort, CloudDiscoveryPort,
+    CloudDiscoveryTargetInfo, CloudDiscoveryTargetRequest, CloudGovernanceFactoryPort,
+    CloudGovernancePort, CloudLogsPort, CloudPricingPort, CloudResourceKind, CloudTargetKind,
+    DiscoveredGraph, DiscoveredRelation, DiscoveredResource, DiscoveryRequest,
+    LiveConfigComplianceItem, LiveGovernanceFinding, LiveGovernanceReport,
+    LiveGovernanceScanRequest, LiveGovernanceSource, LiveGovernanceSourceReport,
+    LiveGovernanceSourceStatus, LogEvent, LogQueryRequest, LogQueryResponse, PriceQuote,
+    PriceQuoteRequest, WaImprovementItem, WaLensReviewSummary, WaWorkloadSummary,
     CLOUD_RESOURCE_KIND_ATTR, MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES, MAX_LOG_EVENTS,
 };
 pub use error::{port_error_codes, PortError, PortErrorCategory};

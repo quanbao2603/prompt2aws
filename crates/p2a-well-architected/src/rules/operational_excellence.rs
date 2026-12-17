@@ -32,16 +32,14 @@ impl WellArchitectedRule for AuditLoggingMissingRule {
     }
 
     fn definition(&self) -> RuleDefinition {
-        RuleDefinition {
-            rule_id: self.id().to_string(),
-            version: "1.0".to_string(),
-            pillar: self.pillar(),
-            default_severity: FindingSeverity::Medium,
-            title: "Workload should include centralized CloudWatch/CloudTrail audit logging"
-                .to_string(),
-            description: "Include CloudWatch Logs or CloudTrail observability for operational troubleshooting and audit trails.".to_string(),
-            guardrail: false,
-        }
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Workload should include centralized CloudWatch/CloudTrail audit logging",
+            "Include CloudWatch Logs or CloudTrail observability for operational troubleshooting and audit trails.",
+            false,
+        )
     }
 
     fn supports_autofix(&self) -> bool {
@@ -121,7 +119,12 @@ pub(crate) fn policy_log_retention_target(doc: &ArchitectureDocument, node: &Nod
 pub(crate) fn current_log_retention_days(node: &Node) -> Option<u64> {
     meta_u64(
         &node.metadata,
-        &["retention_in_days", "retention_days", "RetentionInDays"],
+        &[
+            "retention_in_days",
+            "log_retention_days",
+            "retention_days",
+            "RetentionInDays",
+        ],
     )
     .filter(|&d| d > 0)
 }

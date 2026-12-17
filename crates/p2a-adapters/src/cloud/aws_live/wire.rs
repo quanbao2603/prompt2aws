@@ -26,13 +26,23 @@ pub(super) struct WireContext<'a> {
     pub region: &'a str,
 }
 
-struct JsonRpcCall<'a> {
-    service: &'a str,
-    sigv4_service: &'a str,
-    action: &'a str,
-    amz_target: &'a str,
-    content_type: &'a str,
-    payload: String,
+pub(super) struct JsonRpcCall<'a> {
+    pub(super) service: &'a str,
+    pub(super) sigv4_service: &'a str,
+    pub(super) action: &'a str,
+    pub(super) amz_target: &'a str,
+    pub(super) content_type: &'a str,
+    pub(super) payload: String,
+}
+
+pub(super) struct RestJsonCall<'a> {
+    pub(super) service: &'a str,
+    pub(super) sigv4_service: &'a str,
+    pub(super) action: &'a str,
+    pub(super) method: Method,
+    pub(super) path: &'a str,
+    pub(super) query: &'a BTreeMap<&'a str, String>,
+    pub(super) payload: Option<String>,
 }
 
 async fn execute_signed_bytes(
@@ -150,7 +160,46 @@ async fn call_rest_raw(
     .map_err(|e| scrub_port_error_credentials(e, ctx.creds))
 }
 
-async fn call_json_rpc_raw(
+pub(super) async fn call_rest_json_raw(
+    ctx: &WireContext<'_>,
+    request: RestJsonCall<'_>,
+    cancel: &dyn CancellationCheck,
+) -> Result<Value, PortError> {
+    let canonical_query = build_sorted_query(request.query);
+    let query_opt = (!canonical_query.is_empty()).then_some(canonical_query.as_str());
+    let default_host = format!("{}.{}.amazonaws.com", request.service, ctx.region);
+    let override_prefix = format!("/aws/{}", request.service);
+    let (url, host, canonical_uri) =
+        ctx.config
+            .resolve_rest_target(&default_host, request.path, &override_prefix, query_opt)?;
+    let payload_bytes = request.payload.unwrap_or_default().into_bytes();
+    let mut headers = vec![("Accept", "application/json")];
+    if !payload_bytes.is_empty() {
+        headers.push(("Content-Type", "application/json"));
+    }
+    let bytes = execute_signed_bytes(
+        ctx,
+        &SignedAwsHttpCall {
+            service: request.service,
+            sigv4_service: request.sigv4_service,
+            sigv4_region: ctx.region,
+            action: request.action,
+            method: request.method,
+            url,
+            host,
+            canonical_uri,
+            canonical_query,
+            extra_headers: &headers,
+            payload: payload_bytes,
+        },
+        cancel,
+    )
+    .await?;
+    parse_json_bytes(request.service, request.action, &bytes)
+        .map_err(|e| scrub_port_error_credentials(e, ctx.creds))
+}
+
+pub(super) async fn call_json_rpc_raw(
     ctx: &WireContext<'_>,
     rpc: JsonRpcCall<'_>,
     cancel: &dyn CancellationCheck,

@@ -40,7 +40,7 @@ pub use self::eca::{
     CompareSourcesArgs, CompareWorkspaceDriftArgs, EvaluateGuardrailsArgs, GetDriftReportArgs,
     ImportCloudFormationPreviewArgs, ImportIacPreviewArgs, ListWorkspaceIacFilesArgs,
     PreviewFindingAutofixArgs, ProposeDiagramToIacArgs, ProposeIacToDiagramArgs,
-    ReviewArchitectureArgs, ValidateIacArgs,
+    ReviewArchitectureArgs, ReviewAwsLiveArgs, ValidateIacArgs,
 };
 pub use self::enums::*;
 pub use self::lifecycle::{

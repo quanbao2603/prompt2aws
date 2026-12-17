@@ -79,23 +79,16 @@ pub(super) fn build_cfn_metadata(
     if !intrinsics.is_empty() {
         metadata.insert("opaque_intrinsics".to_string(), json!(intrinsics));
     }
-    if let Some(enc) = props.get("StorageEncrypted").and_then(Value::as_bool) {
-        metadata.insert("storage_encrypted".to_string(), json!(enc));
-    }
     if let Some(maz) = props.get("MultiAZ").and_then(Value::as_bool) {
         metadata.insert("multi_az".to_string(), json!(maz));
     }
     if let Some(pub_db) = props.get("PubliclyAccessible").and_then(Value::as_bool) {
         metadata.insert("publicly_accessible".to_string(), json!(pub_db));
     }
-    if let Some(pab) = props.get("PublicAccessBlockConfiguration") {
-        let blocked = pab.get("BlockPublicAcls").and_then(Value::as_bool) == Some(true)
-            && pab.get("BlockPublicPolicy").and_then(Value::as_bool) == Some(true);
-        metadata.insert("public_access_block".to_string(), json!(blocked));
-    }
 
     enrich_serverless_cfn_metadata(rtype, props, &mut metadata, redactor);
     super::edge::enrich_cfn_edge_genai_metadata(rtype, props, &mut metadata, redactor);
+    super::posture::enrich_cfn_posture_metadata(rtype, props, &mut metadata, redactor);
     metadata
 }
 

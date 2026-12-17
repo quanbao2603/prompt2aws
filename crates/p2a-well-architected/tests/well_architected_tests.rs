@@ -245,8 +245,8 @@ fn well_architected_error_exposes_stable_codes_and_non_retryable_classification(
 #[test]
 fn rule_registry_supports_ocp_custom_rule_registration_without_modifying_evaluator() {
     use p2a_well_architected::{
-        make_finding_id, Confidence, FindingEvidence, Pillar, ReviewFinding, RuleEvalContext,
-        RuleRegistry, WellArchitectedRule,
+        make_finding_id, Confidence, FindingEvidence, FindingSource, Pillar, ReviewFinding,
+        RuleEvalContext, RuleRegistry, WellArchitectedRule,
     };
 
     struct CustomTaggingRule;
@@ -284,6 +284,9 @@ fn rule_registry_supports_ocp_custom_rule_registration_without_modifying_evaluat
                 active_waiver_id: None,
                 waiver_note: None,
                 autofix_available: false,
+                source: FindingSource::DesignTimeRule,
+                rule_default_severity: None,
+                authority: None,
             });
         }
     }

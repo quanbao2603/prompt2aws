@@ -160,24 +160,54 @@ impl WellArchitectedRule for LambdaFailureHandlingRule {
                             out,
                         );
                     }
-                    LambdaInvocationMode::Unknown => out.push(
-                        SingleElementFinding {
-                            rule_id: self.id(),
-                            pillar: self.pillar(),
-                            severity: FindingSeverity::Unknown,
-                            status: FindingStatus::Unknown,
-                            confidence: Confidence::Low,
-                            element_id: &n.id,
-                            title: format!("Lambda '{}' invocation mode and failure handling are unknown", n.label),
-                            rationale: "Missing invocation_type/trigger evidence is never treated as a definite Fail or silent Pass.",
-                            field: "metadata.invocation_type",
-                            observed: "<missing>".to_string(),
-                            expected: "explicit invocation_type (sync | async | sqs) and failure handling",
-                            remediation_step: "Specify metadata.invocation_type (sync, async, or sqs) and failure destination if async.",
-                            iac_hint: None,
+                    LambdaInvocationMode::Unknown => {
+                        let has_failure_edge = edges.iter().any(|e| {
+                            e.from == n.id
+                                && (edge_mentions_dlq(
+                                    e,
+                                    nodes_by_id.get(e.to.as_str()).copied(),
+                                    ctx.catalog,
+                                ) || edge_mentions_on_failure(e))
+                        });
+                        let has_failure_meta = check_meta_configured(
+                            &n.metadata,
+                            &[
+                                "dlq_arn",
+                                "dead_letter_target_arn",
+                                "dead_letter_config",
+                                "dlq_target",
+                                "has_dlq",
+                                "dlq_configured",
+                                "on_failure_destination",
+                                "destination_on_failure",
+                                "failure_destination",
+                                "failure_destination_arn",
+                            ],
+                        ) == Some(true);
+                        if !(has_failure_edge || has_failure_meta) {
+                            out.push(
+                                SingleElementFinding {
+                                    rule_id: self.id(),
+                                    pillar: self.pillar(),
+                                    severity: FindingSeverity::Unknown,
+                                    status: FindingStatus::Unknown,
+                                    confidence: Confidence::Low,
+                                    element_id: &n.id,
+                                    title: format!(
+                                        "Lambda '{}' invocation mode and failure handling are unknown",
+                                        n.label
+                                    ),
+                                    rationale: "Missing invocation_type/trigger evidence is never treated as a definite Fail or silent Pass.",
+                                    field: "metadata.invocation_type",
+                                    observed: "<missing>".to_string(),
+                                    expected: "explicit invocation_type (sync | async | sqs) and failure handling",
+                                    remediation_step: "Specify metadata.invocation_type (sync, async, or sqs) and failure destination if async.",
+                                    iac_hint: None,
+                                }
+                                .build(ctx.topology_fingerprint),
+                            );
                         }
-                        .build(ctx.topology_fingerprint),
-                    ),
+                    }
                 }
             }
         }
@@ -219,9 +249,15 @@ fn evaluate_esm(
                 ],
             )
         });
+    let has_failure_edge = edges.iter().any(|e| {
+        e.from == n.id
+            && (edge_mentions_dlq(e, nodes_by_id.get(e.to.as_str()).copied(), ctx.catalog)
+                || edge_mentions_on_failure(e))
+    });
     let effective = match (esm_dest, sqs_has_redrive) {
         (Some(true), _) | (_, Some(true)) => Some(true),
         (Some(false), _) | (_, Some(false)) => Some(false),
+        _ if has_failure_edge => Some(true),
         _ => None,
     };
     match effective {
@@ -299,6 +335,7 @@ fn evaluate_async(
             "dead_letter_config",
             "dlq_target",
             "has_dlq",
+            "dlq_configured",
         ],
     )
     .unwrap_or(false);

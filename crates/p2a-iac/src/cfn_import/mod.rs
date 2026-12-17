@@ -7,6 +7,8 @@ mod builder;
 mod edge;
 mod genai_containers;
 mod mapping;
+mod posture;
+mod posture_companions;
 
 use std::collections::BTreeMap;
 

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use p2a_catalog::CatalogRegistry;
-use p2a_ports::{CloudTargetKind, DiscoveredGraph, DiscoveredResource};
+use p2a_ports::{CloudTargetKind, DiscoveredGraph, DiscoveredResource, CLOUD_RESOURCE_KIND_ATTR};
 use p2a_schema::layout::LayoutOverrides;
 use p2a_schema::model::{
     ArchitecturePage, AwsRefSource, AwsResourceRef, CatalogRef, Container, ContainerKind,
@@ -15,6 +15,8 @@ use p2a_schema::{
     canonicalize_document, ArchitectureDocument, AWS_CATALOG_ID, CURRENT_SCHEMA_VERSION,
     CURRENT_SPEC_REVISION,
 };
+use p2a_security_core::Redactor;
+use serde_json::{json, Value};
 
 use super::catalog_lookup::{resolve_mapping_and_entry, resolve_node_kind, resolve_node_parent};
 
@@ -157,7 +159,7 @@ fn map_vpc_containers(
             parent: Some(scope.region_id.clone()),
             icon_ref: None,
             border_style: None,
-            metadata: BTreeMap::new(),
+            metadata: extract_forwarded_metadata(&r.attributes),
             iac: None,
             aws_ref: Some(build_aws_ref(r, scope.aws_source)),
         });
@@ -198,7 +200,7 @@ fn map_subnet_containers(
             parent: Some(parent_vpc),
             icon_ref: None,
             border_style: None,
-            metadata: BTreeMap::new(),
+            metadata: extract_forwarded_metadata(&r.attributes),
             iac: None,
             aws_ref: Some(build_aws_ref(r, scope.aws_source)),
         });
@@ -255,7 +257,7 @@ fn map_service_node(
         parent,
         catalog_ref,
         icon_ref: None,
-        metadata: BTreeMap::new(),
+        metadata: extract_forwarded_metadata(&r.attributes),
         iac: None,
         pricing: None,
         simulation: None,
@@ -356,6 +358,65 @@ fn build_aws_ref(r: &DiscoveredResource, source: AwsRefSource) -> AwsResourceRef
         region: Some(r.region.clone()),
         source,
     }
+}
+
+const BOOL_POSTURE_KEYS: &str = concat!(
+    "public_access_block|encrypted|storage_encrypted|lifecycle_enabled|multi_az|",
+    "publicly_accessible|pitr_enabled|key_rotation_enabled|enable_key_rotation|has_dlq|",
+    "oac_enabled|waf_enabled|https_only|tls_enabled|invocation_logging_enabled|",
+    "throttling_enabled|rotation_enabled|scan_on_push|disable_execute_api_endpoint"
+);
+const U64_POSTURE_KEYS: &str = concat!(
+    "backup_retention_days|backup_retention_period|retention_in_days|",
+    "reserved_concurrent_executions|throttling_burst_limit|az_count|desired_count|",
+    "memory_size|timeout|node_count|ingress_port"
+);
+const SECRET_KEY_PATTERNS: &str =
+    "password|secret|token|private_key|credential|api_key|apikey|access_key";
+
+fn normalize_discovered_attr(key: &str, raw: &Value) -> Value {
+    if let Some(s) = raw.as_str().map(str::trim) {
+        if BOOL_POSTURE_KEYS.split('|').any(|k| k == key) {
+            if s.eq_ignore_ascii_case("true") {
+                return json!(true);
+            }
+            if s.eq_ignore_ascii_case("false") {
+                return json!(false);
+            }
+        } else if U64_POSTURE_KEYS.split('|').any(|k| k == key) {
+            if let Ok(n) = s.parse::<u64>() {
+                return json!(n);
+            }
+        } else if key == "throttling_rate_limit" {
+            if let Some(n) = s.parse::<f64>().ok().filter(|n| n.is_finite()) {
+                return json!(n);
+            }
+        }
+    }
+    raw.clone()
+}
+
+fn extract_forwarded_metadata(attrs: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    if attrs.is_empty() {
+        return BTreeMap::new();
+    }
+    let redactor = Redactor::new();
+    let mut out = BTreeMap::new();
+    for (k, v) in attrs {
+        let lower = k.to_ascii_lowercase();
+        if k == CLOUD_RESOURCE_KIND_ATTR
+            || k.starts_with('_')
+            || SECRET_KEY_PATTERNS.split('|').any(|kw| lower.contains(kw))
+            || v.is_null()
+            || v.as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            continue;
+        }
+        let mut normalized = normalize_discovered_attr(k, v);
+        redactor.redact_json_value(&mut normalized);
+        out.insert(k.clone(), normalized);
+    }
+    out
 }
 
 fn sanitize_stable_id(prefix: &str, raw: &str) -> String {

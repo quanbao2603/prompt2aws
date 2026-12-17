@@ -4,7 +4,8 @@ use std::sync::{Arc, RwLock};
 
 use p2a_ports::{
     CloudDiscoveryFactoryPort, CloudDiscoveryPort, CloudDiscoveryTargetInfo,
-    CloudDiscoveryTargetRequest, CloudLogsPort, CloudPricingPort, CloudTargetKind, PortError,
+    CloudDiscoveryTargetRequest, CloudGovernanceFactoryPort, CloudGovernancePort, CloudLogsPort,
+    CloudPricingPort, CloudTargetKind, PortError,
 };
 use p2a_security::OutboundNetPolicy;
 
@@ -83,6 +84,7 @@ pub fn build_cloud_discovery_by_target_with_profile(
 pub struct OptionalAwsCloudPorts {
     pub pricing: Option<Arc<dyn CloudPricingPort>>,
     pub logs: Option<Arc<dyn CloudLogsPort>>,
+    pub governance: Option<Arc<dyn CloudGovernancePort>>,
 }
 
 impl std::fmt::Debug for OptionalAwsCloudPorts {
@@ -90,6 +92,7 @@ impl std::fmt::Debug for OptionalAwsCloudPorts {
         f.debug_struct("OptionalAwsCloudPorts")
             .field("has_pricing", &self.pricing.is_some())
             .field("has_logs", &self.logs.is_some())
+            .field("has_governance", &self.governance.is_some())
             .finish()
     }
 }
@@ -112,7 +115,12 @@ pub fn build_optional_aws_cloud_ports(
             pricing: Some(Arc::new(super::aws_live::AwsOnlinePricingAdapter::new(
                 aws_cfg.clone(),
             ))),
-            logs: Some(Arc::new(super::aws_live::AwsLiveLogsAdapter::new(aws_cfg))),
+            logs: Some(Arc::new(super::aws_live::AwsLiveLogsAdapter::new(
+                aws_cfg.clone(),
+            ))),
+            governance: Some(Arc::new(super::aws_live::AwsLiveGovernanceAdapter::new(
+                aws_cfg,
+            ))),
         }
     }
     #[cfg(not(feature = "aws-live"))]
@@ -121,6 +129,7 @@ pub fn build_optional_aws_cloud_ports(
         OptionalAwsCloudPorts {
             pricing: None,
             logs: None,
+            governance: None,
         }
     }
 }
@@ -157,6 +166,38 @@ impl CloudDiscoveryFactoryPort for DefaultCloudDiscoveryFactory {
             local_target("ministack-live", CloudTargetKind::MiniStack),
             local_target("mock", CloudTargetKind::Mock),
         ]
+    }
+}
+
+impl CloudGovernanceFactoryPort for DefaultCloudDiscoveryFactory {
+    fn build_governance(
+        &self,
+        req: &CloudDiscoveryTargetRequest,
+    ) -> Result<Arc<dyn CloudGovernancePort>, PortError> {
+        match req.target.trim().to_ascii_lowercase().as_str() {
+            "aws" | "aws-live" => {
+                #[cfg(feature = "aws-live")]
+                {
+                    let mut config =
+                        super::aws_live::AwsLiveConfig::new(&req.region, req.profile.clone());
+                    if let Some(policy) = self.active_policy_override() {
+                        config = config.with_net_policy(policy);
+                    }
+                    Ok(Arc::new(super::aws_live::AwsLiveGovernanceAdapter::new(
+                        config,
+                    )))
+                }
+                #[cfg(not(feature = "aws-live"))]
+                {
+                    Err(PortError::not_supported(
+                        "live AWS governance requires compiling with `--features aws-live`",
+                    ))
+                }
+            }
+            other => Err(PortError::not_supported(format!(
+                "unsupported governance target '{other}'; expected aws | aws-live"
+            ))),
+        }
     }
 }
 
