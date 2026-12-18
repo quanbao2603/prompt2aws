@@ -5,7 +5,8 @@ use std::sync::{Arc, RwLock};
 use p2a_ports::{
     CloudDiscoveryFactoryPort, CloudDiscoveryPort, CloudDiscoveryTargetInfo,
     CloudDiscoveryTargetRequest, CloudGovernanceFactoryPort, CloudGovernancePort, CloudLogsPort,
-    CloudPricingPort, CloudTargetKind, PortError,
+    CloudPricingFactoryPort, CloudPricingPort, CloudPricingTargetRequest, CloudTargetKind,
+    PortError,
 };
 use p2a_security::OutboundNetPolicy;
 
@@ -197,6 +198,40 @@ impl CloudGovernanceFactoryPort for DefaultCloudDiscoveryFactory {
             other => Err(PortError::not_supported(format!(
                 "unsupported governance target '{other}'; expected aws | aws-live"
             ))),
+        }
+    }
+}
+
+impl CloudPricingFactoryPort for DefaultCloudDiscoveryFactory {
+    fn is_available(&self) -> bool {
+        cfg!(feature = "aws-live")
+    }
+
+    fn build_pricing(
+        &self,
+        req: &CloudPricingTargetRequest,
+    ) -> Result<Arc<dyn CloudPricingPort>, PortError> {
+        #[cfg(feature = "aws-live")]
+        {
+            let mut cfg =
+                super::aws_live::AwsLiveConfig::new(req.region.clone(), req.profile.clone());
+            if let Some(ref ep) = req.endpoint_override {
+                let trimmed = ep.trim();
+                if !trimmed.is_empty() {
+                    cfg = cfg.with_endpoint_override(trimmed);
+                }
+            }
+            if let Some(policy) = self.active_policy_override() {
+                cfg = cfg.with_net_policy(policy);
+            }
+            Ok(Arc::new(super::aws_live::AwsOnlinePricingAdapter::new(cfg)))
+        }
+        #[cfg(not(feature = "aws-live"))]
+        {
+            let _ = req;
+            Err(PortError::not_supported(
+                "online AWS pricing requires compiling with `--features aws-live`",
+            ))
         }
     }
 }

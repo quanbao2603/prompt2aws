@@ -1,14 +1,9 @@
-//! Offline deterministic Terraform HCL baseline and offline AWS cost estimation routes.
-
-use std::collections::BTreeMap;
+//! Offline deterministic Terraform HCL baseline routes.
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use p2a_application::{
-    evaluate_budget_against_pricing, resolve_effective_monthly_budget_usd, ApplicationError,
-    IacTargetFormat, PricingEstimateOptions, PricingWhatIfNodeOverride,
-};
+use p2a_application::{ApplicationError, IacTargetFormat};
 use serde::Deserialize;
 
 use crate::dto::{ApiError, API_CONTRACT_VERSION};
@@ -80,97 +75,5 @@ pub async fn workbench_terraform_handler(
     Ok(Json(serde_json::json!({
         "api_version": API_CONTRACT_VERSION,
         "bundle": bundle
-    })))
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct WorkbenchPricingQuery {
-    #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    #[serde(default, alias = "monthly_budget_usd")]
-    pub budget: Option<f64>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct PricingWhatIfRequestDto {
-    #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default)]
-    pub page_id: Option<String>,
-    #[serde(default, alias = "monthly_budget_usd")]
-    pub budget: Option<f64>,
-    #[serde(default)]
-    pub overrides: BTreeMap<String, PricingWhatIfNodeOverride>,
-}
-
-/// `GET /api/v1/documents/{id}/workbench/pricing` — Page-aware offline AWS cost estimate (never mutates doc).
-pub async fn workbench_pricing_handler(
-    State(app): State<AppFacadeState>,
-    AxumPath(id): AxumPath<String>,
-    Query(q): Query<WorkbenchPricingQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let opts = PricingEstimateOptions {
-        region: q.region,
-        page_id: q.page_id,
-        what_if_overrides: BTreeMap::new(),
-    };
-    run_pricing_what_if(app, id, opts, q.budget, false).await
-}
-
-/// `POST /api/v1/documents/{id}/workbench/pricing` — RAM-only What-If offline pricing (never mutates doc).
-pub async fn workbench_pricing_what_if_handler(
-    State(app): State<AppFacadeState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<PricingWhatIfRequestDto>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let opts = PricingEstimateOptions {
-        region: req.region,
-        page_id: req.page_id,
-        what_if_overrides: req.overrides,
-    };
-    run_pricing_what_if(app, id, opts, req.budget, true).await
-}
-
-async fn run_pricing_what_if(
-    app: AppFacadeState,
-    id: String,
-    opts: PricingEstimateOptions,
-    request_budget: Option<f64>,
-    what_if_mode: bool,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let services = app.services_arc();
-    let app_for_policy = app.clone();
-    let (report, budget_eval) = tokio::task::spawn_blocking(move || {
-        let policy_budget = app_for_policy.resolve_policy_budget_usd()?;
-        let effective_budget = resolve_effective_monthly_budget_usd(policy_budget, request_budget)
-            .map_err(ApiError::from_app)?;
-        let Some(doc) = services
-            .document_queries()
-            .get_document(&id)
-            .map_err(ApiError::from_app)?
-        else {
-            return Err(doc_not_found_error());
-        };
-        let report = services
-            .cloud_pricing()
-            .estimate_offline_with_options(&doc, &opts)
-            .map_err(ApiError::from_app)?;
-        let budget_eval = evaluate_budget_against_pricing(&report, effective_budget);
-        Ok((report, budget_eval))
-    })
-    .await
-    .map_err(server_join_error)??;
-
-    Ok(Json(serde_json::json!({
-        "api_version": API_CONTRACT_VERSION,
-        "what_if_mode": what_if_mode,
-        "pricing": report,
-        "budget_evaluation": budget_eval,
-        "effective_monthly_budget_usd": budget_eval.effective_monthly_budget_usd,
-        "estimate_status": budget_eval.estimate_status,
-        "monthly_budget_estimate_enforced": budget_eval.monthly_budget_estimate_enforced,
-        "monthly_budget_enforced": budget_eval.monthly_budget_enforced
     })))
 }

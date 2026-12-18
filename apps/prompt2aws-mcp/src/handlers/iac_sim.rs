@@ -6,6 +6,7 @@ use p2a_application::{
     evaluate_budget_against_pricing, resolve_effective_monthly_budget_usd, CloudPricingFacade,
     DocumentQueries, GovernanceDriftFacade, IacTargetFormat, PricingEstimateOptions,
     PricingWhatIfNodeOverride, ProposalSubtype, ProposalWorkflowFacade, RenderArchitectureRequest,
+    WorkloadPreset,
 };
 use p2a_ports::{ApprovalActor, CancellationCheck};
 use p2a_schema::{fingerprint_topology, profiles::SimulationMode, ArchitectureDocument};
@@ -66,13 +67,12 @@ pub(crate) fn generate_terraform(
     }))
 }
 
-pub(crate) fn estimate_pricing(
+fn validate_and_resolve_pricing(
     queries: &DocumentQueries<'_>,
     proposals: &ProposalWorkflowFacade<'_>,
-    pricing: &CloudPricingFacade<'_>,
     policy_guard: &McpPolicyGuard,
     args: EstimatePricingArgs,
-) -> Result<Value, ToolExecError> {
+) -> Result<ValidatedPricingInput, ToolExecError> {
     let (doc, source_kind, proposal_id) = resolve_document_or_proposal_target(
         queries,
         proposals,
@@ -86,7 +86,7 @@ pub(crate) fn estimate_pricing(
     )
     .map_err(ToolExecError::from_app_err)?;
     let mut overrides = BTreeMap::new();
-    for item in args.what_if_overrides {
+    for item in &args.what_if_overrides {
         let nid = item.node_id.trim().to_string();
         if nid.is_empty() {
             return Err(ToolExecError::invalid_input(
@@ -105,33 +105,98 @@ pub(crate) fn estimate_pricing(
         overrides.insert(
             nid,
             PricingWhatIfNodeOverride {
-                sku: item.sku,
+                sku: item.sku.clone(),
                 quantity: item.quantity,
             },
         );
     }
-    let report = pricing
-        .estimate_offline_with_options(
-            &doc,
-            &PricingEstimateOptions {
-                region: args.region,
-                page_id: args.page_id,
-                what_if_overrides: overrides,
-            },
-        )
-        .map_err(ToolExecError::from_app_err)?;
-    let budget_eval = evaluate_budget_against_pricing(&report, eff_budget);
-    Ok(json!({
-        "document_id": doc.meta.id,
-        "source_kind": source_kind,
-        "proposal_id": proposal_id,
+    let options = PricingEstimateOptions {
+        region: args.region,
+        page_id: args.page_id,
+        what_if_overrides: overrides,
+        workload_preset: WorkloadPreset::from_str_opt(args.workload_preset.as_deref()),
+        force_refresh: args.force_refresh,
+    };
+    Ok(ValidatedPricingInput {
+        doc,
+        source_kind,
+        proposal_id,
+        eff_budget,
+        options,
+        online: args.online,
+        profile: args.profile,
+    })
+}
+
+struct ValidatedPricingInput {
+    doc: ArchitectureDocument,
+    source_kind: &'static str,
+    proposal_id: Option<String>,
+    eff_budget: Option<f64>,
+    options: PricingEstimateOptions,
+    online: bool,
+    profile: Option<String>,
+}
+
+fn finalize_pricing_response(
+    input: ValidatedPricingInput,
+    report: p2a_application::PricingReport,
+) -> Value {
+    let budget_eval = evaluate_budget_against_pricing(&report, input.eff_budget);
+    json!({
+        "document_id": input.doc.meta.id,
+        "source_kind": input.source_kind,
+        "proposal_id": input.proposal_id,
         "pricing": report,
         "effective_monthly_budget_usd": budget_eval.effective_monthly_budget_usd,
         "estimate_status": budget_eval.estimate_status,
         "budget_evaluation": budget_eval,
         "monthly_budget_estimate_enforced": budget_eval.monthly_budget_estimate_enforced,
         "monthly_budget_enforced": budget_eval.monthly_budget_enforced
-    }))
+    })
+}
+
+/// Zero-mutation offline pricing evaluation for `resources/read` (`p2a://documents/{id}/pricing`).
+pub(crate) fn estimate_pricing_offline(
+    queries: &DocumentQueries<'_>,
+    proposals: &ProposalWorkflowFacade<'_>,
+    pricing: &CloudPricingFacade<'_>,
+    policy_guard: &McpPolicyGuard,
+    args: EstimatePricingArgs,
+) -> Result<Value, ToolExecError> {
+    let input = validate_and_resolve_pricing(queries, proposals, policy_guard, args)?;
+    let report = pricing
+        .estimate_offline_with_options(&input.doc, &input.options)
+        .map_err(ToolExecError::from_app_err)?;
+    Ok(finalize_pricing_response(input, report))
+}
+
+pub(crate) async fn estimate_pricing(
+    queries: &DocumentQueries<'_>,
+    proposals: &ProposalWorkflowFacade<'_>,
+    pricing: &CloudPricingFacade<'_>,
+    policy_guard: &McpPolicyGuard,
+    args: EstimatePricingArgs,
+    cancel: &dyn CancellationCheck,
+) -> Result<Value, ToolExecError> {
+    let input = validate_and_resolve_pricing(queries, proposals, policy_guard, args)?;
+    let report = if input.online {
+        let outcome = pricing
+            .estimate_online_cost_with_profile(
+                &input.doc,
+                &input.options,
+                input.profile.clone(),
+                cancel,
+            )
+            .await
+            .map_err(ToolExecError::from_app_err)?;
+        outcome.report
+    } else {
+        pricing
+            .estimate_offline_with_options(&input.doc, &input.options)
+            .map_err(ToolExecError::from_app_err)?
+    };
+    Ok(finalize_pricing_response(input, report))
 }
 
 pub(crate) fn run_simulation(

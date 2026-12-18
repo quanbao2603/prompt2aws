@@ -37,7 +37,11 @@ pub use client::{
 pub use discovery::{AwsLiveDiscoveryAdapter, DISCOVERY_IAM_ACTIONS};
 pub use governance::AwsLiveGovernanceAdapter;
 pub use logs::AwsLiveLogsAdapter;
-pub use pricing::AwsOnlinePricingAdapter;
+pub use pricing::{
+    build_get_products_payload, parse_get_products_candidate, parse_get_products_hourly_usd,
+    AwsOnlinePricingAdapter, ParsedQuoteCandidate, ServicePricingQuerySpec, ALL_SPECS,
+    MAX_GET_PRODUCTS_PAGES, MAX_GET_PRODUCTS_RESULTS,
+};
 
 #[cfg(test)]
 mod tests {
@@ -234,6 +238,7 @@ mod tests {
                     region: "us-east-1".to_string(),
                     service_code: "AmazonEC2".to_string(),
                     instance_type_hint: None,
+                    ..Default::default()
                 },
                 &NeverCancelled,
             )

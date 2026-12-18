@@ -154,8 +154,6 @@ fn challenger_cli_capability_exit2_doctor_readonly_and_overwrite_stdin_guards() 
         ],
         vec!["render", "--format", "drawio-multipage", "--scale", "2"],
         vec!["render", "--format", "svg", "--scale", "2"],
-        vec!["price", "--online", "--page", "page_1"],
-        vec!["price", "--online", "--what-if", "n1=qty:2"],
     ] {
         let out = Command::new(bin)
             .args(&bad[..1])

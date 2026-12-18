@@ -52,6 +52,9 @@ impl CloudPricingPort for RecordingPricingPort {
                     monthly_usd_est: 30.37,
                     source: "aws-pricing-api-live".to_string(),
                     effective_date: "2026-12-01".to_string(),
+                    unit: p2a_ports::PriceUnit::PerHour,
+                    unit_price_usd: 0.0416,
+                    ..Default::default()
                 }));
             }
             Ok(None)

@@ -316,15 +316,27 @@ impl<'a> CliReadServices<'a> {
         self.0.cloud_pricing().has_cloud_pricing()
     }
 
-    pub async fn estimate_online_cost(
+    pub async fn estimate_online_cost_with_profile(
         &self,
         doc: &ArchitectureDocument,
         options: &PricingEstimateOptions,
+        profile: Option<&str>,
         cancel: &dyn CancellationCheck,
     ) -> Result<OnlinePricingOutcome, ApplicationError> {
         self.0
             .cloud_pricing()
-            .estimate_online_cost(doc, options, cancel)
+            .estimate_online_cost_with_profile(doc, options, profile.map(str::to_string), cancel)
+            .await
+    }
+
+    pub async fn sync_official_bulk_pricing(
+        &self,
+        request: p2a_ports::BulkPricingSyncRequest,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<p2a_ports::BulkPricingSyncResult, ApplicationError> {
+        self.0
+            .cloud_pricing()
+            .sync_official_bulk_pricing(request, cancel)
             .await
     }
 

@@ -2582,6 +2582,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     await waitFor(() => expect(whatIfSpy).toHaveBeenCalledWith("aws_sample", {
       region: "us-east-1",
       page_id: "page_main",
+      workload_preset: "production",
       overrides: { alb: { sku: "bad.sku", quantity: 3 } }
     }));
     expect(await screen.findByTestId("pricing-unknown-badge-alb")).toBeTruthy();

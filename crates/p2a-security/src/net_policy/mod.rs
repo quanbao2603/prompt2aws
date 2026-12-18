@@ -131,6 +131,18 @@ impl OutboundNetPolicy {
         }
     }
 
+    /// Strict official AWS Public Bulk Price List policy: HTTPS only on
+    /// `pricing.us-east-1.amazonaws.com` with zero loopback/private IPs (Wave P1).
+    pub fn for_aws_bulk_pricing() -> Self {
+        Self {
+            allowed_https_hosts: vec!["pricing.us-east-1.amazonaws.com".to_string()],
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
+        }
+    }
+
     /// AWS Live API policy allowing HTTPS `*.amazonaws.com` PLUS explicitly allowlisted
     /// local loopback ports (e.g., MiniStack `4566` or an ephemeral wire-test server port).
     pub fn for_aws_live_with_loopback_ports(ports: Vec<u16>) -> Self {

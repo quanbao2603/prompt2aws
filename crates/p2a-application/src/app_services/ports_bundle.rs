@@ -6,13 +6,13 @@ use p2a_export::{DrawioImportOptions, NoIconAssets};
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, CancellationCheck, CatalogArchiveSyncPort,
-    ChatHistoryRepository, CloudDiscoveryFactoryPort, CloudGovernancePort, CloudLogsPort,
-    CloudPricingPort, DocumentReadPort, DocumentWritePort, DriftIntentRepository,
-    EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort, PolicyPort, PortError,
-    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader, SecretWriter,
-    VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter,
-    WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
-    WorkspaceWatermarkPort,
+    ChatHistoryRepository, ClockPort, CloudDiscoveryFactoryPort, CloudGovernancePort,
+    CloudLogsPort, CloudPricingFactoryPort, CloudPricingPort, DocumentReadPort, DocumentWritePort,
+    DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort,
+    PolicyPort, PortError, PricingBulkSyncPort, PricingQuoteCachePort, ProposalLifecyclePort,
+    ProposalQueryPort, RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort,
+    WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort,
+    WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort, WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -220,6 +220,10 @@ pub struct AppServicePortOverrides {
     pub workspace_lease: Option<Arc<dyn WorkspaceLeasePort>>,
     pub watermark: Option<Option<Arc<dyn WorkspaceWatermarkPort>>>,
     pub cloud_pricing: Option<Option<Arc<dyn CloudPricingPort>>>,
+    pub cloud_pricing_factory: Option<Option<Arc<dyn CloudPricingFactoryPort>>>,
+    pub pricing_bulk_sync: Option<Option<Arc<dyn PricingBulkSyncPort>>>,
+    pub pricing_quote_cache: Option<Option<Arc<dyn PricingQuoteCachePort>>>,
+    pub clock: Option<Arc<dyn ClockPort>>,
     pub cloud_logs: Option<Option<Arc<dyn CloudLogsPort>>>,
     pub secret_reader: Option<Arc<dyn SecretReader>>,
     pub secret_writer: Option<Arc<dyn SecretWriter>>,

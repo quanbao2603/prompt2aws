@@ -1,4 +1,7 @@
-schema_version: 1
+schema_version: 2
+publication_date: "2026-12-01"
+offer_code: "aws-public-bulk-pricing"
+source_url: "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json"
 default_region_multiplier: 1.05
 
 region_multipliers:
@@ -452,6 +455,154 @@ services:
     est_usd: 18.0
     max_usd: 95.0
     assumption: "CloudTrail Insights + S3/Lambda data events"
+  - id: aws-security-hub
+    aws_service_code: AWSSecurityHub
+    default_sku: aws-security-hub-baseline
+    patterns: ["security-hub"]
+    exact_aliases: ["aws-security-hub", "security-hub"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "Security Hub FSBP checks + finding ingestion baseline"
+  - id: aws-well-architected-tool
+    aws_service_code: AWSWellArchitected
+    default_sku: aws-well-architected-free
+    patterns: ["well-architected"]
+    exact_aliases: ["aws-well-architected-tool", "well-architected-tool", "well-architected"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "AWS Well-Architected Tool has no direct charge"
+  - id: amazon-cloudwatch-alarm
+    aws_service_code: AmazonCloudWatch
+    default_sku: cloudwatch-alarm-free
+    patterns: ["cloudwatch-alarm"]
+    exact_aliases: ["amazon-cloudwatch-alarm", "cloudwatch-alarm"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Standard CloudWatch alarms (10 free/month base)"
+  - id: amazon-bedrock-guardrails
+    aws_service_code: AmazonBedrock
+    default_sku: bedrock-guardrails-baseline
+    patterns: ["bedrock-guardrails"]
+    exact_aliases: ["amazon-bedrock-guardrails", "bedrock-guardrails"]
+    min_usd: 2.0
+    est_usd: 20.0
+    max_usd: 100.0
+    assumption: "Bedrock Guardrails text units + automated reasoning baseline"
+  - id: aws-ssm-parameter-store-advanced
+    aws_service_code: AWSSecretsManager
+    default_sku: ssm-advanced-param
+    patterns: ["parameter-store-advanced"]
+    exact_aliases: ["aws-ssm-parameter-store-advanced", "ssm-parameter-store-advanced"]
+    min_usd: 2.0
+    est_usd: 6.0
+    max_usd: 20.0
+    assumption: "Advanced SSM parameters $0.05/param-month"
+  - id: aws-identity-and-access-management
+    aws_service_code: AWSIAM
+    default_sku: iam-free
+    patterns: ["identity-and-access-management"]
+    exact_aliases: ["aws-identity-and-access-management", "iam", "awsiam"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "IAM users, roles, policies and MFA are free"
+  - id: aws-systems-manager
+    aws_service_code: AWSEC2
+    default_sku: ssm-parameter-store-standard
+    patterns: ["systems-manager"]
+    exact_aliases: ["aws-systems-manager", "ssm", "ssm-parameter-store"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "SSM Parameter Store Standard parameters are free"
+  - id: amazon-virtual-private-cloud
+    aws_service_code: AmazonVPC
+    default_sku: vpc-free
+    patterns: ["virtual-private-cloud"]
+    exact_aliases: ["amazon-virtual-private-cloud", "vpc"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "VPC, subnets, route tables and base networking are free"
+  - id: internet-gateway
+    aws_service_code: AmazonVPC
+    default_sku: internet-gateway-free
+    patterns: ["internet-gateway"]
+    exact_aliases: ["internet-gateway", "igw"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Internet Gateway attachment is free"
+  - id: vpc-gateway-endpoint
+    aws_service_code: AmazonVPC
+    default_sku: vpc-gateway-endpoint-free
+    patterns: ["vpc-gateway-endpoint"]
+    exact_aliases: ["vpc-gateway-endpoint", "gateway-endpoint"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "VPC Gateway Endpoints (S3/DynamoDB) are free"
+  - id: security-group
+    aws_service_code: AmazonVPC
+    default_sku: security-group-free
+    patterns: ["security-group"]
+    exact_aliases: ["security-group", "sg"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Security Groups are free"
+  - id: aws-certificate-manager
+    aws_service_code: AWSCertificateManager
+    default_sku: acm-public-free
+    patterns: ["certificate-manager"]
+    exact_aliases: ["aws-certificate-manager", "acm"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "ACM public SSL/TLS certificates are free"
+  - id: aws-cloudformation
+    aws_service_code: AWSCloudFormation
+    default_sku: cloudformation-free
+    patterns: ["cloudformation"]
+    exact_aliases: ["aws-cloudformation", "cloudformation", "cfn"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "CloudFormation stacks are free (AWS resources billed separately)"
+  - id: aws-organizations
+    aws_service_code: AWSOrganizations
+    default_sku: organizations-free
+    patterns: ["organizations"]
+    exact_aliases: ["aws-organizations", "organizations"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "AWS Organizations is free"
 
 skus:
   - aliases: ["t3.micro"]
@@ -894,3 +1045,23 @@ skus:
     est_usd: 18.0
     max_usd: 95.0
     assumption: "CloudTrail Insights + S3/Lambda data events"
+  - aliases: ["iam-free", "ssm-parameter-store-standard", "vpc-free", "internet-gateway-free", "vpc-gateway-endpoint-free", "security-group-free", "acm-public-free", "cloudformation-free", "organizations-free", "aws-well-architected-free", "cloudwatch-alarm-free"]
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Free AWS service (no direct charge)"
+  - aliases: ["aws-security-hub-baseline"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "Security Hub FSBP checks + finding ingestion baseline"
+  - aliases: ["bedrock-guardrails-baseline"]
+    min_usd: 2.0
+    est_usd: 20.0
+    max_usd: 100.0
+    assumption: "Bedrock Guardrails text units + automated reasoning baseline"
+  - aliases: ["ssm-advanced-param"]
+    min_usd: 2.0
+    est_usd: 6.0
+    max_usd: 20.0
+    assumption: "Advanced SSM parameters $0.05/param-month"

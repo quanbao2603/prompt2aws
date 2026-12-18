@@ -186,6 +186,6 @@ fn registry_drives_profiles_async_ui_policy_and_scopes_with_full_parity() {
             );
         }
     }
-    assert_eq!(async_count, 7);
+    assert_eq!(async_count, 8);
     assert_eq!(ui_count, 20);
 }

@@ -80,9 +80,21 @@ pub struct EstimatePricingArgs {
     /// Optional RAM-only per-node What-If SKU/quantity overrides.
     #[serde(default)]
     pub what_if_overrides: Vec<PricingWhatIfArg>,
+    /// Optional workload preset (`dev_mvp` | `staging` | `production` | `custom`).
+    #[serde(default)]
+    pub workload_preset: Option<String>,
     /// Optional monthly USD budget threshold (tightened fail-closed against workspace policy ceiling).
     #[serde(default)]
     pub monthly_budget_usd: Option<f64>,
+    /// Query live AWS Price List API online instead of offline baseline.
+    #[serde(default)]
+    pub online: bool,
+    /// Optional AWS CLI profile name when `online=true`.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Bypass SQLite v9 quote cache when `online=true`.
+    #[serde(default)]
+    pub force_refresh: bool,
 }
 
 /// Run bounded discrete-event simulation.
@@ -251,9 +263,20 @@ pub(crate) const WORKBENCH_TOOL_ENTRIES: &[McpToolEntry] = &[
             idempotent_hint: true,
             open_world_hint: false,
         },
-        McpToolHandlerFn::Sync(|call| {
-            let (c, args) = call.split()?;
-            iac_sim::estimate_pricing(&c.queries(), &c.proposals(), &c.pricing(), c.ctx.policy(), args)
+        McpToolHandlerFn::Async(|call| {
+            Box::pin(async move {
+                let (c, args) = call.split()?;
+                iac_sim::estimate_pricing(
+                    &c.queries(),
+                    &c.proposals(),
+                    &c.pricing(),
+                    c.ctx.policy(),
+                    args,
+                    c.cancel.as_check(),
+                )
+                .await
+                .map(ToolReplyPayload::Json)
+            })
         }),
     )
     .with_output_schema::<EstimatePricingOutput>()

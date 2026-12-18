@@ -125,6 +125,9 @@ impl CloudPricingPort for StubCloudPricingPort {
                     monthly_usd_est: 182.5,
                     source: "stub_live_aws_pricing".to_string(),
                     effective_date: "2026-12-05".to_string(),
+                    unit: p2a_ports::PriceUnit::PerHour,
+                    unit_price_usd: 0.25,
+                    ..Default::default()
                 }));
             }
             Ok(None)

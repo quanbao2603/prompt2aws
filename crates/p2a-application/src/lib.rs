@@ -115,13 +115,17 @@ pub use p2a_validator::ValidatorOptions;
 pub use p2a_well_architected::{render_review_markdown, AutoFixPlan, PolicyWaiver};
 pub use policy::DefaultApprovalPolicy;
 pub use pricing_service::{
-    compare_pricing_reports, compute_cost_delta, compute_cost_delta_with_options,
-    compute_estimate_coverage, estimate_architecture_cost_offline, estimate_offline_for_page,
-    estimate_online_cost, estimate_online_cost_with_options, evaluate_budget_against_pricing,
-    evaluate_budget_estimate, BudgetEstimateEvaluation, BudgetEvaluationStatus, CostDeltaReport,
-    EstimateCoverage, EstimateStatus, NodeCostLine, OnlinePricingOutcome, PricingDiscrepancy,
-    PricingEstimateOptions, PricingReport, PricingService, PricingWhatIfNodeOverride,
-    OFFLINE_PRICE_SNAPSHOT_DATE, OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
+    build_filter_hash, catalog_metadata, catalog_slug_to_aws_service_code, compare_pricing_reports,
+    compute_cost_delta, compute_cost_delta_with_options, compute_estimate_coverage,
+    estimate_architecture_cost_offline, estimate_offline_for_page,
+    estimate_offline_for_page_with_snapshot, estimate_online_cost,
+    estimate_online_cost_with_context, estimate_online_cost_with_options,
+    evaluate_budget_against_pricing, evaluate_budget_estimate, BillingModel,
+    BudgetEstimateEvaluation, BudgetEvaluationStatus, CostDeltaReport, EstimateCoverage,
+    EstimateStatus, NodeCostLine, OnlinePricingOutcome, OnlineQuoteContext, PriceBasis,
+    PricingCatalogMetadata, PricingDiscrepancy, PricingEstimateOptions, PricingReport,
+    PricingService, PricingWhatIfNodeOverride, WorkloadPreset, OFFLINE_PRICE_SNAPSHOT_DATE,
+    OFFLINE_PRICE_TTL_DAYS, PRICING_ENGINE_VERSION,
 };
 pub use render_export::{
     CanonicalExportFormat, DocumentExportRequest, DocumentExportResult, ExportArchitectureRequest,

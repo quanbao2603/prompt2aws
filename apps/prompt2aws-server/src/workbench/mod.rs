@@ -12,6 +12,7 @@ pub mod iac_bundle;
 pub mod import;
 pub mod mcp_approvals;
 pub mod models;
+pub mod pricing;
 pub mod samples;
 pub mod simulation;
 pub mod wal_watcher;

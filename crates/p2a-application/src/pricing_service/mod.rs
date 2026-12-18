@@ -4,13 +4,21 @@
 
 mod offline;
 mod online;
+mod online_join;
 mod rates;
+mod workload;
 
 pub use offline::{
     compute_cost_delta, compute_cost_delta_with_options, estimate_architecture_cost_offline,
-    estimate_offline_for_page,
+    estimate_offline_for_page, estimate_offline_for_page_with_snapshot,
 };
-pub use online::{estimate_online_cost, estimate_online_cost_with_options};
+pub use online::{
+    estimate_online_cost, estimate_online_cost_with_context, estimate_online_cost_with_options,
+    OnlineQuoteContext,
+};
+pub use online_join::{build_filter_hash, catalog_slug_to_aws_service_code};
+pub use rates::{catalog_metadata, BillingModel, PricingCatalogMetadata};
+pub use workload::{PriceBasis, WorkloadPreset};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -207,10 +215,22 @@ pub struct NodeCostLine {
     pub node_id: String,
     pub label: String,
     pub service_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sku: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_monthly_usd: Option<f64>,
     pub monthly_usd_min: f64,
     pub monthly_usd_est: f64,
     pub monthly_usd_max: f64,
     pub assumption: String,
+    #[serde(default)]
+    pub price_basis: PriceBasis,
+    #[serde(default)]
+    pub billing_unit: String,
+    #[serde(default)]
+    pub formula_breakdown: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -254,6 +274,10 @@ pub struct PricingEstimateOptions {
     pub page_id: Option<String>,
     #[serde(default)]
     pub what_if_overrides: BTreeMap<String, PricingWhatIfNodeOverride>,
+    #[serde(default)]
+    pub workload_preset: WorkloadPreset,
+    #[serde(default)]
+    pub force_refresh: bool,
 }
 
 /// Computes the cost discrepancy between an offline baseline and an online/live pricing report (`refactor.md` §4 R9).

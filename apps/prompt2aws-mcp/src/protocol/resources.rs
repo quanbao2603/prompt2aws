@@ -371,7 +371,7 @@ fn read_document_resource(
                 "bundle": bundle
             }))
         }
-        "pricing" => iac_sim::estimate_pricing(
+        "pricing" => iac_sim::estimate_pricing_offline(
             &queries,
             &ctx.services().proposal_workflow(),
             &ctx.services().cloud_pricing(),
@@ -382,7 +382,11 @@ fn read_document_resource(
                 region: q.get("region").cloned(),
                 page_id: q.get("page_id").cloned(),
                 what_if_overrides: Vec::new(),
+                workload_preset: q.get("workload_preset").cloned(),
                 monthly_budget_usd: None,
+                online: false,
+                profile: None,
+                force_refresh: false,
             },
         ),
         "versions" => versions::list_versions(

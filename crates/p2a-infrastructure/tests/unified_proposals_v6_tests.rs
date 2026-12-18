@@ -607,6 +607,7 @@ fn pricing_options_delta_online_capability_and_export_option_guards() -> TestRes
                     region: Some("eu-west-1".to_string()),
                     page_id: Some(before.pages[0].id.clone()),
                     what_if_overrides: ov.clone(),
+                    ..Default::default()
                 },
             )?;
         assert_eq!(delta.delta_monthly_usd, 0.0);
@@ -627,12 +628,15 @@ fn pricing_options_delta_online_capability_and_export_option_guards() -> TestRes
         assert_eq!(zero_delta.before_estimate.total_monthly_usd_min, 0.0);
         assert_eq!(zero_delta.percentage_delta, 0.0);
 
-        // Online pricing rejects --page or --what-if overrides with NotSupported.
+        // Online pricing unlocks --page / --what-if (Wave P2); it must NEVER reject with
+        // NotSupported. When compiled with aws-live it returns Poll::Pending (async I/O);
+        // without aws-live it returns CapabilityDisabled.
         use std::future::Future as _;
         let opts = PricingEstimateOptions {
             page_id: Some(before.pages[0].id.clone()),
             what_if_overrides: BTreeMap::new(),
             region: None,
+            ..Default::default()
         };
         let pricing_facade = services.cloud_pricing();
         let rt =
@@ -640,11 +644,17 @@ fn pricing_options_delta_online_capability_and_export_option_guards() -> TestRes
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         match rt.poll(&mut cx) {
-            std::task::Poll::Ready(res) => assert!(matches!(
-                res,
-                Err(ApplicationError::Port(pe)) if pe.category == p2a_ports::PortErrorCategory::NotSupported
-            )),
-            std::task::Poll::Pending => return Err("expected Poll::Ready".into()),
+            std::task::Poll::Ready(res) => assert!(
+                !matches!(
+                    res,
+                    Err(ApplicationError::Port(pe))
+                        if pe.category == p2a_ports::PortErrorCategory::NotSupported
+                ),
+                "online pricing must unlock --page/--what-if (never NotSupported)"
+            ),
+            std::task::Poll::Pending => {
+                // Async live AWS pricing in progress (expected under `--features aws-live`).
+            }
         }
     }
 

@@ -44,9 +44,7 @@ use crate::state::{McpBridgeState, ServerState, SessionAuthState};
 use crate::workbench::{
     discovery::{discovery_preview_handler, discovery_targets_handler},
     events::sse_events_handler,
-    iac::{
-        workbench_pricing_handler, workbench_pricing_what_if_handler, workbench_terraform_handler,
-    },
+    iac::workbench_terraform_handler,
     import::{import_drawio_handler, import_yaml_handler},
     mcp_approvals::{
         decide_mcp_proposal_handler, decide_workspace_mcp_proposal_handler,
@@ -57,6 +55,10 @@ use crate::workbench::{
         delete_byok_session_handler, delete_session_model_handler, get_byok_status_handler,
         list_session_models_handler, save_session_model_handler, set_byok_session_handler,
         test_byok_session_handler, test_session_model_handler,
+    },
+    pricing::{
+        pricing_catalog_handler, pricing_sync_handler, workbench_pricing_handler,
+        workbench_pricing_live_handler, workbench_pricing_what_if_handler,
     },
     samples::{create_from_sample_handler, reset_sample_handler, save_copy_handler},
     simulation::workbench_simulate_handler,
@@ -244,6 +246,12 @@ fn build_document_routes() -> Router<ServerState> {
             "/documents/{id}/workbench/pricing",
             get(workbench_pricing_handler).post(workbench_pricing_what_if_handler),
         )
+        .route(
+            "/documents/{id}/workbench/pricing/live",
+            post(workbench_pricing_live_handler),
+        )
+        .route("/pricing/sync", post(pricing_sync_handler))
+        .route("/pricing/catalog", get(pricing_catalog_handler))
         .route(
             "/documents/{id}/workbench/simulate",
             post(workbench_simulate_handler),

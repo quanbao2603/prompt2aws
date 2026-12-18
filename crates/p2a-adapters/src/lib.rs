@@ -26,7 +26,7 @@ pub use cloud::{
     aws_live_capabilities, build_cloud_discovery_by_target_with_profile,
     build_optional_aws_cloud_ports, ministack_capabilities, DefaultCloudDiscoveryFactory,
     MiniStackDiscoveryAdapter, MockCloudDiscoveryAdapter, MockCloudLogsAdapter,
-    OptionalAwsCloudPorts, OsAwsProfileDiscovery,
+    OfficialAwsBulkPricingSyncAdapter, OptionalAwsCloudPorts, OsAwsProfileDiscovery,
 };
 pub use iac_sandbox::SandboxedIacCliValidator;
 

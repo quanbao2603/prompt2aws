@@ -26,6 +26,7 @@ pub mod persistence_iac;
 pub mod persistence_runs;
 pub mod persistence_workspace;
 pub mod policy;
+pub mod pricing;
 pub mod secret;
 
 pub use ai::{
@@ -48,12 +49,11 @@ pub use clock::{ClockPort, FixedClock};
 pub use cloud::{
     is_valid_aws_profile_name, CloudDiscoveryFactoryPort, CloudDiscoveryPort,
     CloudDiscoveryTargetInfo, CloudDiscoveryTargetRequest, CloudGovernanceFactoryPort,
-    CloudGovernancePort, CloudLogsPort, CloudPricingPort, CloudResourceKind, CloudTargetKind,
-    DiscoveredGraph, DiscoveredRelation, DiscoveredResource, DiscoveryRequest,
-    LiveConfigComplianceItem, LiveGovernanceFinding, LiveGovernanceReport,
-    LiveGovernanceScanRequest, LiveGovernanceSource, LiveGovernanceSourceReport,
-    LiveGovernanceSourceStatus, LogEvent, LogQueryRequest, LogQueryResponse, PriceQuote,
-    PriceQuoteRequest, WaImprovementItem, WaLensReviewSummary, WaWorkloadSummary,
+    CloudGovernancePort, CloudLogsPort, CloudResourceKind, CloudTargetKind, DiscoveredGraph,
+    DiscoveredRelation, DiscoveredResource, DiscoveryRequest, LiveConfigComplianceItem,
+    LiveGovernanceFinding, LiveGovernanceReport, LiveGovernanceScanRequest, LiveGovernanceSource,
+    LiveGovernanceSourceReport, LiveGovernanceSourceStatus, LogEvent, LogQueryRequest,
+    LogQueryResponse, WaImprovementItem, WaLensReviewSummary, WaWorkloadSummary,
     CLOUD_RESOURCE_KIND_ATTR, MAX_DISCOVERED_RESOURCES, MAX_LOG_BYTES, MAX_LOG_EVENTS,
 };
 pub use error::{port_error_codes, PortError, PortErrorCategory};
@@ -84,6 +84,11 @@ pub use persistence::{
 pub use policy::{
     ApprovalAction, ApprovalActor, ApprovalDecision, ApprovalToken, ApprovalTokenVerifierPort,
     PolicyPort, ProposalId, ProposedAction, VerifyApprovalTokenRequest, VerifyTokenBindingRequest,
+};
+pub use pricing::{
+    BulkPricingSnapshotData, BulkPricingSyncRequest, BulkPricingSyncResult, BulkSkuRate,
+    CloudPricingFactoryPort, CloudPricingPort, CloudPricingTargetRequest, PriceQuote,
+    PriceQuoteRequest, PriceUnit, PricingBulkSyncPort, PricingQuoteCachePort,
 };
 pub use secret::{
     EntropySourcePort, SecretKey, SecretReader, SecretStore, SecretString, SecretWriter,

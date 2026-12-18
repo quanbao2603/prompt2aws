@@ -39,7 +39,7 @@ try {
     $manifest = (Get-Content -Raw -Path $outPath) | ConvertFrom-Json
     Assert-True ($manifest.release_version -eq "v1.0.0-test") "Expected release_version v1.0.0-test"
     Assert-True ($manifest.commit -eq "deadbeef") "Expected commit deadbeef"
-    Assert-True ($manifest.db_migration_version -eq 8) "Expected db_migration_version=8, got $($manifest.db_migration_version)"
+    Assert-True ($manifest.db_migration_version -eq 9) "Expected db_migration_version=9, got $($manifest.db_migration_version)"
     Assert-True ($manifest.mcp_tools_count -eq 45) "Expected mcp_tools_count=45, got $($manifest.mcp_tools_count)"
     Assert-True ($manifest.schema_version -eq 1) "Expected schema_version=1, got $($manifest.schema_version)"
     Assert-True ($manifest.spec_revision -eq "1.2") "Expected spec_revision='1.2', got $($manifest.spec_revision)"

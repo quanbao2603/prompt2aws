@@ -32,7 +32,7 @@ use crate::commands::eca_iac::IacCommands;
 use crate::commands::eca_review::{GuardrailsArgs, ReviewArgs};
 use crate::commands::eca_sync::SyncCommands;
 use crate::commands::handoff::OpenArgs;
-use crate::commands::iac_sim::{PriceArgs, SimulateArgs, TerraformArgs};
+use crate::commands::iac_sim::{PriceArgs, PricingCommands, SimulateArgs, TerraformArgs};
 use crate::commands::icons::IconsCommands;
 use crate::commands::import_export::{ExportJsonSchemaArgs, ImportCommands};
 use crate::commands::init::InitArgs;
@@ -54,7 +54,7 @@ const HELP_COMMAND_GROUPS: &str = "\
 Command Groups:
   Core Authoring         init, validate, layout, render, fingerprint, format, patch, auto-layout
   AI Architect           generate, edit, ask, distill
-  Governance & Review    review, guardrails, price, simulate, ci-check
+  Governance & Review    review, guardrails, price, pricing, simulate, ci-check
   IaC & Drift            terraform, iac, sync, discover
   Workspace & Proposals  docs, proposals, open, import, export-json-schema
   Setup & Integrations   setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor";
@@ -126,6 +126,11 @@ enum Commands {
     Terraform(TerraformArgs),
     /// Estimate monthly AWS cost offline (never mutates the document).
     Price(PriceArgs),
+    /// Manage official AWS Public Bulk Price List snapshots for offline pricing.
+    Pricing {
+        #[command(subcommand)]
+        command: PricingCommands,
+    },
     /// Run bounded, deterministic local discrete-event simulation (never mutates the document).
     Simulate(SimulateArgs),
     /// Run a 6-pillar AWS Well-Architected & Security/Cost review on a canonical document.
@@ -208,6 +213,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Discover(args) => commands::discover::run_discover(args, global, tokio_rt),
         Commands::Terraform(args) => commands::iac_sim::run_terraform(args, global),
         Commands::Price(args) => commands::iac_sim::run_price(args, global, tokio_rt),
+        Commands::Pricing { command } => commands::iac_sim::run_pricing(command, global, tokio_rt),
         Commands::Simulate(args) => commands::iac_sim::run_simulate(args, global, tokio_rt),
         Commands::Review(args) => commands::eca_review::run_review(args, global, tokio_rt),
         Commands::Guardrails(args) => commands::eca_review::run_guardrails(args, global),

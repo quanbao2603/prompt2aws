@@ -264,6 +264,47 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("P1/P2: Pricing workload preset, formula breakdown, and What-If recalculate", async ({ page }) => {
+    test.setTimeout(90_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.goto("/");
+    await expect(page.locator("header")).toBeVisible();
+    await page.getByRole("button", { name: /\+ Sample/i }).click();
+    await page.getByRole("button", { name: /3-Tier HA Web App/i }).click();
+    await expect(page.locator(".react-flow__node-awsService").first()).toBeVisible();
+
+    await page.getByTestId("workbench-tools-trigger").click();
+    await page.getByRole("menuitem", { name: /^Pricing/i }).click();
+    await expect(page.locator('[data-testid^="pricing-basis-"]').first()).toBeVisible();
+    const estCard = page.locator(".p2a-card").filter({ hasText: /Estimated Monthly/i }).first();
+    await expect(estCard).toBeVisible();
+    const prodText = (await estCard.innerText()).replace(/[^0-9.]/g, "");
+    const prodVal = Number(prodText);
+    expect(Number.isFinite(prodVal) && prodVal > 0).toBe(true);
+
+    // Switch workload preset to Dev / MVP -> estimated monthly cost must decrease
+    await page.getByTestId("pricing-workload-select").selectOption("dev_mvp");
+    await expect(estCard).not.toContainText(`$${prodVal.toFixed(2)}`);
+    const devText = (await estCard.innerText()).replace(/[^0-9.]/g, "");
+    const devVal = Number(devText);
+    expect(devVal).toBeLessThan(prodVal);
+
+    // Edit quantity and run What-If on offline mode
+    const qtyInput = page.locator('[data-testid^="pricing-qty-"]').first();
+    const nextQty = (await qtyInput.inputValue()) === "3" ? "4" : "3";
+    await qtyInput.fill(nextQty);
+    await page.getByTestId("pricing-recalc-btn").click();
+    await expect(page.getByTestId("pricing-whatif-badge")).toBeVisible();
+
+    // Switch to Live AWS mode -> profile selector and Force Refresh button render
+    await page.getByTestId("pricing-mode-toggle").selectOption("live");
+    await expect(page.getByTestId("pricing-profile-select")).toBeVisible();
+    await expect(page.getByTestId("pricing-force-refresh-btn")).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
   test("W-P1-4: --doc and --print-url print loopback deep-link to stderr and open doc directly", async ({ page }) => {
     const serverBin = resolveServerBinary();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "p2a-wp1-e2e-"));

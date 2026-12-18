@@ -608,7 +608,7 @@ fn cli0_read_existing_zero_write_and_live_wal_visibility() {
         .unwrap_or_else(|| unreachable!());
     assert!(matches!(
         ro_live.db_state(),
-        ReadExistingDbState::Ready { version: 8 }
+        ReadExistingDbState::Ready { version: 9 }
     ));
     assert!(ro_live.is_db_ready());
     let listed = ro_live

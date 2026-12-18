@@ -14,6 +14,8 @@ param(
     [string]$OutputDir = "",
     [string]$CliBinary = "",
     [switch]$VerifyCallerIdentity,
+    [switch]$VerifyGovernanceLive,
+    [switch]$VerifyPricingLive,
     [switch]$RequireFixtureResources,
     [string]$ExpectPartialFailureService = ""
 )
@@ -42,7 +44,9 @@ function Write-AcceptanceEvidence {
         [string[]]$DiscoveredFixtureServices = @(),
         [string[]]$MissingFixtureServices = @(),
         [bool]$ExpectedPartialFailureVerified = $false,
-        [bool]$AwsLiveStatusEligible = $false
+        [bool]$AwsLiveStatusEligible = $false,
+        [string]$GovernanceLiveStatus = "SKIPPED",
+        [string]$PricingLiveStatus = "SKIPPED"
     )
     $evidence = [ordered]@{
         schema                           = "p2a-aws-manual-acceptance/1"
@@ -64,6 +68,8 @@ function Write-AcceptanceEvidence {
         missing_fixture_services         = @($MissingFixtureServices)
         partial_failure_count            = $PartialFailureCount
         expected_partial_failure_verified = $ExpectedPartialFailureVerified
+        governance_live_status           = $GovernanceLiveStatus
+        pricing_live_status              = $PricingLiveStatus
         secret_leak_check                = $SecretLeakCheck
         aws_live_status_eligible         = $AwsLiveStatusEligible
         reason                           = $Reason
@@ -273,10 +279,41 @@ try {
         }
     }
 
+    # Optional Read-Only Wave G2 Governance (Security Hub + AWS Config + Well-Architected Tool) check
+    $governanceLiveStatus = "SKIPPED"
+    $govOut = Join-Path $outDir "aws-governance-live.tmp.json"
+    $govErr = Join-Path $outDir "aws-governance-live.err.tmp.txt"
+    if ($VerifyGovernanceLive -and (Test-Path -LiteralPath $previewYaml -PathType Leaf)) {
+        $govArgs = @("review", $previewYaml, "--live-aws", "--region", $Region, "--json")
+        if (-not [string]::IsNullOrWhiteSpace($Profile)) {
+            $govArgs += @("--profile", $Profile)
+        }
+        $govCode = Invoke-CliCaptured -CliBinary $CliBinary -CliArgs $govArgs -StdoutPath $govOut -StderrPath $govErr
+        $governanceLiveStatus = if ($govCode -eq 0) { "PASS" } else { "FAIL_EXIT_$govCode" }
+    }
+
+    # Optional Read-Only Wave P2 Live Pricing (AWS Price List API GetProducts) check
+    $pricingLiveStatus = "SKIPPED"
+    $priceOut = Join-Path $outDir "aws-pricing-live.tmp.json"
+    $priceErr = Join-Path $outDir "aws-pricing-live.err.tmp.txt"
+    if ($VerifyPricingLive -and (Test-Path -LiteralPath $previewYaml -PathType Leaf)) {
+        $priceArgs = @("price", $previewYaml, "--online", "--region", $Region, "--json")
+        if (-not [string]::IsNullOrWhiteSpace($Profile)) {
+            $priceArgs += @("--profile", $Profile)
+        }
+        $priceOutCode = Invoke-CliCaptured -CliBinary $CliBinary -CliArgs $priceArgs -StdoutPath $priceOut -StderrPath $priceErr
+        $rawPrice = if (Test-Path -LiteralPath $priceOut -PathType Leaf) { Get-Content -Raw -Path $priceOut } else { "" }
+        if ($priceOutCode -eq 0 -and ($rawPrice -match '"price_source"')) {
+            $pricingLiveStatus = "PASS"
+        } else {
+            $pricingLiveStatus = "FAIL_EXIT_$priceOutCode"
+        }
+    }
+
     # Mandatory redaction scan across log, preview YAML, JSON report, and validation output.
     $secretPattern = '(?-i:AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})|(?i:(?:aws_secret_access_key|aws_session_token|x-amz-security-token)(?!\s*[:=]\s*\[REDACTED\]))'
     $scannedCount = 0
-    foreach ($artifact in @($logFile, $previewYaml, $reportJson, $validateJson, $validateErr)) {
+    foreach ($artifact in @($logFile, $previewYaml, $reportJson, $validateJson, $validateErr, $govOut, $govErr, $priceOut, $priceErr)) {
         if (Test-Path -LiteralPath $artifact -PathType Leaf) {
             $scannedCount++
             $content = Get-Content -Raw -Path $artifact
@@ -291,7 +328,7 @@ try {
         }
     }
     $secretCheck = if ($scannedCount -gt 0) { "PASS" } else { "NOT_RUN" }
-    Remove-Item -LiteralPath $validateErr -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $validateErr, $govOut, $govErr, $priceOut, $priceErr -Force -ErrorAction SilentlyContinue
 
     $partialFailures = @()
     if ($code -eq 0 -and (Test-Path -LiteralPath $reportJson -PathType Leaf)) {
@@ -353,7 +390,8 @@ try {
         -CallerIdentityVerified $callerVerified -CallerAccountMasked $maskedAccount `
         -ValidatePassed $validatePassed -ValidateErrorCount $validateErrors -ValidateWarningCount $validateWarnings `
         -DiscoveredFixtureServices $foundServices -MissingFixtureServices $missingServices `
-        -ExpectedPartialFailureVerified $expectedPartialVerified -AwsLiveStatusEligible $eligible
+        -ExpectedPartialFailureVerified $expectedPartialVerified -AwsLiveStatusEligible $eligible `
+        -GovernanceLiveStatus $governanceLiveStatus -PricingLiveStatus $pricingLiveStatus
     Write-Host "Wrote AWS manual acceptance evidence: $evidencePath (status=$status, validate_passed=$validatePassed)"
     if ($finalExitCode -ne 0) { exit $finalExitCode }
 } finally {

@@ -57,7 +57,7 @@ fn migration_v3_to_v4_creates_backup_zero_secret_columns_and_rejects_future_vers
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 8);
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 9);
     assert_eq!(
         repo.migration_version().ok(),
         Some(CURRENT_DB_MIGRATION_VERSION)
@@ -305,8 +305,8 @@ fn migration_v7_to_v8_preserves_legacy_profiles_as_null_and_roundtrips_reasoning
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(repo.migration_version().ok(), Some(8));
-    assert!(db_path.with_extension("sqlite.bak-pre-v8").is_file());
+    assert_eq!(repo.migration_version().ok(), Some(9));
+    assert!(db_path.with_extension("sqlite.bak-pre-v9").is_file());
 
     let legacy = repo
         .get_metadata("legacy_p1")

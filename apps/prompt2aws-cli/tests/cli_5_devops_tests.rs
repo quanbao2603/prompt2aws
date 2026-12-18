@@ -36,7 +36,6 @@ fn cli5_price_terraform_simulate_and_format() {
     let mut ha_doc = parse_yaml(&String::from_utf8_lossy(&ha_out.stdout))
         .ok()
         .unwrap_or_else(|| unreachable!());
-    let first_page_id = ha_doc.pages[0].id.clone();
     let first_node_id = ha_doc.pages[0].topology.nodes[0].id.clone();
     let mut p2 = ha_doc.pages[0].clone();
     p2.id = "page_dr".to_string();
@@ -132,15 +131,20 @@ fn cli5_price_terraform_simulate_and_format() {
         .unwrap_or_else(|| unreachable!());
     assert_eq!(cmp_json["percentage_delta"].as_f64(), Some(0.0));
 
-    // `--online` + `--page` / `--what-if` rejects with exit 2.
-    let p_online_bad = Command::new(bin)
+    // `--online` now accepts `--page` / `--what-if` (Wave P2); must not fail with a Clap argument usage error.
+    let p_online_page = Command::new(bin)
         .args(["price"])
         .arg(&ha_path)
-        .args(["--online", "--page", &first_page_id])
+        .args(["--online", "--page", "nonexistent_page_wave_p2"])
         .output()
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(p_online_bad.status.code(), Some(2));
+    let stderr_page = String::from_utf8_lossy(&p_online_page.stderr);
+    assert!(
+        !stderr_page.contains("unexpected argument"),
+        "--online --page must be accepted by CLI parser, got: {stderr_page}"
+    );
+    assert_eq!(p_online_page.status.code(), Some(2));
 
     // 2. `terraform --page` & `--strict-aws` and `simulate --page`
     let tf_out = Command::new(bin)

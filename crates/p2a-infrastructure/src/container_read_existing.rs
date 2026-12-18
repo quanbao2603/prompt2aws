@@ -191,6 +191,7 @@ fn repos_from_sqlite(repo: &SqliteRepository) -> SharedContainerRepos {
         drift_intents: Arc::new(repo.drift_intents()) as Arc<dyn DriftIntentRepository>,
         model_metadata_repo: Arc::new(repo.model_profiles())
             as Arc<dyn ModelProfileMetadataRepository>,
+        pricing_quote_cache: None,
         watermark: Some(Arc::new(repo.watermark()) as Arc<dyn WorkspaceWatermarkPort>),
     }
 }
@@ -208,6 +209,7 @@ fn repos_from_stub(stub: Arc<ReadExistingFallbackRepo>) -> SharedContainerRepos 
         proposal_queries: Arc::clone(&stub) as Arc<dyn ProposalQueryPort>,
         drift_intents: Arc::clone(&stub) as Arc<dyn DriftIntentRepository>,
         model_metadata_repo: Arc::clone(&stub) as Arc<dyn ModelProfileMetadataRepository>,
+        pricing_quote_cache: None,
         watermark: None,
     }
 }

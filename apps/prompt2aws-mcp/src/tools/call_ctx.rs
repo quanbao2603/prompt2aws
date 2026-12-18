@@ -68,9 +68,6 @@ impl<'a> McpToolCtx<'a> {
     pub(crate) fn render_export(&self) -> RenderExportFacade<'_> {
         self.ctx.services().render_export()
     }
-    pub(crate) fn pricing(&self) -> CloudPricingFacade<'_> {
-        self.ctx.services().cloud_pricing()
-    }
     pub(crate) fn auth_model(&self) -> AuthModelFacade<'_> {
         self.ctx.services().auth_model()
     }
@@ -187,6 +184,12 @@ pub(crate) struct McpAsyncToolCtx<'a> {
 impl McpAsyncToolCtx<'_> {
     pub(crate) fn queries(&self) -> DocumentQueries<'_> {
         self.ctx.services().document_queries()
+    }
+    pub(crate) fn proposals(&self) -> ProposalWorkflowFacade<'_> {
+        self.ctx.services().proposal_workflow()
+    }
+    pub(crate) fn pricing(&self) -> CloudPricingFacade<'_> {
+        self.ctx.services().cloud_pricing()
     }
     pub(crate) fn ai_architect(&self) -> AiArchitectFacade<'_> {
         self.ctx.services().ai_architect()

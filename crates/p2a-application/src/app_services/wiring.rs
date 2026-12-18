@@ -11,12 +11,14 @@ use std::sync::Arc;
 use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     ApprovalTokenVerifierPort, AuditLogPort, CatalogArchiveSyncPort, ChatHistoryRepository,
-    CloudDiscoveryFactoryPort, CloudGovernancePort, CloudLogsPort, CloudPricingPort,
-    DocumentReadPort, DocumentWritePort, DriftIntentRepository, EndpointUrlValidatorPort,
-    EntropySourcePort, HistoryCursorPort, PolicyPort, ProposalLifecyclePort, ProposalQueryPort,
-    RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort,
-    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort,
-    WorkspaceWaiverPort, WorkspaceWatermarkPort,
+    ClockPort, CloudDiscoveryFactoryPort, CloudGovernancePort, CloudLogsPort,
+    CloudPricingFactoryPort, CloudPricingPort, DocumentReadPort, DocumentWritePort,
+    DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort, FixedClock,
+    HistoryCursorPort, PolicyPort, PricingBulkSyncPort, PricingQuoteCachePort,
+    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader, SecretWriter,
+    VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter,
+    WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
+    WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 
@@ -76,6 +78,10 @@ pub struct AppServices {
     pub(crate) workspace_lease: Arc<dyn WorkspaceLeasePort>,
     pub(crate) watermark: Option<Arc<dyn WorkspaceWatermarkPort>>,
     pub(crate) cloud_pricing: Option<Arc<dyn CloudPricingPort>>,
+    pub(crate) cloud_pricing_factory: Option<Arc<dyn CloudPricingFactoryPort>>,
+    pub(crate) pricing_bulk_sync: Option<Arc<dyn PricingBulkSyncPort>>,
+    pub(crate) pricing_quote_cache: Option<Arc<dyn PricingQuoteCachePort>>,
+    pub(crate) clock: Arc<dyn ClockPort>,
     pub(crate) cloud_logs: Option<Arc<dyn CloudLogsPort>>,
     pub(crate) secret_reader: Arc<dyn SecretReader>,
     pub(crate) secret_writer: Arc<dyn SecretWriter>,
@@ -144,6 +150,10 @@ impl AppServices {
             workspace_lease: ports.workspace_lease,
             watermark: ports.watermark,
             cloud_pricing: ports.cloud_pricing,
+            cloud_pricing_factory: None,
+            pricing_bulk_sync: None,
+            pricing_quote_cache: None,
+            clock: Arc::new(FixedClock::zero()),
             cloud_logs: ports.cloud_logs,
             secret_reader: ports.secret_reader,
             secret_writer: ports.secret_writer,
@@ -262,6 +272,16 @@ impl AppServices {
             cloud_pricing: overrides
                 .cloud_pricing
                 .unwrap_or_else(|| self.cloud_pricing.clone()),
+            cloud_pricing_factory: overrides
+                .cloud_pricing_factory
+                .unwrap_or_else(|| self.cloud_pricing_factory.clone()),
+            pricing_bulk_sync: overrides
+                .pricing_bulk_sync
+                .unwrap_or_else(|| self.pricing_bulk_sync.clone()),
+            pricing_quote_cache: overrides
+                .pricing_quote_cache
+                .unwrap_or_else(|| self.pricing_quote_cache.clone()),
+            clock: overrides.clock.unwrap_or_else(|| Arc::clone(&self.clock)),
             cloud_logs: overrides
                 .cloud_logs
                 .unwrap_or_else(|| self.cloud_logs.clone()),

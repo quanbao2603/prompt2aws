@@ -24,8 +24,9 @@ pub use project_fs::WorkspaceProjectStore;
 pub use runtime_descriptor_store::WorkspaceRuntimeDescriptorStore;
 pub use sqlite::{
     DocumentVersionRecord, ProposalCleanupOptions, SqliteAuditRepo, SqliteChatRepo, SqliteDbHandle,
-    SqliteDocumentRepo, SqliteDriftIntentRepo, SqliteModelProfileRepo, SqliteProposalRepo,
-    SqliteRepository, SqliteVersionRepo, SqliteWatermarkRepo, CURRENT_DB_MIGRATION_VERSION,
+    SqliteDocumentRepo, SqliteDriftIntentRepo, SqliteModelProfileRepo, SqlitePricingQuoteCacheRepo,
+    SqliteProposalRepo, SqliteRepository, SqliteVersionRepo, SqliteWatermarkRepo,
+    CURRENT_DB_MIGRATION_VERSION,
 };
 pub use waiver_store::WorkspaceWaiverRepo;
 pub use workspace_files::WorkspaceFileReader;

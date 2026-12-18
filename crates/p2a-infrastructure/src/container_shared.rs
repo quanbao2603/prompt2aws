@@ -8,8 +8,9 @@ use std::sync::{Arc, RwLock};
 use p2a_adapters::{
     build_optional_aws_cloud_ports, default_icon_cache_dir, load_catalog_with_assets_from_dir,
     CatalogArchiveSyncAdapter, DefaultAiProviderFactory, DefaultAiProviderProbe,
-    DefaultCloudDiscoveryFactory, FsIconAssetResolver, OfficialCatalogSyncAdapter,
-    OsAwsProfileDiscovery, SvgAssetMap, GENERATED_CATALOG_FILENAME,
+    DefaultCloudDiscoveryFactory, FsIconAssetResolver, OfficialAwsBulkPricingSyncAdapter,
+    OfficialCatalogSyncAdapter, OsAwsProfileDiscovery, OsClock, SvgAssetMap,
+    GENERATED_CATALOG_FILENAME,
 };
 use p2a_application::{
     wrap_profile_tuned_provider, AppServicePortOverrides, AppServicePorts, AppServices,
@@ -26,9 +27,10 @@ use p2a_ports::cloud::AwsProfileDiscoveryPort;
 use p2a_ports::{
     AiProviderFactoryPort, AiProviderProbePort, ApprovalTokenVerifierPort, AuditLogPort,
     CatalogArchiveSyncPort, CatalogCacheReader, CatalogRemoteSyncer, ChatHistoryRepository,
-    CloudDiscoveryFactoryPort, DocumentReadPort, DocumentWritePort, DriftIntentRepository,
-    EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort, IacCliValidatorPort,
-    IconAssetResolverPort, ModelProfileMetadataRepository, ModelProfileRepository, PolicyPort,
+    CloudDiscoveryFactoryPort, CloudPricingFactoryPort, DocumentReadPort, DocumentWritePort,
+    DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort,
+    IacCliValidatorPort, IconAssetResolverPort, ModelProfileMetadataRepository,
+    ModelProfileRepository, PolicyPort, PricingBulkSyncPort, PricingQuoteCachePort,
     ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader, SecretStore,
     SecretWriter, SessionByokStore, VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader,
     WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
@@ -56,6 +58,7 @@ pub(crate) struct SharedContainerRepos {
     pub(crate) proposal_queries: Arc<dyn ProposalQueryPort>,
     pub(crate) drift_intents: Arc<dyn DriftIntentRepository>,
     pub(crate) model_metadata_repo: Arc<dyn ModelProfileMetadataRepository>,
+    pub(crate) pricing_quote_cache: Option<Arc<dyn PricingQuoteCachePort>>,
     pub(crate) watermark: Option<Arc<dyn WorkspaceWatermarkPort>>,
 }
 
@@ -231,9 +234,20 @@ pub(crate) fn assemble_shared_app_services(
     let simulation = Arc::new(SimulationService::new(Arc::clone(&catalog_service)));
     let samples = Arc::new(SampleDocumentService::new(Arc::clone(&catalog_service)));
 
-    let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> = Arc::new(
-        DefaultCloudDiscoveryFactory::with_policy_override(Arc::clone(&policy_override)),
-    );
+    let cloud_discovery_factory_concrete =
+        DefaultCloudDiscoveryFactory::with_policy_override(Arc::clone(&policy_override));
+    let cloud_pricing_factory: Arc<dyn CloudPricingFactoryPort> =
+        Arc::new(cloud_discovery_factory_concrete.clone());
+    let cloud_discovery_factory: Arc<dyn CloudDiscoveryFactoryPort> =
+        Arc::new(cloud_discovery_factory_concrete);
+    let pricing_bulk_sync: Option<Arc<dyn PricingBulkSyncPort>> = if params.read_only_mode {
+        None
+    } else {
+        Some(Arc::new(
+            OfficialAwsBulkPricingSyncAdapter::new(None)
+                .with_policy_override(Arc::clone(&policy_override)),
+        ) as Arc<dyn PricingBulkSyncPort>)
+    };
     let aws_profiles: Arc<dyn AwsProfileDiscoveryPort> = Arc::new(OsAwsProfileDiscovery::new());
     let (workspace_iac_reader, workspace_iac_writer): (
         Arc<dyn WorkspaceIacReader>,
@@ -328,6 +342,10 @@ pub(crate) fn assemble_shared_app_services(
         .with_port_overrides(AppServicePortOverrides {
             layout_cache: Some(Arc::new(LruLayoutCache::new())),
             endpoint_validator: Some(endpoint_validator),
+            cloud_pricing_factory: Some(Some(cloud_pricing_factory)),
+            pricing_bulk_sync: Some(pricing_bulk_sync),
+            pricing_quote_cache: Some(params.repos.pricing_quote_cache),
+            clock: Some(Arc::new(OsClock::new())),
             workspace_files: Some(workspace_files),
             workspace_waivers: Some(workspace_waivers),
             runtime_descriptor_store: Some(runtime_descriptor_store),

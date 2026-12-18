@@ -18,14 +18,19 @@ import type {
   DiscoveryTargetName,
   DiscoveryTargetsResponse,
   IacTargetFormat,
+  LivePricingRequest,
+  LivePricingResponse,
   McpDecideRequestDto,
   McpDecideResponseDto,
   McpProposalListResponseDto,
   McpProposalPreviewDto,
+  PricingCatalogMetadata,
   PricingReport,
+  PricingSyncResult,
   PricingWhatIfOverride,
   SimulationRun,
-  TerraformBundle
+  TerraformBundle,
+  WorkloadPreset
 } from "./types";
 
 export interface RunDiscoveryPreviewOptions {
@@ -44,12 +49,15 @@ export interface WorkbenchApiPort {
   downloadIacBundleZip(docId: string, format?: IacTargetFormat, pageId?: string): Promise<Blob>;
   getPricingReport(
     docId: string,
-    options?: { region?: string; pageId?: string; budget?: number }
+    options?: { region?: string; pageId?: string; budget?: number; workloadPreset?: WorkloadPreset }
   ): Promise<PricingReport>;
   estimatePricingWhatIf(
     docId: string,
-    payload: { region?: string; page_id?: string; budget?: number; overrides: Record<string, PricingWhatIfOverride> }
+    payload: { region?: string; page_id?: string; budget?: number; workload_preset?: WorkloadPreset; overrides: Record<string, PricingWhatIfOverride> }
   ): Promise<PricingReport>;
+  getPricingCatalog?(): Promise<PricingCatalogMetadata>;
+  estimatePricingLive?(docId: string, payload: LivePricingRequest): Promise<LivePricingResponse>;
+  syncOfficialPricing?(payload?: { regions?: string[]; services?: string[] }): Promise<PricingSyncResult>;
   runSimulation(
     docId: string,
     config: { seed?: number; initial_requests?: number; max_events?: number }
@@ -102,10 +110,24 @@ export function createWorkbenchApi(
       if (options?.region) qs.set("region", options.region);
       if (options?.pageId) qs.set("page_id", options.pageId);
       if (options?.budget !== undefined && Number.isFinite(options.budget) && options.budget >= 0) qs.set("budget", String(options.budget));
+      if (options?.workloadPreset) qs.set("workload_preset", options.workloadPreset);
       return withEval(await transport.requestJson(docUrl(docId, `/workbench/pricing${qs.toString() ? `?${qs}` : ""}`)));
     },
     estimatePricingWhatIf: async (docId, payload) =>
       withEval(await postJson(transport, docUrl(docId, "/workbench/pricing"), payload, { timeoutMs: CRUD_TIMEOUT_MS })),
+    async getPricingCatalog() {
+      const res = await transport.requestJson<{ catalog: PricingCatalogMetadata }>("/api/v1/pricing/catalog", { timeoutMs: CRUD_TIMEOUT_MS });
+      return res.catalog;
+    },
+    async estimatePricingLive(docId, payload) {
+      const b = await postJson<LivePricingResponse>(transport, docUrl(docId, "/workbench/pricing/live"), payload, { timeoutMs: DISCOVERY_TIMEOUT_MS });
+      const pricing = b.budget_evaluation ? { ...b.pricing, budget_evaluation: b.budget_evaluation } : b.pricing;
+      return { ...b, pricing };
+    },
+    async syncOfficialPricing(payload) {
+      const b = await postJson<{ sync: PricingSyncResult }>(transport, "/api/v1/pricing/sync", payload ?? {}, { timeoutMs: DISCOVERY_TIMEOUT_MS });
+      return b.sync;
+    },
     runSimulation: async (docId, config) =>
       (await postJson<{ simulation: SimulationRun }>(transport, docUrl(docId, "/workbench/simulate"), config, { timeoutMs: SIMULATION_TIMEOUT_MS })).simulation,
     getDiscoveryTargets: () => transport.requestJson<DiscoveryTargetsResponse>("/api/v1/discovery/targets", { timeoutMs: CRUD_TIMEOUT_MS }),

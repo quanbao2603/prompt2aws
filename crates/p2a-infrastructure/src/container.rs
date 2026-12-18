@@ -17,8 +17,8 @@ use p2a_persistence::{
 use p2a_ports::{
     AuditLogPort, ChatHistoryRepository, DocumentReadPort, DocumentWritePort,
     DriftIntentRepository, EntropySourcePort, HistoryCursorPort, ModelProfileMetadataRepository,
-    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, VersionSnapshotPort,
-    WorkspaceLeasePort, WorkspaceWatermarkPort,
+    PricingQuoteCachePort, ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore,
+    VersionSnapshotPort, WorkspaceLeasePort, WorkspaceWatermarkPort,
 };
 use p2a_security::{
     load_or_create_workspace_approval_guard_with_entropy, new_random_approval_guard_with_entropy,
@@ -156,6 +156,9 @@ impl AppContainer {
             drift_intents: Arc::new(repo.drift_intents()) as Arc<dyn DriftIntentRepository>,
             model_metadata_repo: Arc::new(repo.model_profiles())
                 as Arc<dyn ModelProfileMetadataRepository>,
+            pricing_quote_cache: Some(
+                Arc::new(repo.pricing_cache()) as Arc<dyn PricingQuoteCachePort>
+            ),
             watermark: Some(Arc::new(repo.watermark()) as Arc<dyn WorkspaceWatermarkPort>),
         };
 

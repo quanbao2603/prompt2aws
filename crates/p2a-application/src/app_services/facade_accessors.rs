@@ -142,6 +142,10 @@ impl AppServices {
             aws_profiles: self.aws_profiles.as_ref(),
             endpoint_validator: self.endpoint_validator.as_ref(),
             cloud_pricing: self.cloud_pricing.as_ref(),
+            cloud_pricing_factory: self.cloud_pricing_factory.as_ref(),
+            pricing_bulk_sync: self.pricing_bulk_sync.as_ref(),
+            pricing_quote_cache: self.pricing_quote_cache.as_ref(),
+            clock: self.clock.as_ref(),
             cloud_logs: self.cloud_logs.as_ref(),
         }
     }

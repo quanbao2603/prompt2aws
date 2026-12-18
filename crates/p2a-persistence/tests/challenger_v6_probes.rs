@@ -107,8 +107,8 @@ fn challenger_v4_to_v6_migrates_valid_orphans_quarantines_corrupt_without_secret
     let repo = SqliteRepository::open(&db_path)
         .ok()
         .unwrap_or_else(|| unreachable!());
-    assert_eq!(repo.migration_version().ok(), Some(8));
-    assert!(db_path.with_extension("sqlite.bak-pre-v8").is_file());
+    assert_eq!(repo.migration_version().ok(), Some(9));
+    assert!(db_path.with_extension("sqlite.bak-pre-v9").is_file());
 
     // Valid linked + 2 valid orphans migrated accurately
     let linked = repo

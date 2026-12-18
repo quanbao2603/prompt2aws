@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod discovery_factory;
 pub mod ministack;
 pub mod mock_cloud;
+pub mod pricing_sync;
 pub mod profile_discovery;
 
 pub use crate::shared::aws_sigv4::{
@@ -23,4 +24,8 @@ pub use discovery_factory::{
 };
 pub use ministack::MiniStackDiscoveryAdapter;
 pub use mock_cloud::{MockCloudDiscoveryAdapter, MockCloudLogsAdapter};
+pub use pricing_sync::{
+    compute_bulk_snapshot_hash, default_pricing_cache_dir, OfficialAwsBulkPricingSyncAdapter,
+    AWS_PRICING_INDEX_URL, AWS_PRICING_SNAPSHOT_FILENAME,
+};
 pub use profile_discovery::OsAwsProfileDiscovery;

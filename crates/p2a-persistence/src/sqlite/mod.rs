@@ -12,6 +12,7 @@ mod drift_intents;
 mod history_cursor;
 mod migrations;
 mod model_profiles;
+mod pricing_cache;
 mod read_pool;
 mod runs;
 mod versions;
@@ -34,6 +35,7 @@ use p2a_schema::{
     canonicalize_document, check_document_limits, fingerprint_full, fingerprint_topology,
     to_canonical_json, ArchitectureDocument, DocumentLimits,
 };
+pub use pricing_cache::SqlitePricingQuoteCacheRepo;
 pub use runs::{ProposalCleanupOptions, SqliteProposalRepo};
 use rusqlite::{Connection, OpenFlags};
 pub use versions::SqliteVersionRepo;
@@ -357,6 +359,10 @@ impl SqliteRepository {
 
     pub fn model_profiles(&self) -> SqliteModelProfileRepo {
         SqliteModelProfileRepo::new(self.db.clone())
+    }
+
+    pub fn pricing_cache(&self) -> SqlitePricingQuoteCacheRepo {
+        SqlitePricingQuoteCacheRepo::new(self.db.clone())
     }
 
     pub fn drift_intents(&self) -> SqliteDriftIntentRepo {

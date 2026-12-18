@@ -483,6 +483,7 @@ fn pricing_page_aware_validates_quantity_unknown_sku_and_what_if_non_mutating() 
             region: Some("ap-southeast-1".to_string()),
             page_id: Some("page_2".to_string()),
             what_if_overrides: BTreeMap::new(),
+            ..Default::default()
         },
     )?;
     assert_eq!(report.line_items.len(), 1);
@@ -508,6 +509,7 @@ fn pricing_page_aware_validates_quantity_unknown_sku_and_what_if_non_mutating() 
             region: Some("us-east-1".to_string()),
             page_id: Some("page_2".to_string()),
             what_if_overrides: overrides,
+            ..Default::default()
         },
     )?;
     assert!(what_if.unknown_sku_node_ids.is_empty());

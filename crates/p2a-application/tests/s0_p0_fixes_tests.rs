@@ -1526,6 +1526,9 @@ impl CloudPricingPort for StubPricingPort {
                         monthly_usd_est: monthly,
                         source: "aws-pricing-live-test".to_string(),
                         effective_date: "2026-12-01".to_string(),
+                        unit: p2a_ports::PriceUnit::PerHour,
+                        unit_price_usd: monthly / 730.0,
+                        ..Default::default()
                     }));
                 }
             }

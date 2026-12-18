@@ -418,7 +418,7 @@ fn c1_5_workspace_write_runtime_reports_current_db_version_8() {
             version: p2a_infrastructure::CURRENT_DB_MIGRATION_VERSION
         }
     );
-    assert_eq!(p2a_infrastructure::CURRENT_DB_MIGRATION_VERSION, 8);
+    assert_eq!(p2a_infrastructure::CURRENT_DB_MIGRATION_VERSION, 9);
     drop(runtime);
     let _ = std::fs::remove_dir_all(&ws);
 }

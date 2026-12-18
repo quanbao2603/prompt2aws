@@ -1188,7 +1188,7 @@ fn c1_5_doctor_db_v8_parity() -> TestResult {
         dj["checks"]["database"]["schema_version"],
         CURRENT_DB_MIGRATION_VERSION
     );
-    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 8);
+    assert_eq!(CURRENT_DB_MIGRATION_VERSION, 9);
 
     let _ = fs::remove_dir_all(&ws);
     Ok(())

@@ -593,6 +593,7 @@ async fn aws_live_wire_pagination_subnet_classification_edges_partial_failures_r
                 region: "us-east-1".to_string(),
                 service_code: "AmazonEC2".to_string(),
                 instance_type_hint: Some("t3.medium".to_string()),
+                ..Default::default()
             },
             &NeverCancelled,
         )
@@ -1006,6 +1007,7 @@ async fn aws_live_enforces_streaming_byte_caps_url_encoding_and_http_error_class
                 region: "us-east-1".to_string(),
                 service_code: "AmazonEC2".to_string(),
                 instance_type_hint: None,
+                ..Default::default()
             },
             &NeverCancelled,
         )

@@ -331,6 +331,7 @@ async fn aws_live_blocks_ssrf_ips_and_never_follows_redirects_to_loopback_trap()
                     region: "us-east-1".to_string(),
                     service_code: "AmazonEC2".to_string(),
                     instance_type_hint: None,
+                    ..Default::default()
                 },
                 &NeverCancelled,
             )
@@ -465,6 +466,7 @@ async fn deny_all_policy_fails_closed_for_openai_gemini_probe_and_aws_live_witho
                     region: "us-east-1".to_string(),
                     service_code: "AmazonEC2".to_string(),
                     instance_type_hint: None,
+                    ..Default::default()
                 },
                 &NeverCancelled,
             )
