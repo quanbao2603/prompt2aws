@@ -574,3 +574,125 @@ async fn w_p1_5_incomplete_pricing_never_passes_under_budget(
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn spa_endpoint_routes_serve_bootstrap_html_and_reject_unknown_paths(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = unique_temp_dir("spa_routes");
+    let (state, app, _token) = setup_server_with_web(&dir, None)?;
+    let mcp_tok = prompt2aws_server::generate_mcp_http_token_with(&OsEntropySource)?;
+    state.mcp_bridge.set_mcp_http_token(mcp_tok.clone());
+
+    for valid_uri in [
+        "/",
+        "/home",
+        "/findings",
+        "/drift",
+        "/terraform",
+        "/pricing",
+        "/simulation",
+        "/discovery",
+        "/docs/my_aws_architecture",
+        "/docs/my_aws_architecture/canvas",
+        "/docs/my_aws_architecture/findings",
+        "/docs/my_aws_architecture/pricing",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(valid_uri)
+                    .header("host", "127.0.0.1:47831")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "expected 200 for {valid_uri}"
+        );
+        let ct = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            ct.contains("text/html"),
+            "expected text/html for {valid_uri}, got {ct}"
+        );
+        let cc = resp
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            cc.contains("no-store"),
+            "expected no-store for {valid_uri}, got {cc}"
+        );
+        let csp = resp
+            .headers()
+            .get(axum::http::header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            csp.contains("nonce-"),
+            "expected CSP nonce for {valid_uri}, got {csp}"
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await?;
+        let html = String::from_utf8(bytes.to_vec())?;
+        assert!(
+            html.contains("window.__P2A_BOOTSTRAP__"),
+            "expected bootstrap script for {valid_uri}"
+        );
+    }
+
+    for not_found_uri in [
+        "/docs/my_aws_architecture/unknown_tab",
+        "/docs/my_aws_architecture/findings/extra",
+        "/docs/..",
+        "/docs/.",
+        "/nonexistent",
+        "/mcp",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(not_found_uri)
+                    .header("host", "127.0.0.1:47831")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "expected 404 for {not_found_uri}"
+        );
+    }
+
+    let evil_host_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/docs/my_aws_architecture/findings")
+                .header("host", "evil.example")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(evil_host_resp.status(), StatusCode::FORBIDDEN);
+
+    let mcp_tok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/docs/my_aws_architecture/findings")
+                .header("host", "127.0.0.1:47831")
+                .header("x-p2a-mcp-token", &mcp_tok)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(mcp_tok_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

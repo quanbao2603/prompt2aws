@@ -13,7 +13,6 @@ describe("CanvasToolDock hover tooltips", () => {
         showMiniMap={false}
         snapToGrid={false}
         hasSelection={false}
-        inspectorOpen={true}
         hasActiveDoc={true}
         canUndo={true}
         canRedo={false}
@@ -28,7 +27,6 @@ describe("CanvasToolDock hover tooltips", () => {
         onFitView={vi.fn()}
         onToggleSnapToGrid={vi.fn()}
         onToggleMiniMap={vi.fn()}
-        onToggleInspector={vi.fn()}
       />
     );
 
@@ -44,7 +42,7 @@ describe("CanvasToolDock hover tooltips", () => {
     }
 
     expect(screen.getByTestId("dock-panel").closest(".p2a-dock-item")?.getAttribute("data-tooltip")).toBe("Panels");
-    expect(screen.getByTestId("dock-tools").closest(".p2a-dock-item")?.getAttribute("data-tooltip")).toBe("Canvas Tools");
+    expect(screen.getByTestId("dock-tools").closest(".p2a-dock-item")?.getAttribute("data-tooltip")).toBe("Setting");
     expect(screen.getByTestId("dock-tools").hasAttribute("disabled")).toBe(false);
     expect(screen.queryByTestId("dock-catalog")).toBeNull();
     expect(screen.queryByTestId("dock-outline")).toBeNull();
@@ -64,7 +62,6 @@ describe("CanvasToolDock hover tooltips", () => {
         showMiniMap={true}
         snapToGrid={true}
         hasSelection={true}
-        inspectorOpen={true}
         hasActiveDoc={true}
         canUndo={false}
         canRedo={false}
@@ -79,7 +76,6 @@ describe("CanvasToolDock hover tooltips", () => {
         onFitView={vi.fn()}
         onToggleSnapToGrid={vi.fn()}
         onToggleMiniMap={vi.fn()}
-        onToggleInspector={vi.fn()}
       />
     );
 
@@ -99,7 +95,6 @@ describe("CanvasToolDock hover tooltips", () => {
         showMiniMap={false}
         snapToGrid={false}
         hasSelection={false}
-        inspectorOpen={true}
         hasActiveDoc={true}
         canUndo={false}
         canRedo={false}
@@ -114,7 +109,6 @@ describe("CanvasToolDock hover tooltips", () => {
         onFitView={vi.fn()}
         onToggleSnapToGrid={vi.fn()}
         onToggleMiniMap={vi.fn()}
-        onToggleInspector={vi.fn()}
       />
     );
 
@@ -139,19 +133,18 @@ describe("CanvasToolDock hover tooltips", () => {
     expect(screen.queryByTestId("panel-menu")).toBeNull();
   });
 
-  it("groups Auto Layout, Clear Pins, Fit View, and Properties inside the unlocked Canvas Tools popover", () => {
+  it("groups Auto Layout, Clear Pins, Fit View and MCP Endpoint inside the unlocked Setting popover", () => {
     const onAutoLayout = vi.fn();
     const onClearPinsAutoLayout = vi.fn();
     const onFitView = vi.fn();
-    const onToggleInspector = vi.fn();
     const onThemeChange = vi.fn();
+    const onOpenMcpToken = vi.fn();
     render(
       <CanvasToolDock
         leftPanel={null}
         showMiniMap={false}
         snapToGrid={false}
         hasSelection={false}
-        inspectorOpen={true}
         hasActiveDoc={true}
         canUndo={false}
         canRedo={false}
@@ -168,19 +161,25 @@ describe("CanvasToolDock hover tooltips", () => {
         onFitView={onFitView}
         onToggleSnapToGrid={vi.fn()}
         onToggleMiniMap={vi.fn()}
-        onToggleInspector={onToggleInspector}
+        onOpenMcpToken={onOpenMcpToken}
       />
     );
 
     const toolsBtn = screen.getByTestId("dock-tools");
     const wrapper = toolsBtn.closest(".p2a-dock-item");
-    expect(wrapper?.getAttribute("data-tooltip")).toBe("Canvas Tools");
+    expect(wrapper?.getAttribute("data-tooltip")).toBe("Setting");
 
     fireEvent.click(toolsBtn);
     expect(screen.getByTestId("tools-menu")).toBeTruthy();
     expect(wrapper?.getAttribute("data-tooltip")).toBeNull();
-    expect(screen.getByTestId("dock-inspector").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByTestId("dock-inspector")).toBeNull();
     expect(screen.getByRole("radiogroup", { name: "Canvas theme" })).toBeTruthy();
+    const mcpButton = screen.getByTestId("settings-mcp-token-btn");
+    expect(mcpButton.textContent).toContain("MCP HTTP Endpoint & Token");
+    fireEvent.click(mcpButton);
+    expect(onOpenMcpToken).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("tools-menu")).toBeNull();
+    fireEvent.click(toolsBtn);
 
     fireEvent.click(screen.getByRole("radio", { name: "Light" }));
     expect(onThemeChange).toHaveBeenCalledWith("light");
@@ -197,18 +196,17 @@ describe("CanvasToolDock hover tooltips", () => {
     fireEvent.click(toolsBtn);
     fireEvent.click(screen.getByTestId("dock-fit-view"));
     expect(onFitView).toHaveBeenCalledTimes(1);
-    expect(onToggleInspector).not.toHaveBeenCalled();
   });
 
-  it("renders Tour Guide directly above Properties inside tools-menu, closes menu on click, and exposes spotlight dock groups", () => {
+  it("renders Tour Guide directly above MCP HTTP Endpoint & Token inside tools-menu, closes menu on click, and exposes spotlight dock groups", () => {
     const onStartTour = vi.fn();
+    const onOpenMcpToken = vi.fn();
     render(
       <CanvasToolDock
         leftPanel={null}
         showMiniMap={false}
         snapToGrid={false}
         hasSelection={true}
-        inspectorOpen={true}
         hasActiveDoc={true}
         canUndo={true}
         canRedo={false}
@@ -225,8 +223,8 @@ describe("CanvasToolDock hover tooltips", () => {
         onFitView={vi.fn()}
         onToggleSnapToGrid={vi.fn()}
         onToggleMiniMap={vi.fn()}
-        onToggleInspector={vi.fn()}
         onStartTour={onStartTour}
+        onOpenMcpToken={onOpenMcpToken}
       />
     );
 
@@ -242,13 +240,14 @@ describe("CanvasToolDock hover tooltips", () => {
     fireEvent.click(screen.getByTestId("dock-tools"));
     const toolsMenu = screen.getByTestId("tools-menu");
     const tourBtn = within(toolsMenu).getByTestId("dock-tour-guide");
-    const inspectorBtn = within(toolsMenu).getByTestId("dock-inspector");
+    const mcpBtn = within(toolsMenu).getByTestId("settings-mcp-token-btn");
 
     expect(tourBtn.textContent).toContain("Tour Guide");
-    expect(tourBtn.nextElementSibling).toBe(inspectorBtn);
+    expect(tourBtn.nextElementSibling).toBe(mcpBtn);
+    expect(within(toolsMenu).queryByTestId("dock-inspector")).toBeNull();
     const items = within(toolsMenu).getAllByRole("menuitem");
     expect(items.indexOf(tourBtn)).toBeGreaterThan(-1);
-    expect(items.indexOf(inspectorBtn)).toBe(items.indexOf(tourBtn) + 1);
+    expect(items.indexOf(mcpBtn)).toBe(items.indexOf(tourBtn) + 1);
 
     fireEvent.click(tourBtn);
     expect(onStartTour).toHaveBeenCalledTimes(1);

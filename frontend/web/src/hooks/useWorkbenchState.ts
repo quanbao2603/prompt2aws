@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { LocalCanvasApiPort } from "../api/client";
 import type { WorkbenchTab } from "../api/types";
+import { readTabFromLocation } from "../canvas/docHelpers";
 import type { SelectedElement } from "../components/canvas/ArchitectureCanvas";
 import type { LeftDockPanel } from "../components/canvas/CanvasToolDock";
 import { useAiArchitect } from "./useAiArchitect";
@@ -24,7 +25,7 @@ export function useWorkbenchState(
   viewportCenterRef: React.MutableRefObject<(() => { x: number; y: number }) | null>
 ) {
   const { theme, resolvedTheme, setTheme } = useTheme("system");
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("canvas");
+  const [activeTab, setActiveTabState] = useState<WorkbenchTab>(() => readTabFromLocation());
   const [selected, setSelected] = useState<SelectedElement | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [bottleneckNodeIds, setBottleneckNodeIds] = useState<ReadonlySet<string>>(new Set());
@@ -49,6 +50,31 @@ export function useWorkbenchState(
     triggerFit,
     onClearSelection: clearSelection
   });
+
+  const setActiveTab = useCallback(
+    (nextTab: WorkbenchTab, opts?: { skipUrlSync?: boolean; push?: boolean }) => {
+      setActiveTabState(nextTab);
+      if (opts?.skipUrlSync) return;
+      const cur = doc.latestDocRef.current;
+      const firstPageId = cur.doc?.pages?.[0]?.id;
+      const urlPageId =
+        cur.docId && firstPageId && cur.pageId !== firstPageId ? cur.pageId : undefined;
+      session.syncLocationHash(cur.docId, urlPageId, {
+        tab: nextTab,
+        home: nextTab !== "canvas" ? false : undefined,
+        push: opts?.push ?? true
+      });
+    },
+    [doc.latestDocRef, session.syncLocationHash]
+  );
+
+  useEffect(() => {
+    return session.subscribeSessionEvents((ev) => {
+      if (ev.type === "hash_change") {
+        setActiveTabState(ev.link.tab);
+      }
+    });
+  }, [session.subscribeSessionEvents]);
 
   const docActions = useDocumentActions({
     api,
@@ -177,12 +203,12 @@ export function useWorkbenchState(
   const toggleAiDrawer = useCallback(() => {
     setActiveTab("canvas");
     setLeftPanel((p) => (p === "ai" ? null : "ai"));
-  }, []);
+  }, [setActiveTab]);
   const openAiGenerate = useCallback(() => {
     setActiveTab("canvas");
     ai.setAiMode("generate");
     setLeftPanel("ai");
-  }, [ai]);
+  }, [ai, setActiveTab]);
   const sendFindingToAi = useCallback(
     (prompt: string, affectedIds: string[]) => {
       if (affectedIds.length) setBottleneckNodeIds(new Set(affectedIds));
@@ -190,7 +216,7 @@ export function useWorkbenchState(
       ai.prefillPatchPrompt(prompt);
       setLeftPanel("ai");
     },
-    [ai]
+    [ai, setActiveTab]
   );
 
   const previewOverlay = ai.isVisualPreview

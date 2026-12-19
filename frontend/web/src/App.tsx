@@ -72,7 +72,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     showMiniMap, setShowMiniMap, snapToGrid, setSnapToGrid, tourOpen, setTourOpen, busy, setBusy, fitSignal, triggerFit,
     catalog, session, doc, docHistory, docActions, refreshAll, syncCatalog,
     models, ai, mcpInbox, mutations, history, conflictRecovery,
-    toggleAiDrawer, openAiGenerate, sendFindingToAi, previewOverlay
+    openAiGenerate, sendFindingToAi, previewOverlay
   } = s;
 
   const previews = usePreviewCoordinator({
@@ -87,13 +87,13 @@ export const App: React.FC<AppProps> = ({ client }) => {
     previews.clearAllPreviews();
     clearSelection();
     setLeftPanel(null);
-    setActiveTab("canvas");
+    setActiveTab("canvas", { skipUrlSync: true });
     setQuickSearchOpen(false);
     setShortcutsOpen(false);
     setTourOpen(false);
     history.setVersionsOpen(false);
     mcpInbox.setInboxOpen(false);
-    void doc.loadDocument("");
+    void doc.loadDocument("", { home: true, tab: "canvas", pushHistory: true });
   };
 
   const handleHighlightNodes = (ids: string[]) => {
@@ -121,9 +121,9 @@ export const App: React.FC<AppProps> = ({ client }) => {
           revision: doc.revision, isExampleDoc: isExampleDocument(doc.activeDoc), pageCount: doc.activeDoc?.pages.length ?? 1
         }}
         status={{ networkState: catalog.networkState, catalogMode: catalog.catalogMode, busy, mcpPendingCount: mcpInbox.pendingCount }}
-        uiState={{ theme, activeTab, canUndo: history.canUndo, canRedo: history.canRedo }}
+        uiState={{ theme, activeTab }}
         docActions={{
-          onSelectDocument: doc.loadDocument, onRenameDocument: docActions.handleRenameDocument,
+          onSelectDocument: (id) => doc.loadDocument(id, { pushHistory: true }), onRenameDocument: docActions.handleRenameDocument,
           onDuplicateDocument: docActions.handleDuplicateDocument, onDeleteDocument: docActions.handleDeleteDocument,
           onCreateSample: docActions.handleCreateSample, onSaveCopy: docActions.handleSaveCopy,
           onTriggerImport: () => fileInputRef.current?.click()
@@ -132,11 +132,10 @@ export const App: React.FC<AppProps> = ({ client }) => {
           onExport: docActions.handleExport, onExportBundle: docActions.handleExportBundle, onCopyExport: docActions.handleCopyExport
         }}
         navActions={{
-          onUndo: history.handleUndo, onRedo: history.handleRedo, onThemeChange: setTheme,
+          onThemeChange: setTheme,
           onTabChange: (tab) => { setActiveTab(tab); if (tab !== "canvas") setLeftPanel(null); },
-          onOpenAiGenerate: openAiGenerate, onOpenVersions: () => history.setVersionsOpen(true),
-          onToggleAiDrawer: toggleAiDrawer, onOpenShortcuts: () => setShortcutsOpen(true),
-          onOpenMcpToken: () => setMcpTokenOpen(true), onOpenMcpInbox: () => mcpInbox.setInboxOpen(true),
+          onOpenAiGenerate: openAiGenerate,
+          onOpenMcpInbox: () => mcpInbox.setInboxOpen(true),
           onGoHome: handleGoHome
         }}
       />
@@ -192,7 +191,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
                     onUpdateAnnotationText: (aid, text) => void mutations.handleUpdateAnnotation(aid, { text })
                   }}
                   emptyState={{
-                    recentDocuments: userDocs, onSelectDocument: doc.loadDocument,
+                    recentDocuments: userDocs, onSelectDocument: (id) => doc.loadDocument(id, { pushHistory: true }),
                     onLoadSample: (sid) => void docActions.handleCreateSample(sid ?? "aws_workload_discovery"),
                     onImportFile: () => fileInputRef.current?.click(), onOpenAiGenerate: openAiGenerate
                   }}
@@ -200,17 +199,17 @@ export const App: React.FC<AppProps> = ({ client }) => {
 
                 <CanvasToolDock
                   leftPanel={leftPanel} showMiniMap={showMiniMap} snapToGrid={snapToGrid}
-                  hasSelection={Boolean(selected)} inspectorOpen={inspectorOpen} hasActiveDoc={Boolean(doc.activeDocId)}
+                  hasSelection={Boolean(selected)} hasActiveDoc={Boolean(doc.activeDocId)}
                   canUndo={history.canUndo} canRedo={history.canRedo} busy={busy}
                   theme={theme} onThemeChange={setTheme}
                   onToggleLeftPanel={(p) => setLeftPanel((prev) => (prev === p ? null : p))}
+                  onOpenMcpToken={() => setMcpTokenOpen(true)}
                   onAddAnnotation={mutations.handleAddAnnotation}
                   onUndo={history.handleUndo} onRedo={history.handleRedo}
                   onDeleteSelected={() => selected && mutations.handleDeleteElement(selected.type, selected.id)}
                   onAutoLayout={mutations.handleAutoLayout} onClearPinsAutoLayout={mutations.handleClearPinsAutoLayout}
                   onFitView={triggerFit} onToggleSnapToGrid={() => setSnapToGrid((v) => !v)}
                   onToggleMiniMap={() => setShowMiniMap((v) => !v)}
-                  onToggleInspector={() => selected && setInspectorOpen((v) => !v)}
                   onStartTour={() => { setActiveTab("canvas"); setTourOpen(true); }}
                 />
 

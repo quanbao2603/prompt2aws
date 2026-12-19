@@ -169,7 +169,7 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
       <div className="p2a-topbar">
         <div>
           <h2 className="text-sm font-bold">AWS Well-Architected &amp; Security/Cost Guardrails</h2>
-          {bundle ? <p className="p2a-sm p2a-muted">{bundle.review.ruleset_version} &bull; {bundle.review.ruleset_hash.slice(0, 22)}... &bull; Est. ${bundle.pricing.total_monthly_usd_est.toFixed(2)}/mo</p> : null}
+          {bundle ? <p className="p2a-sm p2a-muted">{bundle.review.ruleset_version} &bull; {bundle.review.ruleset_hash.slice(0, 22)}... &bull; Est. ${bundle.pricing.total_monthly_usd_est.toFixed(2)}/mo &bull; {bundle.pricing.price_source}</p> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1 text-xs p2a-sub"><span>Budget ($/mo):</span><input type="number" min="0" placeholder="e.g. 500" aria-label="Budget ($/mo)" value={budget} onChange={(e) => setBudget(e.target.value)} className="p2a-ctl w-24" /></label>
@@ -247,9 +247,19 @@ export const FindingsWorkbenchView: React.FC<FindingsViewProps> = ({
             })()}
 
             <div data-testid="findings-filter-bar" className="flex flex-wrap items-center gap-1.5 text-xs">
-              {(["all", "critical", "high", "medium", "low"] as const).map((s) => (
-                <button key={s} type="button" data-testid={`findings-sev-${s}`} onClick={() => setSevFilter(s)} className={sevFilter === s ? "p2a-btn-navy" : "p2a-btn-card"}>{s === "all" ? "All" : s}</button>
-              ))}
+              <OptSel
+                ariaLabel="Filter Severity"
+                testId="findings-filter-severity"
+                value={sevFilter}
+                onChange={setSevFilter}
+                options={[
+                  ["all", "Severity"],
+                  ["critical", "Critical"],
+                  ["high", "High"],
+                  ["medium", "Medium"],
+                  ["low", "Low"]
+                ]}
+              />
               <OptSel ariaLabel="Filter Pillar" testId="findings-filter-pillar" value={pillarFilter} onChange={setPillarFilter} options={[["all", "Pillars"], ...pillars.map((p) => [p, p.replace(/_/g, " ")] as const)]} />
               <OptSel ariaLabel="Filter Status" testId="findings-filter-status" value={statusFilter} onChange={handleStatusFilterChange} options={[["all", "Status"], "open", "unknown", "waived"]} />
               <label className="flex items-center gap-1 px-1.5 p2a-xs p2a-sub">

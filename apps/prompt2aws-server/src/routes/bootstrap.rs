@@ -206,6 +206,63 @@ pub async fn index_bootstrap_handler(
         .into_response()
 }
 
+pub const SPA_WORKBENCH_TABS: &[&str] = &[
+    "canvas",
+    "findings",
+    "drift",
+    "terraform",
+    "pricing",
+    "simulation",
+    "discovery",
+];
+
+fn is_valid_spa_doc_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 256
+        && raw != "."
+        && raw != ".."
+        && !raw.contains('\\')
+        && !raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+pub async fn spa_doc_bootstrap_handler(
+    State(app): State<AppFacadeState>,
+    State(session_auth): State<SessionAuthState>,
+    State(mcp_bridge): State<McpBridgeState>,
+    AxumPath(doc_id): AxumPath<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    if !is_valid_spa_doc_id(&doc_id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    index_bootstrap_handler(
+        State(app),
+        State(session_auth),
+        State(mcp_bridge),
+        req_headers,
+    )
+    .await
+}
+
+pub async fn spa_doc_tab_bootstrap_handler(
+    State(app): State<AppFacadeState>,
+    State(session_auth): State<SessionAuthState>,
+    State(mcp_bridge): State<McpBridgeState>,
+    AxumPath((doc_id, tab)): AxumPath<(String, String)>,
+    req_headers: HeaderMap,
+) -> Response {
+    if !is_valid_spa_doc_id(&doc_id) || !SPA_WORKBENCH_TABS.contains(&tab.as_str()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    index_bootstrap_handler(
+        State(app),
+        State(session_auth),
+        State(mcp_bridge),
+        req_headers,
+    )
+    .await
+}
+
 const FAVICON_SVG: &str = include_str!("../../../../docs/assets/logo.svg");
 
 pub async fn favicon_handler() -> Response {

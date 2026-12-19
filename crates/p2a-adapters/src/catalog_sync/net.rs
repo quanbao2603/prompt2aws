@@ -202,6 +202,93 @@ pub fn fetch_with_policy_bounded(
     })
 }
 
+/// Streams a response body through a bounded buffer while retaining SSRF validation and redirects.
+/// The consumer is invoked only for successful responses and must consume incrementally.
+pub fn stream_with_policy_bounded<F, C>(
+    policy: &OutboundNetPolicy,
+    initial_url: &str,
+    max_bytes: u64,
+    cancel: &dyn CancellationCheck,
+    mut consume: C,
+    mut resolve_hop: F,
+) -> Result<(), PortError>
+where
+    F: FnMut(&OutboundNetPolicy, &str) -> Result<ValidatedEndpoint, PortError>,
+    C: FnMut(u16, &str, &mut dyn Read) -> Result<(), PortError>,
+{
+    if cancel.is_cancelled() {
+        return Err(PortError::cancelled());
+    }
+    let mut current_url = initial_url.trim().to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        if cancel.is_cancelled() {
+            return Err(PortError::cancelled());
+        }
+        let endpoint = resolve_hop(policy, &current_url)?;
+        let agent = build_pinned_ureq_agent(&endpoint)?;
+        let mut response = agent
+            .get(&endpoint.url)
+            .header("User-Agent", "prompt2aws/0.1")
+            .call()
+            .map_err(|err| {
+                net_err(
+                    format!("HTTP request failed for '{}': {err}", endpoint.url),
+                    true,
+                )
+            })?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_REDIRECTS {
+                return Err(invalid_resp_err("redirect limit exceeded"));
+            }
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    invalid_resp_err(format!("redirect HTTP {status} missing Location header"))
+                })?;
+            current_url = resolve_redirect(&endpoint.url, location)?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(net_err(
+                format!("HTTP {status} while fetching '{}'", endpoint.url),
+                status >= 500,
+            )
+            .with_status(status));
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let mut reader = response
+            .body_mut()
+            .as_reader()
+            .take(max_bytes.saturating_add(1));
+        let mut limited = reader.by_ref();
+        consume(status, &content_type, &mut limited)?;
+        if reader.limit() == 0 {
+            return Err(PortError::new(
+                port_error_codes::SIZE_LIMIT,
+                PortErrorCategory::SizeLimit,
+                format!(
+                    "response from '{}' exceeded max size limit ({max_bytes} bytes)",
+                    endpoint.url
+                ),
+                false,
+            ));
+        }
+        if cancel.is_cancelled() {
+            return Err(PortError::cancelled());
+        }
+        return Ok(());
+    }
+    Err(invalid_resp_err("redirect loop"))
+}
+
 /// Fetches a URL using a caller-supplied DNS validation closure per hop, enabling deterministic
 /// DNS-rebinding and redirect SSRF tests while sharing the exact pinned `ureq::Agent` path.
 pub fn fetch_with_policy_and_dns_bounded<F>(

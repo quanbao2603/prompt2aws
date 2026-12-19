@@ -98,6 +98,8 @@ export interface PricingSyncResult {
   content_hash: string;
   snapshot_path_redacted: string;
   unchanged?: boolean;
+  warnings?: string[];
+  failed_services?: string[];
 }
 
 export interface LivePricingRequest {

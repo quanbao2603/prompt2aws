@@ -231,13 +231,14 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
     });
   };
 
-  const handleSyncPrices = () => {
+  const handleSyncPrices = (all = false) => {
     const syncFn = api.syncOfficialPricing;
     if (!syncFn) return;
     void runBusy(async () => {
-      const res = await syncFn({ regions: [region] });
-      setNotice(`Synced ${res.sku_count} SKUs (${res.service_count} services, ${res.publication_date}).`);
-      await fetchPricing(mode, region, effectivePageId, workload, profile, validBudget, false, true).then(() => undefined);
+      const res = await syncFn({ regions: [region], ...(all ? {} : { document_id: docId }) });
+      const warns = [...(res.warnings ?? []), ...(res.failed_services ?? []).map((s) => `failed: ${s}`)];
+      setNotice(`Synced ${res.sku_count} SKUs (${res.service_count} services, ${res.publication_date}).${warns.length ? ` ${warns.join("; ")}` : ""}`);
+      await fetchPricing(mode, region, effectivePageId, workload, profile, validBudget, true, true).then(() => undefined);
     });
   };
 
@@ -330,7 +331,7 @@ export const PricingWorkbenchView: React.FC<PricingViewProps> = ({
             <OptSel ariaLabel="Pricing Page" testId="pricing-page-select" value={effectivePageId ?? ""} disabled={busy} onChange={(id) => { setLocalPageId(id); onSelectPage?.(id); }} className={CLS_SEL} options={document.pages.map((p) => [p.id, p.name] as const)} />
           ) : null}
           {api.syncOfficialPricing ? (
-            <button type="button" data-testid="pricing-sync-btn" disabled={busy} onClick={handleSyncPrices} className="p2a-btn-card">Sync Prices</button>
+            <><button type="button" data-testid="pricing-sync-btn" disabled={busy} onClick={() => handleSyncPrices()} className="p2a-btn-card">Sync Prices</button><button type="button" data-testid="pricing-sync-all-btn" disabled={busy} onClick={() => handleSyncPrices(true)} className="p2a-btn-card">Sync All</button></>
           ) : null}
           {mode === "live" ? (
             <button type="button" data-testid="pricing-force-refresh-btn" disabled={busy || !api.estimatePricingLive} onClick={() => void runBusy(() => fetchPricing("live", region, effectivePageId, workload, profile, validBudget, false, true).then(() => undefined))} className="p2a-btn-card">Refresh</button>

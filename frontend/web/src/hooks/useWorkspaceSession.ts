@@ -6,14 +6,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { EventStreamPort } from "../api/client";
-import type { SseEnvelope } from "../api/types";
+import type { SseEnvelope, WorkbenchTab } from "../api/types";
 import {
   readDeepLinkFromLocation,
-  readProposalIdFromHash,
-  writeDocIdToHash,
+  writeRouteToLocation,
   type DeepLinkLocation
 } from "../canvas/docHelpers";
 import { useToastQueue } from "./useToastQueue";
+
+export interface SyncLocationOptions {
+  tab?: WorkbenchTab;
+  home?: boolean;
+  push?: boolean;
+}
 
 export interface WorkspaceBannerState {
   kind: "info" | "error";
@@ -42,9 +47,20 @@ export function useWorkspaceSession(api: EventStreamPort) {
     typeof navigator !== "undefined" ? !navigator.onLine : false
   );
   const [banner, setBanner] = useState<WorkspaceBannerState | null>(null);
-  const [deepLinkProposalId, setDeepLinkProposalId] = useState<string>(() => readProposalIdFromHash());
-  const pendingProposalIdRef = useRef<string>(readProposalIdFromHash());
-  const lastHashTargetRef = useRef<{ docId: string; pageId?: string }>({ docId: "" });
+  const initialLink = readDeepLinkFromLocation();
+  const [deepLinkProposalId, setDeepLinkProposalId] = useState<string>(() => initialLink.proposalId);
+  const pendingProposalIdRef = useRef<string>(initialLink.proposalId);
+  const lastHashTargetRef = useRef<{
+    docId: string;
+    pageId?: string;
+    tab: WorkbenchTab;
+    home: boolean;
+  }>({
+    docId: initialLink.docId,
+    pageId: initialLink.pageId || undefined,
+    tab: initialLink.tab,
+    home: initialLink.home
+  });
   const listenersRef = useRef<Set<WorkspaceSessionListener>>(new Set());
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToastQueue();
 
@@ -75,24 +91,46 @@ export function useWorkspaceSession(api: EventStreamPort) {
     setBanner({ kind: "error", text, ...(code ? { code } : {}) });
   }, []);
 
-  const syncLocationHash = useCallback((docId: string, pageId?: string) => {
-    lastHashTargetRef.current = { docId, pageId };
-    writeDocIdToHash(
-      docId,
-      pageId,
-      pendingProposalIdRef.current || (docId ? undefined : null)
-    );
-  }, []);
+  const syncLocationHash = useCallback(
+    (docId: string, pageId?: string, opts?: SyncLocationOptions) => {
+      const effectiveTab = opts?.tab ?? lastHashTargetRef.current.tab;
+      const effectiveHome = docId
+        ? false
+        : (opts?.home ?? (effectiveTab === "canvas" ? lastHashTargetRef.current.home : false));
+      lastHashTargetRef.current = { docId, pageId, tab: effectiveTab, home: effectiveHome };
+      writeRouteToLocation({
+        docId,
+        pageId,
+        tab: effectiveTab,
+        home: effectiveHome,
+        proposalId: pendingProposalIdRef.current || (docId ? undefined : null),
+        push: opts?.push
+      });
+    },
+    []
+  );
 
   const clearDeepLinkProposal = useCallback(() => {
     pendingProposalIdRef.current = "";
     setDeepLinkProposalId("");
     const cur = lastHashTargetRef.current;
-    writeDocIdToHash(cur.docId, cur.docId ? cur.pageId : undefined, null);
+    writeRouteToLocation({
+      docId: cur.docId,
+      pageId: cur.docId ? cur.pageId : undefined,
+      tab: cur.tab,
+      home: cur.home,
+      proposalId: null
+    });
   }, []);
 
   const readAndSyncDeepLink = useCallback((): DeepLinkLocation => {
     const deepLink = readDeepLinkFromLocation();
+    lastHashTargetRef.current = {
+      docId: deepLink.docId,
+      pageId: deepLink.pageId || undefined,
+      tab: deepLink.tab,
+      home: deepLink.home
+    };
     if (deepLink.proposalId) {
       pendingProposalIdRef.current = deepLink.proposalId;
       setDeepLinkProposalId(deepLink.proposalId);
@@ -101,13 +139,27 @@ export function useWorkspaceSession(api: EventStreamPort) {
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      const next = readAndSyncDeepLink();
+    const onLocationChange = () => {
+      const next = readDeepLinkFromLocation();
+      lastHashTargetRef.current = {
+        docId: next.docId,
+        pageId: next.pageId || undefined,
+        tab: next.tab,
+        home: next.home
+      };
+      if (next.proposalId !== pendingProposalIdRef.current) {
+        pendingProposalIdRef.current = next.proposalId;
+        setDeepLinkProposalId(next.proposalId);
+      }
       emitSessionEvent({ type: "hash_change", link: next });
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, [readAndSyncDeepLink, emitSessionEvent]);
+    window.addEventListener("popstate", onLocationChange);
+    window.addEventListener("hashchange", onLocationChange);
+    return () => {
+      window.removeEventListener("popstate", onLocationChange);
+      window.removeEventListener("hashchange", onLocationChange);
+    };
+  }, [emitSessionEvent]);
 
   useEffect(() => {
     return api.subscribeEvents(

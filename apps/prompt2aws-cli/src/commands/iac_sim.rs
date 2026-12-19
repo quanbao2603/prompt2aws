@@ -414,7 +414,7 @@ pub fn run_pricing_sync(
     global: &GlobalCliArgs,
     tokio_rt: &tokio::runtime::Runtime,
 ) -> Result<(), CliFailure> {
-    let runtime = composition::build_compute_runtime(global)?;
+    let runtime = composition::build_pricing_sync_runtime(global)?;
     let regions: Vec<String> = args
         .regions
         .split(',')
@@ -457,6 +457,12 @@ pub fn run_pricing_sync(
             result.content_hash,
             result.snapshot_path_redacted
         );
+        for warning in &result.warnings {
+            eprintln!("Warning: {warning}");
+        }
+        if !result.failed_services.is_empty() {
+            eprintln!("Failed services: {}", result.failed_services.join(", "));
+        }
     }
     Ok(())
 }

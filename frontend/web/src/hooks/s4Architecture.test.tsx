@@ -163,13 +163,17 @@ describe("Wave S4-4: Split hooks, zero cbRef runtime, limits & presets", () => {
     act(() => {
       result.current.syncLocationHash("doc_abc", "page_2");
     });
-    expect(window.location.hash).toBe("#doc=doc_abc&page=page_2&proposal=prop_42");
+    expect(window.location.pathname).toBe("/docs/doc_abc");
+    expect(window.location.search).toBe("?page=page_2");
+    expect(window.location.hash).toBe("#proposal=prop_42");
 
     act(() => {
       result.current.clearDeepLinkProposal();
     });
     expect(result.current.deepLinkProposalId).toBe("");
-    expect(window.location.hash).toBe("#doc=doc_abc&page=page_2");
+    expect(window.location.pathname).toBe("/docs/doc_abc");
+    expect(window.location.search).toBe("?page=page_2");
+    expect(window.location.hash).toBe("");
 
     act(() => {
       window.dispatchEvent(new Event("offline"));
@@ -221,7 +225,7 @@ describe("Wave S4-4: Split hooks, zero cbRef runtime, limits & presets", () => {
       showInfo: vi.fn(),
       showError: vi.fn(),
       syncLocationHash: vi.fn(),
-      readAndSyncDeepLink: vi.fn(() => ({ docId: "", pageId: "", proposalId: "" })),
+      readAndSyncDeepLink: vi.fn(() => ({ docId: "", pageId: "", tab: "canvas" as const, home: false, proposalId: "" })),
       subscribeSessionEvents: vi.fn(() => () => undefined),
       emitSessionEvent: vi.fn()
     };

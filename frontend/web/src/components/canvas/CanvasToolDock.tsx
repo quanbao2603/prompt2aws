@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useCallback, useRef, useState } from "react";
 
 import type { AnnotationKind, ThemePreset } from "../../api/types";
 import { useOutsideClick } from "../../hooks/useOutsideClick";
-import { IcoAutoLayout, IcoCompass, IcoFit, IcoGrid, IcoLayers, IcoMap, IcoMoon, IcoNote, IcoPanel, IcoRefresh, IcoServer, IcoSliders, IcoSparkles, IcoSun, IcoTrash, IcoUndo } from "../SvgIcon";
+import { IcoAutoLayout, IcoCompass, IcoFit, IcoGrid, IcoLayers, IcoLock, IcoMap, IcoMoon, IcoNote, IcoPanel, IcoRefresh, IcoServer, IcoSliders, IcoSparkles, IcoSun, IcoTrash, IcoUndo } from "../SvgIcon";
 
 const AnnotationAddMenu = lazy(() => import("./AnnotationAddMenu"));
 
@@ -29,7 +29,6 @@ interface CanvasToolDockProps {
   showMiniMap: boolean;
   snapToGrid?: boolean;
   hasSelection: boolean;
-  inspectorOpen?: boolean;
   hasActiveDoc: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -46,8 +45,8 @@ interface CanvasToolDockProps {
   onFitView: () => void;
   onToggleSnapToGrid?: () => void;
   onToggleMiniMap: () => void;
-  onToggleInspector: () => void;
   onStartTour?: () => void;
+  onOpenMcpToken?: () => void;
 }
 
 const HOV = "p2a-hov p2a-htxt";
@@ -73,10 +72,10 @@ const DockBtn: React.FC<{
 );
 
 export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
-  leftPanel, showMiniMap, snapToGrid = false, hasSelection, inspectorOpen = true, hasActiveDoc, canUndo, canRedo, busy,
+  leftPanel, showMiniMap, snapToGrid = false, hasSelection, hasActiveDoc, canUndo, canRedo, busy,
   theme = "system", onThemeChange,
   onToggleLeftPanel, onAddAnnotation, onUndo, onRedo, onDeleteSelected, onAutoLayout, onClearPinsAutoLayout,
-  onFitView, onToggleSnapToGrid, onToggleMiniMap, onToggleInspector, onStartTour
+  onFitView, onToggleSnapToGrid, onToggleMiniMap, onStartTour, onOpenMcpToken
 }) => {
   const [annMenuOpen, setAnnMenuOpen] = useState(false);
   const [panelMenuOpen, setPanelMenuOpen] = useState(false);
@@ -166,23 +165,23 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
       <div ref={toolsWrapRef} className="relative">
         <DockBtn
           testId="dock-tools"
-          label="Canvas Tools"
-          title="Canvas Tools"
+          label="Setting"
+          title="Setting"
           hideTooltip={toolsMenuOpen}
-          pressed={toolsMenuOpen || (hasSelection && inspectorOpen)}
+          pressed={toolsMenuOpen}
           onClick={() => { setPanelMenuOpen(false); setAnnMenuOpen(false); setToolsMenuOpen((v) => !v); }}
-          cls={toolsMenuOpen || (hasSelection && inspectorOpen) ? ACT : HOV}
+          cls={toolsMenuOpen ? ACT : HOV}
           Icon={IcoSliders}
         />
         {toolsMenuOpen ? (
           <div
             role="menu"
-            aria-label="Canvas tools menu"
+            aria-label="Setting menu"
             data-testid="tools-menu"
-            className="p2a-drawer p2a-sh absolute bottom-0 left-full z-50 ml-3.5 w-56 overflow-hidden rounded-2xl border py-1.5"
+            className="p2a-drawer p2a-sh absolute bottom-0 left-full z-50 ml-3.5 w-64 overflow-hidden rounded-2xl border py-1.5"
           >
             <div className="p2a-bdr p2a-muted border-b px-4 py-2 text-[11px] font-bold tracking-wider uppercase">
-              Canvas Tools
+              Setting
             </div>
             <div className="py-1">
               <button
@@ -225,8 +224,9 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
                 <span className="p2a-muted font-mono text-[11px] font-normal">Ctrl+0</span>
               </button>
             </div>
-            <div className="p2a-bdr border-t py-1">
-              {onStartTour ? (
+            {onStartTour || onOpenMcpToken ? (
+              <div className="p2a-bdr border-t py-1">
+                {onStartTour ? (
                 <button
                   type="button"
                   role="menuitem"
@@ -239,21 +239,20 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
                   <span className="flex-1">Tour Guide</span>
                 </button>
               ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="dock-inspector"
-                aria-label="Toggle Properties Inspector"
-                aria-current={hasSelection && inspectorOpen ? "true" : undefined}
-                disabled={!hasSelection}
-                onClick={() => { setToolsMenuOpen(false); onToggleInspector(); }}
-                className={`p2a-hov p2a-txt flex w-full items-center gap-3 px-4 py-2.5 text-left text-[13px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${hasSelection && inspectorOpen ? "p2a-bg-a" : ""}`}
-              >
-                <IcoSliders className="p2a-tind h-4 w-4 shrink-0" />
-                <span className="flex-1">Properties</span>
-                {hasSelection && inspectorOpen ? <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> : null}
-              </button>
-            </div>
+              {onOpenMcpToken ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="settings-mcp-token-btn"
+                  onClick={() => { setToolsMenuOpen(false); onOpenMcpToken(); }}
+                  className="p2a-hov p2a-txt flex w-full items-center gap-3 px-4 py-2.5 text-left text-[13px] font-semibold transition-colors"
+                >
+                  <IcoLock className="p2a-aws h-4 w-4 shrink-0" />
+                  <span className="flex-1">MCP HTTP Endpoint &amp; Token</span>
+                </button>
+                ) : null}
+              </div>
+            ) : null}
             {onThemeChange ? (
               <div className="p2a-bdr border-t px-3 pt-2 pb-2">
                 <div className="p2a-sec-hdr mb-1.5 px-1">Appearance</div>

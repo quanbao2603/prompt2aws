@@ -387,6 +387,18 @@ pub fn build_router(state: impl Into<ServerState>) -> Router {
     let api_routes = build_api_routes(state.session_auth.clone());
     let router = Router::new()
         .route("/", get(bootstrap::index_bootstrap_handler))
+        .route("/home", get(bootstrap::index_bootstrap_handler))
+        .route("/findings", get(bootstrap::index_bootstrap_handler))
+        .route("/drift", get(bootstrap::index_bootstrap_handler))
+        .route("/terraform", get(bootstrap::index_bootstrap_handler))
+        .route("/pricing", get(bootstrap::index_bootstrap_handler))
+        .route("/simulation", get(bootstrap::index_bootstrap_handler))
+        .route("/discovery", get(bootstrap::index_bootstrap_handler))
+        .route("/docs/{id}", get(bootstrap::spa_doc_bootstrap_handler))
+        .route(
+            "/docs/{id}/{tab}",
+            get(bootstrap::spa_doc_tab_bootstrap_handler),
+        )
         .route("/favicon.ico", get(bootstrap::favicon_handler))
         .route(
             "/assets/{*asset_path}",

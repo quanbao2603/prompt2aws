@@ -123,7 +123,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
 
   const [activeView, setActiveView] = useState<"architect" | "models">("architect");
   const [specEditorOpen, setSpecEditorOpen] = useState(false);
-  const [title, setTitle] = useState("Production AWS Architecture");
   const [prompt, setPrompt] = useState("");
   const [attachedImage, setAttachedImage] = useState<AttachedImageState | null>(null);
   const [localChatHistory, setLocalChatHistory] = useState<ChatEntry[]>([]);
@@ -230,25 +229,23 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
       text: promptArg.length > 240 ? `${promptArg.slice(0, 220)}... (${promptArg.length} chars)` : promptArg,
       imageName: extra?.imageName
     });
-    const ok = await onRunProposal({
+    setPrompt("");
+    setAttachedImage(null);
+    await onRunProposal({
       mode: modeArg, prompt: promptArg, provider: resolvedModel.provider, model: resolvedModel.model,
       modelProfileId: resolvedModel.modelProfileId, title: modeArg === "generate" ? titleArg : undefined,
       specMode: extra?.specMode, maxPages: extra?.maxPages, requestId, image: extra?.image ?? null
     });
-    if (ok !== false) {
-      setPrompt("");
-      setAttachedImage(null);
-    }
   };
 
   const submitProposal = () => {
     const isAsk = mode === "ask";
-    void dispatchAi(mode, title.trim() || undefined, prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : ""), isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
+    void dispatchAi(mode, undefined, prompt.trim() || (attachedImage && !isAsk ? "Reconstruct this AWS architecture diagram." : ""), isAsk ? undefined : { image: attachedImage?.attachment ?? null, imageName: attachedImage?.fileName });
   };
 
   const isIdle = chatHistory.length === 0 && !proposal && !busy && progressEvents.length === 0;
   const toggleClass = (active: boolean) =>
-    `rounded-lg py-1.5 p2a-sm font-semibold ${active ? "p2a-act p2a-bg-a p2a-txt" : "p2a-muted"}`;
+    `rounded-lg py-2 text-xs font-semibold ${active ? "p2a-act p2a-bg-a p2a-txt" : "p2a-muted"}`;
 
   return (
     <div data-testid="ai-assistant-drawer" className="p2a-panel flex min-h-0 flex-1 flex-col overflow-hidden text-xs">
@@ -263,19 +260,19 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
         </Suspense>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="shrink-0 border-b p2a-bdr p2a-bg-h px-3 pt-3 pb-2">
+          <div className="shrink-0 border-b p2a-bdr p2a-bg-h px-4 pt-3.5 pb-2.5">
             <div className="p2a-row">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg p2a-bg-aws"><IcoSparkles className="h-3.5 w-3.5" /></span>
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold">AI Architect</span>
-                  <span className="p2a-btn-accent p2a-pill shrink-0 px-1.5">Preview → Approve</span>
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg p2a-bg-aws"><IcoSparkles className="h-4 w-4" /></span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-base font-semibold">AI Architect</span>
+                  <span className="p2a-btn-accent p2a-pill shrink-0 px-2 py-0.5">Preview → Approve</span>
                 </div>
               </div>
-              {onClose ? <button type="button" onClick={onClose} aria-label="Close AI Architect panel" className="p2a-close shrink-0 rounded-lg"><IcoX className="h-3.5 w-3.5" /></button> : null}
+              {onClose ? <button type="button" onClick={onClose} aria-label="Close AI Architect panel" className="p2a-close shrink-0 rounded-lg"><IcoX className="h-4 w-4" /></button> : null}
             </div>
 
-            <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg border p2a-bdr p2a-bg-s p-0.5">
+            <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-lg border p2a-bdr p2a-bg-s p-0.5">
               {([
                 ["ask", "Ask", !hasActiveDoc, undefined],
                 ["patch", "Patch", !hasActiveDoc, undefined],
@@ -295,11 +292,11 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             ) : null}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
             <div className="p2a-s3">
               <ChatHistory
                 mode={mode} isIdle={isIdle} chatHistory={chatHistory} progressEvents={progressEvents} busy={busy} resolvedModelLabel={resolvedModel?.label}
-                onFillTemplate={(nextPrompt, nextTitle) => { if (nextTitle) setTitle(nextTitle); setPrompt(nextPrompt); promptInputRef.current?.focus(); }}
+                onFillTemplate={(nextPrompt) => { setPrompt(nextPrompt); promptInputRef.current?.focus(); }}
                 onClearHistory={onClearHistory ?? (() => setLocalChatHistory([]))}
               />
               {proposal ? (
@@ -313,9 +310,9 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           </div>
 
           <PromptComposer
-            hasActiveDoc={hasActiveDoc} mode={mode} title={title} prompt={prompt} attachedImage={attachedImage}
+            hasActiveDoc={hasActiveDoc} mode={mode} prompt={prompt} attachedImage={attachedImage}
             sessionModels={sessionModels} resolvedModel={resolvedModel} showBuiltinMock={showMock} showBuiltinOllama={showOllama}
-            busy={busy} promptInputRef={promptInputRef} onTitleChange={setTitle} onPromptChange={setPrompt} onAttachedImageChange={setAttachedImage}
+            busy={busy} promptInputRef={promptInputRef} onPromptChange={setPrompt} onAttachedImageChange={setAttachedImage}
             onSelectModelKey={onSelectModelKey} onOpenModels={() => setActiveView("models")} onOpenSpecEditor={() => setSpecEditorOpen(true)}
             onSubmit={submitProposal} onCancel={onCancelRequest}
           />
@@ -323,7 +320,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             <Suspense fallback={null}>
               <SpecEditorModal
                 open={specEditorOpen}
-                initialTitle={title}
+                initialTitle=""
                 initialPrompt={prompt}
                 busy={busy}
                 hasModel={Boolean(resolvedModel)}
@@ -359,7 +356,6 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                     : undefined
                 }
                 onSubmit={({ title: specTitle, prompt: specPrompt, specMode, maxPages }) => {
-                  setTitle(specTitle);
                   void dispatchAi("generate", specTitle, specPrompt, { specMode, maxPages });
                 }}
               />

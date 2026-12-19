@@ -8,7 +8,8 @@ import type { DocumentReadApiPort } from "../api/client";
 import type {
   ArchitectureDocument,
   DocumentSummary,
-  LayoutResult
+  LayoutResult,
+  WorkbenchTab
 } from "../api/types";
 import {
   isExampleDocument,
@@ -16,7 +17,11 @@ import {
   readPageIdFromHash,
   type DeepLinkLocation
 } from "../canvas/docHelpers";
-import type { WorkspaceSessionEvent, WorkspaceSessionListener } from "./useWorkspaceSession";
+import type {
+  SyncLocationOptions,
+  WorkspaceSessionEvent,
+  WorkspaceSessionListener
+} from "./useWorkspaceSession";
 
 const INTERNAL_SSE_MUTATIONS = new Set([
   "connected",
@@ -46,6 +51,8 @@ export interface CommitDocOptions {
   fit?: boolean;
   clearSelection?: boolean;
   summary?: DocumentSummary | null;
+  pushHistory?: boolean;
+  skipUrlSync?: boolean;
 }
 
 export type CommitDocFn = (
@@ -68,7 +75,7 @@ export interface UseActiveDocumentStateOptions {
   session: {
     showInfo: (msg: string) => void;
     showError: (err: unknown) => void;
-    syncLocationHash: (docId: string, pageId?: string) => void;
+    syncLocationHash: (docId: string, pageId?: string, opts?: SyncLocationOptions) => void;
     readAndSyncDeepLink: () => DeepLinkLocation;
     subscribeSessionEvents: (listener: WorkspaceSessionListener) => () => void;
     emitSessionEvent: (event: WorkspaceSessionEvent) => void;
@@ -150,9 +157,11 @@ export function useActiveDocumentState({
       const pid = syncLatestDocState(docId, doc, rev, nextTopoFp, nextFullFp, nextLayout, opts?.pageId);
       if (opts?.selectDoc) setActiveDocId(docId);
       setActivePageId(pid);
-      if (opts?.selectDoc || opts?.pageId) {
+      if ((opts?.selectDoc || opts?.pageId) && !opts?.skipUrlSync) {
         const first = doc.pages[0]?.id;
-        syncLocationHash(docId, first && pid !== first ? pid : undefined);
+        syncLocationHash(docId, first && pid !== first ? pid : undefined, {
+          push: opts?.pushHistory
+        });
       }
       setActiveDoc(doc);
       setRevision(rev);
@@ -184,23 +193,47 @@ export function useActiveDocumentState({
     return writeQueueRef.current;
   }, []);
 
-  const clearDocState = useCallback(() => {
-    syncLatestDocState("", null, 0, "", "", null);
-    setActiveDocId("");
-    setActivePageId("page_main");
-    setActiveDoc(null);
-    setRevision(0);
-    setTopoFp("");
-    setLayout(null);
-    clearHistoryState();
-    syncLocationHash("");
-  }, [syncLatestDocState, clearHistoryState, syncLocationHash]);
+  const clearDocState = useCallback(
+    (opts?: { home?: boolean; tab?: WorkbenchTab; pushHistory?: boolean; skipUrlSync?: boolean }) => {
+      syncLatestDocState("", null, 0, "", "", null);
+      setActiveDocId("");
+      setActivePageId("page_main");
+      setActiveDoc(null);
+      setRevision(0);
+      setTopoFp("");
+      setLayout(null);
+      clearHistoryState();
+      if (!opts?.skipUrlSync) {
+        syncLocationHash("", undefined, {
+          home: opts?.home,
+          tab: opts?.tab,
+          push: opts?.pushHistory
+        });
+      }
+    },
+    [syncLatestDocState, clearHistoryState, syncLocationHash]
+  );
 
   const loadDocument = useCallback(
-    async (docId: string, opts?: { autoResetExample?: boolean; pageId?: string }) => {
+    async (
+      docId: string,
+      opts?: {
+        autoResetExample?: boolean;
+        pageId?: string;
+        home?: boolean;
+        tab?: WorkbenchTab;
+        pushHistory?: boolean;
+        skipUrlSync?: boolean;
+      }
+    ) => {
       emitSessionEvent({ type: "doc_loading" });
       if (!docId) {
-        clearDocState();
+        clearDocState({
+          home: opts?.home,
+          tab: opts?.tab,
+          pushHistory: opts?.pushHistory,
+          skipUrlSync: opts?.skipUrlSync
+        });
         onClearSelection();
         return;
       }
@@ -233,18 +266,35 @@ export function useActiveDocumentState({
         layoutRes.topology_fingerprint || nextLayout?.topology_fingerprint || "",
         layoutRes.full_fingerprint || nextLayout?.full_fingerprint || "",
         nextLayout,
-        { selectDoc: true, pageId: resolvedPageId, clearSelection: true, fit: true }
+        {
+          selectDoc: true,
+          pageId: resolvedPageId,
+          clearSelection: true,
+          fit: true,
+          pushHistory: opts?.pushHistory,
+          skipUrlSync: opts?.skipUrlSync
+        }
       );
     },
     [api, clearDocState, commitDocState, emitSessionEvent, onClearSelection, refreshDocLists, refreshVersions, showInfo]
   );
 
   const handleSwitchPage = useCallback(
-    async (pageId: string) => {
+    async (pageId: string, opts?: { pushHistory?: boolean; skipUrlSync?: boolean }) => {
       const curDocId = latestDocRef.current.docId;
       if (!curDocId || !pageId || pageId === latestDocRef.current.pageId) return;
       const { execSwitchPage } = await import("./documentMutationActions");
-      await execSwitchPage({ api, curDocId, pageId, onClearSelection, commitDocState, setBusy, showError });
+      await execSwitchPage({
+        api,
+        curDocId,
+        pageId,
+        onClearSelection,
+        commitDocState,
+        setBusy,
+        showError,
+        pushHistory: opts?.pushHistory ?? true,
+        skipUrlSync: opts?.skipUrlSync
+      });
     },
     [api, onClearSelection, commitDocState, setBusy, showError]
   );
@@ -255,20 +305,26 @@ export function useActiveDocumentState({
       const docs = await api.listDocuments();
       setDocuments(docs);
       const curId = latestDocRef.current.docId;
-      const targetId =
-        preferredDocId ??
-        (curId && docs.some((d) => d.id === curId)
-          ? curId
-          : deepLink.docId && docs.some((d) => d.id === deepLink.docId)
-            ? deepLink.docId
-            : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? "");
+      const stayEmpty =
+        !preferredDocId &&
+        !curId &&
+        (deepLink.home || (!deepLink.docId && deepLink.tab !== "canvas"));
+      const targetId = stayEmpty
+        ? ""
+        : (preferredDocId ??
+          (curId && docs.some((d) => d.id === curId)
+            ? curId
+            : deepLink.docId && docs.some((d) => d.id === deepLink.docId)
+              ? deepLink.docId
+              : docs.find((d) => !isExampleDocumentId(d.id))?.id ?? ""));
       if (targetId) {
         await loadDocument(targetId, {
           autoResetExample: opts?.autoResetExample,
-          pageId: targetId === deepLink.docId && deepLink.pageId ? deepLink.pageId : undefined
+          pageId: targetId === deepLink.docId && deepLink.pageId ? deepLink.pageId : undefined,
+          pushHistory: false
         });
       } else {
-        clearDocState();
+        clearDocState({ home: deepLink.home, tab: deepLink.tab, pushHistory: false });
       }
     },
     [api, clearDocState, loadDocument, readAndSyncDeepLink]
@@ -279,19 +335,32 @@ export function useActiveDocumentState({
       if (ev.type === "hash_change") {
         const cur = latestDocRef.current;
         if (ev.link.docId && ev.link.docId !== cur.docId) {
-          void loadDocument(ev.link.docId, { pageId: ev.link.pageId || undefined }).catch(() => undefined);
+          void loadDocument(ev.link.docId, {
+            pageId: ev.link.pageId || undefined,
+            pushHistory: false,
+            skipUrlSync: true
+          }).catch(() => undefined);
+        } else if (!ev.link.docId && cur.docId) {
+          clearDocState({ home: ev.link.home, tab: ev.link.tab, skipUrlSync: true });
+          onClearSelection();
         } else if (
           ev.link.pageId &&
           ev.link.pageId !== cur.pageId &&
           cur.doc?.pages.some((p) => p.id === ev.link.pageId)
         ) {
-          void handleSwitchPage(ev.link.pageId);
+          void handleSwitchPage(ev.link.pageId, { skipUrlSync: true });
+        } else if (
+          !ev.link.pageId &&
+          cur.doc?.pages[0] &&
+          cur.pageId !== cur.doc.pages[0].id
+        ) {
+          void handleSwitchPage(cur.doc.pages[0].id, { skipUrlSync: true });
         }
       } else if (ev.type === "sse" && !INTERNAL_SSE_MUTATIONS.has(ev.envelope.event)) {
         void api.listDocuments().then((docs) => setDocuments(docs as SetStateAction<DocumentSummary[]>)).catch(() => undefined);
       }
     });
-  }, [api, subscribeSessionEvents, loadDocument, handleSwitchPage]);
+  }, [api, subscribeSessionEvents, loadDocument, clearDocState, onClearSelection, handleSwitchPage]);
 
   return {
     documents,

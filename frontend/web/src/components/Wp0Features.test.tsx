@@ -87,8 +87,17 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
     expect(applyBtn.title).toContain("workspace IaC file");
   });
 
-  it("starts AiAssistantDrawer with empty prompt, clears on success, preserves on failure, disables ask attach, and handles paste image (W-P0-7)", async () => {
-    const onRunProposal = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  it("starts AiAssistantDrawer with empty prompt, removes Architecture Title, clears text+image immediately on submit, and disables ask attach (W-P0-7)", async () => {
+    let resolveRun!: (v: boolean) => void;
+    const onRunProposal = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveRun = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
     const makeModelConfig = () => ({
       sessionModels: [],
       selectedModelKey: "builtin:mock",
@@ -106,22 +115,37 @@ describe("W-P0 UI features (W-P0-3, W-P0-5, W-P0-7, W-P0-8)", () => {
     const { rerender } = render(
       <AiAssistantDrawer
         docContext={{ hasActiveDoc: true, busy: false }}
-        modeState={{ mode: "patch", onModeChange: vi.fn() }}
+        modeState={{ mode: "generate", onModeChange: vi.fn() }}
         modelConfig={makeModelConfig()}
         proposalState={makeProposalState()}
       />
     );
+    expect(screen.queryByLabelText("Architecture Title")).toBeNull();
     const box = screen.getByLabelText("AI Prompt") as HTMLTextAreaElement;
     expect(box.value).toBe("");
 
-    // Failure preserves prompt for user edit
+    // Attach an image + enter prompt text
+    const fileInput = screen.getByTestId("ai-image-input") as HTMLInputElement;
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    fireEvent.change(fileInput, {
+      target: { files: [new File([pngBytes], "arch.png", { type: "image/png" })] }
+    });
+    await screen.findByTestId("ai-image-meta");
     fireEvent.change(box, { target: { value: "Add SQS queue" } });
-    fireEvent.click(screen.getByText("Propose Semantic Patch"));
-    await waitFor(() => expect(onRunProposal).toHaveBeenCalledTimes(1));
-    expect(box.value).toBe("Add SQS queue");
 
-    // Success clears prompt
-    fireEvent.click(screen.getByText("Propose Semantic Patch"));
+    // Submitting clears BOTH prompt text and attached image immediately while request is still pending
+    fireEvent.click(screen.getByText("Generate Preview"));
+    await waitFor(() => expect(onRunProposal).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(box.value).toBe(""));
+    expect(screen.queryByTestId("ai-image-meta")).toBeNull();
+
+    resolveRun(true);
+    await waitFor(() => expect(box.value).toBe(""));
+
+    // Failure also leaves composer clean so user can type next request cleanly
+    onRunProposal.mockResolvedValueOnce(false);
+    fireEvent.change(box, { target: { value: "Try again" } });
+    fireEvent.click(screen.getByText("Generate Preview"));
     await waitFor(() => expect(onRunProposal).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(box.value).toBe(""));
 

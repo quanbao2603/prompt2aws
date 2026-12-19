@@ -23,7 +23,7 @@ pub(crate) use crate::composition_opts::build_workspace_inspect_runtime;
 pub use crate::composition_opts::{
     build_auth_read_runtime, build_auth_write_runtime, build_compute_runtime,
     build_compute_runtime_with_iac, build_icon_status_runtime, build_icon_sync_runtime,
-    build_read_only_runtime, build_writable_runtime, CliDbState,
+    build_pricing_sync_runtime, build_read_only_runtime, build_writable_runtime, CliDbState,
 };
 use crate::composition_opts::{CliDbMeta, CliRuntimeMeta, CliRuntimeOptions, ResolvedCliPaths};
 pub use crate::composition_profiles::{

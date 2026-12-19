@@ -102,6 +102,8 @@ async function openSavedAwsExample(page: Page, basePath = "/") {
 
 async function extractDocIdFromHash(page: Page): Promise<string> {
   return page.evaluate(() => {
+    const p = window.location.pathname.match(/^\/docs\/([^/]+)/);
+    if (p) return decodeURIComponent(p[1]);
     const m = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
     return m ? decodeURIComponent(m[1]) : "";
   });
@@ -638,8 +640,9 @@ resource "aws_sqs_queue" "jobs" {
     await expect(shortcutsModal).toHaveCount(0);
 
     // 4. WLP-7A: Open Version History -> Inspect Diff -> Preview on Canvas -> verify Approve Restore / Discard.
-    await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
-    await page.getByRole("button", { name: /Version History/i }).click();
+    await page.keyboard.press("Control+k");
+    await page.getByTestId("quick-search-input").fill("Version History");
+    await page.getByTestId("quick-search-item-action-version-history").click();
     const inspectBtn = page.locator("[data-testid^='version-inspect-diff-btn-']").last();
     await expect(inspectBtn).toBeVisible();
     await inspectBtn.click();

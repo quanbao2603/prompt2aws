@@ -82,7 +82,7 @@ export const LeftPanelDrawer: React.FC<LeftPanelDrawerProps> = ({
   <aside
     aria-label={leftPanel === "ai" ? "AI Architect Drawer" : "AWS Catalog and Outline Drawer"}
     className={`p2a-drawer p2a-sh pointer-events-auto absolute top-3 bottom-3 left-16 z-30 flex flex-col overflow-hidden rounded-lg border ${
-      leftPanel === "ai" ? "w-[356px]" : "w-72"
+      leftPanel === "ai" ? "w-[460px] max-w-[calc(100vw-80px)]" : "w-72"
     }`}
   >
     <Suspense fallback={null}>

@@ -144,10 +144,37 @@ describe("PricingWorkbenchView Wave P1/P2 features", () => {
       )
     );
 
-    // Sync Prices calls official bulk pricing sync and shows notice
+    // Sync Prices defaults to the active document scope (and keeps notice after refresh)
+    const reportCalls = getPricingReport.mock.calls.length;
+    syncOfficialPricing.mockResolvedValueOnce({
+      publication_date: "2026-12-16",
+      regions: ["us-east-1"],
+      service_count: 14,
+      sku_count: 42,
+      content_hash: "sha256:sync2",
+      snapshot_path_redacted: "~/.prompt2aws/pricing/aws-pricing.generated.json",
+      warnings: ["AmazonEC2 partial"],
+      failed_services: ["AmazonECS"]
+    });
     fireEvent.click(screen.getByTestId("pricing-sync-btn"));
-    await waitFor(() => expect(syncOfficialPricing).toHaveBeenCalledWith({ regions: ["us-east-1"] }));
-    await waitFor(() => expect(screen.getByTestId("pricing-notice").textContent).toContain("Synced 42 SKUs"));
+    await waitFor(() => expect(syncOfficialPricing).toHaveBeenLastCalledWith({ regions: ["us-east-1"], document_id: "doc_p2" }));
+    await waitFor(() => expect(getPricingReport.mock.calls.length).toBeGreaterThan(reportCalls));
+    await waitFor(() => {
+      const text = screen.getByTestId("pricing-notice").textContent ?? "";
+      expect(text).toContain("Synced 42 SKUs");
+      expect(text).toContain("AmazonEC2 partial");
+      expect(text).toContain("failed: AmazonECS");
+    });
+
+    // Sync All explicitly syncs all services without a document scope
+    const syncCalls = syncOfficialPricing.mock.calls.length;
+    fireEvent.click(screen.getByTestId("pricing-sync-all-btn"));
+    await waitFor(() => expect(syncOfficialPricing.mock.calls.length).toBeGreaterThan(syncCalls));
+    expect(syncOfficialPricing).toHaveBeenLastCalledWith({ regions: ["us-east-1"] });
+    expect(getPricingReport).toHaveBeenLastCalledWith(
+      "doc_p2",
+      expect.objectContaining({ region: "us-east-1", workloadPreset: "dev_mvp" })
+    );
   });
 
   it("switches to Live AWS mode with profile selection and Force Refresh", async () => {

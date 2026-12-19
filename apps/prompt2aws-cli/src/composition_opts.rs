@@ -319,6 +319,14 @@ pub fn build_icon_sync_runtime(
     build_writable(CliRuntimeOptions::for_icon_sync(global, target_dir))
 }
 
+pub fn build_pricing_sync_runtime(
+    global: &GlobalCliArgs,
+) -> Result<WritableCliRuntime, CliFailure> {
+    let mut opts = CliRuntimeOptions::compute_only(global);
+    opts.use_embedded_catalog_only = true;
+    build_writable(opts)
+}
+
 pub(crate) fn build_workspace_inspect_runtime(
     workspace_dir: &Path,
 ) -> Result<ComputeCliRuntime, CliFailure> {

@@ -925,7 +925,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     const aside = await screen.findByLabelText("AI Architect Drawer");
     expect(aside.closest("[data-theme]")?.getAttribute("data-theme")).toBe("dark");
     expect(aside.className).toContain("p2a-drawer");
-    expect(aside.className).toContain("w-[356px]");
+    expect(aside.className).toContain("w-[460px]");
 
     // Switching to Light updates data-theme token attribute to "light".
     fireEvent.click(screen.getByTestId("dock-tools"));
@@ -3398,12 +3398,13 @@ describe("App Workbench UI (Sprint 1)", () => {
     });
     render(<App client={client} />);
     await screen.findByTestId("architecture-canvas");
-    expect(window.location.hash).toContain("doc=aws_sample");
+    expect(window.location.pathname).toBe("/docs/aws_sample");
 
     // Open a workbench tab first so Home must reset activeTab back to canvas -> WelcomeEmptyState.
     fireEvent.click(screen.getByTestId("workbench-tools-trigger"));
     fireEvent.click(await screen.findByRole("menuitem", { name: /^Terraform/i }));
     expect(await screen.findByText(/requires_approval: true/)).toBeTruthy();
+    expect(window.location.pathname).toBe("/docs/aws_sample/terraform");
 
     fireEvent.click(screen.getByRole("button", { name: "prompt2aws Home" }));
 
@@ -3412,6 +3413,7 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(homeBtnImg?.getAttribute("src")).toContain("logo.svg");
     const heroLogo = screen.getByAltText("prompt2aws logo") as HTMLImageElement;
     expect(heroLogo.getAttribute("src")).toContain("logo.svg");
+    expect(window.location.pathname).toBe("/home");
     expect(window.location.hash).toBe("");
     const docMenuBtn = screen.getByRole("button", { name: "Active architecture document" });
     expect(docMenuBtn.textContent).toContain("My Canvases (1)");
@@ -3428,5 +3430,43 @@ describe("App Workbench UI (Sprint 1)", () => {
     expect(aiIconPath).toBeTruthy();
     expect(autoLayoutIconPath).toBeTruthy();
     expect(autoLayoutIconPath).not.toBe(aiIconPath);
+  });
+
+  it("restores workbench tab from clean URL on reload, keeps /home empty, and syncs popstate", async () => {
+    const client = createStubClient(true);
+    vi.spyOn(client, "getTerraformBundle").mockResolvedValue({
+      provenance: {
+        generator_version: "p2a-iac/1",
+        document_id: "aws_sample",
+        document_revision: 1,
+        page_id: "page_main",
+        topology_fingerprint: "sha256:topo-1",
+        catalog_content_hash: "sha256:cat"
+      },
+      files: { "main.tf": 'resource "aws_vpc" "vpc_1" {}\n' },
+      mapped_resources: ["aws_vpc.vpc_1"],
+      unmapped_ids: [],
+      warnings: [],
+      requires_approval: true
+    });
+
+    window.history.replaceState(null, "", "/docs/aws_sample/terraform");
+    const { unmount } = render(<App client={client} />);
+    expect(await screen.findByText(/requires_approval: true/)).toBeTruthy();
+    expect(window.location.pathname).toBe("/docs/aws_sample/terraform");
+
+    // Browser Back/Forward popstate switches back to canvas without reloading
+    act(() => {
+      window.history.replaceState(null, "", "/docs/aws_sample");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByTestId("architecture-canvas")).toBeTruthy();
+    unmount();
+
+    // Reloading on /home stays on WelcomeEmptyState even when a user doc exists
+    window.history.replaceState(null, "", "/home");
+    render(<App client={client} />);
+    expect(await screen.findByTestId("welcome-empty-state")).toBeTruthy();
+    expect(window.location.pathname).toBe("/home");
   });
 });

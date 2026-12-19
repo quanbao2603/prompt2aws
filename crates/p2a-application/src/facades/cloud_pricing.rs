@@ -180,7 +180,10 @@ impl CloudPricingFacade<'_> {
         .await
     }
 
-    /// Syncs official AWS Public Bulk Price List offers into the local offline snapshot.
+    pub fn aws_service_codes_for_document(&self, doc: &ArchitectureDocument) -> Vec<String> {
+        crate::pricing_service::aws_service_codes_for_document(doc)
+    }
+
     pub async fn sync_official_bulk_pricing(
         &self,
         request: BulkPricingSyncRequest,

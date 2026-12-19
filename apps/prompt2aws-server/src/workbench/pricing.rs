@@ -66,6 +66,8 @@ pub struct PricingSyncRequestDto {
     pub regions: Vec<String>,
     #[serde(default)]
     pub services: Vec<String>,
+    #[serde(default)]
+    pub document_id: Option<String>,
 }
 
 fn parse_workload_preset(raw: Option<&str>) -> WorkloadPreset {
@@ -162,12 +164,29 @@ pub async fn pricing_sync_handler(
     Json(req): Json<PricingSyncRequestDto>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let cancel_guard = CancelOnDrop::new();
-    let request = BulkPricingSyncRequest {
+    let services = app.services_arc();
+    let mut request = BulkPricingSyncRequest {
         regions: req.regions,
         services: req.services,
         base_url_override: None,
     };
-    let services = app.services_arc();
+    if request.services.is_empty() {
+        if let Some(document_id) = req.document_id.as_deref() {
+            let Some(doc) = services
+                .document_queries()
+                .get_document(document_id)
+                .map_err(ApiError::from_app)?
+            else {
+                return Err(doc_not_found_error());
+            };
+            let service_codes = services
+                .cloud_pricing()
+                .aws_service_codes_for_document(&doc);
+            if !service_codes.is_empty() {
+                request.services = service_codes;
+            }
+        }
+    }
     let result = services
         .cloud_pricing()
         .sync_official_bulk_pricing(request, cancel_guard.flag())

@@ -1,4 +1,4 @@
-import type { ArchitectureDocument, CatalogIconEntry } from "../api/types";
+import type { ArchitectureDocument, CatalogIconEntry, WorkbenchTab } from "../api/types";
 
 const EXAMPLE_DOC_PREFIXES = [
   "golden_aws_workload_discovery",
@@ -10,10 +10,31 @@ const EXAMPLE_DOC_PREFIXES = [
   "sample_event_driven_eda"
 ];
 
+const VALID_WORKBENCH_TABS: ReadonlySet<string> = new Set<WorkbenchTab>([
+  "canvas",
+  "findings",
+  "drift",
+  "terraform",
+  "pricing",
+  "simulation",
+  "discovery"
+]);
+
 export interface DeepLinkLocation {
   docId: string;
   pageId: string;
+  tab: WorkbenchTab;
+  home: boolean;
   proposalId: string;
+}
+
+export interface WriteRouteOptions {
+  docId: string;
+  pageId?: string;
+  tab?: WorkbenchTab;
+  home?: boolean;
+  proposalId?: string | null;
+  push?: boolean;
 }
 
 export function isExampleDocumentId(id: string): boolean {
@@ -28,6 +49,19 @@ export function isExampleDocument(doc: ArchitectureDocument | null): boolean {
   return isExampleDocumentId(doc.meta.id);
 }
 
+export function parseWorkbenchTab(raw: string): WorkbenchTab | "" {
+  const normalized = raw.trim().toLowerCase();
+  return VALID_WORKBENCH_TABS.has(normalized) ? (normalized as WorkbenchTab) : "";
+}
+
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function readParamSafe(params: URLSearchParams, key: string): string {
   const val = params.get(key);
   return val ? val.trim() : "";
@@ -35,7 +69,23 @@ function readParamSafe(params: URLSearchParams, key: string): string {
 
 export function readDeepLinkFromLocation(): DeepLinkLocation {
   if (typeof window === "undefined") {
-    return { docId: "", pageId: "", proposalId: "" };
+    return { docId: "", pageId: "", tab: "canvas", home: false, proposalId: "" };
+  }
+  const segments = window.location.pathname.split("/").filter(Boolean);
+  let pathDoc = "";
+  let pathTab: WorkbenchTab | "" = "";
+  let pathHome = false;
+  if (segments.length === 1) {
+    if (segments[0] === "home") {
+      pathHome = true;
+    } else {
+      pathTab = parseWorkbenchTab(safeDecodeSegment(segments[0]));
+    }
+  } else if (segments.length === 2 && segments[0] === "docs") {
+    pathDoc = safeDecodeSegment(segments[1]).trim();
+  } else if (segments.length === 3 && segments[0] === "docs") {
+    pathDoc = safeDecodeSegment(segments[1]).trim();
+    pathTab = parseWorkbenchTab(safeDecodeSegment(segments[2]));
   }
   const rawHash = window.location.hash.startsWith("#")
     ? window.location.hash.slice(1)
@@ -45,11 +95,22 @@ export function readDeepLinkFromLocation(): DeepLinkLocation {
     : window.location.search;
   const hashParams = new URLSearchParams(rawHash);
   const queryParams = new URLSearchParams(rawSearch);
-  return {
-    docId: readParamSafe(hashParams, "doc") || readParamSafe(queryParams, "doc"),
-    pageId: readParamSafe(hashParams, "page") || readParamSafe(queryParams, "page"),
-    proposalId: readParamSafe(hashParams, "proposal") || readParamSafe(queryParams, "proposal")
-  };
+  const hashDoc = readParamSafe(hashParams, "doc");
+  const queryDoc = readParamSafe(queryParams, "doc");
+  const docId = hashDoc || pathDoc || queryDoc;
+  const pageId = readParamSafe(hashParams, "page") || readParamSafe(queryParams, "page");
+  const tab =
+    parseWorkbenchTab(readParamSafe(hashParams, "tab")) ||
+    pathTab ||
+    parseWorkbenchTab(readParamSafe(queryParams, "tab")) ||
+    "canvas";
+  const proposalId = readParamSafe(hashParams, "proposal") || readParamSafe(queryParams, "proposal");
+  const home = !docId && pathHome && tab === "canvas";
+  return { docId, pageId, tab, home, proposalId };
+}
+
+export function readTabFromLocation(): WorkbenchTab {
+  return readDeepLinkFromLocation().tab;
 }
 
 export function readDocIdFromHash(): string {
@@ -64,30 +125,63 @@ export function readProposalIdFromHash(): string {
   return readDeepLinkFromLocation().proposalId;
 }
 
-export function writeDocIdToHash(
-  docId: string,
-  pageId?: string,
-  proposalId?: string | null
-): void {
+export function buildRouteUrl(
+  opts: Omit<WriteRouteOptions, "push"> & { proposalId?: string }
+): string {
+  const tab: WorkbenchTab =
+    opts.tab && VALID_WORKBENCH_TABS.has(opts.tab) ? opts.tab : "canvas";
+  const docId = opts.docId.trim();
+  const pageId = (opts.pageId ?? "").trim();
+  const proposalId = (opts.proposalId ?? "").trim();
+  let pathname = "/";
+  if (docId) {
+    pathname =
+      tab !== "canvas"
+        ? `/docs/${encodeURIComponent(docId)}/${tab}`
+        : `/docs/${encodeURIComponent(docId)}`;
+  } else if (tab !== "canvas") {
+    pathname = `/${tab}`;
+  } else if (opts.home) {
+    pathname = "/home";
+  }
+  const search = docId && pageId ? `?page=${encodeURIComponent(pageId)}` : "";
+  const hash = proposalId ? `#proposal=${encodeURIComponent(proposalId)}` : "";
+  return `${pathname}${search}${hash}`;
+}
+
+export function writeRouteToLocation(opts: WriteRouteOptions): void {
   if (typeof window === "undefined") return;
   const effectiveProposal =
-    proposalId === undefined ? readProposalIdFromHash() : (proposalId ?? "").trim();
-  const parts: string[] = [];
-  if (docId) parts.push(`doc=${encodeURIComponent(docId)}`);
-  if (docId && pageId) parts.push(`page=${encodeURIComponent(pageId)}`);
-  if (effectiveProposal) parts.push(`proposal=${encodeURIComponent(effectiveProposal)}`);
-  const target = parts.length > 0 ? `#${parts.join("&")}` : "";
-  if (window.location.hash !== target) {
+    opts.proposalId === undefined ? readProposalIdFromHash() : (opts.proposalId ?? "").trim();
+  const target = buildRouteUrl({ ...opts, proposalId: effectiveProposal });
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (current !== target) {
     try {
-      window.history.replaceState(
-        null,
-        "",
-        `${window.location.pathname}${window.location.search}${target}`
-      );
+      if (opts.push) {
+        window.history.pushState(null, "", target);
+      } else {
+        window.history.replaceState(null, "", target);
+      }
     } catch {
       // Ignore history errors in restricted sandboxes.
     }
   }
+}
+
+export function writeDocIdToHash(
+  docId: string,
+  pageId?: string,
+  proposalId?: string | null,
+  opts?: { tab?: WorkbenchTab; home?: boolean; push?: boolean }
+): void {
+  writeRouteToLocation({
+    docId,
+    pageId,
+    proposalId,
+    tab: opts?.tab,
+    home: opts?.home,
+    push: opts?.push
+  });
 }
 
 export function buildIconAssetIndex(entries: CatalogIconEntry[]): Record<string, string> {

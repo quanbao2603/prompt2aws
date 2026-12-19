@@ -182,10 +182,6 @@ describe("Wave WLP-6: Snap-to-Grid, Clear Pins, Shortcuts, Preview Switcher & Di
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("shortcuts-modal")).toBeNull());
 
-    // Opening via SettingsMenu -> Keyboard Shortcuts also opens ShortcutsModal
-    fireEvent.click(screen.getByRole("button", { name: /Workspace settings, theme and history/i }));
-    fireEvent.click(await screen.findByTestId("settings-shortcuts-btn"));
-    expect(await screen.findByTestId("shortcuts-modal")).toBeTruthy();
   });
 
   it("syncs multi-page AI preview switcher in CanvasPreviewBanner two-way with SpecCoverageSummary (6A)", async () => {

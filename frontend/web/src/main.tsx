@@ -23,7 +23,7 @@ class RootErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => {
-                window.location.hash = "";
+                window.history.replaceState(null, "", "/");
                 window.location.reload();
               }}
               className="mt-4 rounded p2a-navy px-3 py-1.5 text-xs font-semibold hover:bg-slate-700"

@@ -245,6 +245,10 @@ pub struct BulkPricingSyncResult {
     pub snapshot_path_redacted: String,
     pub source_urls: Vec<String>,
     pub unchanged: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_services: Vec<String>,
 }
 
 /// Outbound port for loading/syncing official AWS Public Bulk Price List snapshots (Wave P1).

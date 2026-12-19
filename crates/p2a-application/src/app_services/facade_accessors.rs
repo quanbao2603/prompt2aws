@@ -131,6 +131,10 @@ impl AppServices {
             cloud_governance: self.cloud_governance.as_deref(),
             workspace_iac_writer: self.workspace_iac_writer.as_ref(),
             waivers: self.waivers(),
+            pricing_snapshot: self
+                .pricing_bulk_sync
+                .as_ref()
+                .and_then(|sync| sync.load_cached_snapshot().ok().flatten()),
         }
     }
 

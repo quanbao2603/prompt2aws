@@ -18,7 +18,6 @@ export interface AttachedImageState {
 interface PromptComposerProps {
   hasActiveDoc: boolean;
   mode: AiMode;
-  title: string;
   prompt: string;
   attachedImage: AttachedImageState | null;
   sessionModels: SessionModelProfile[];
@@ -27,7 +26,6 @@ interface PromptComposerProps {
   showBuiltinOllama: boolean;
   busy: boolean;
   promptInputRef: React.RefObject<HTMLTextAreaElement | null>;
-  onTitleChange: (title: string) => void;
   onPromptChange: (prompt: string) => void;
   onAttachedImageChange: (img: AttachedImageState | null) => void;
   onSelectModelKey: (key: string) => void;
@@ -40,7 +38,6 @@ interface PromptComposerProps {
 export const PromptComposer: React.FC<PromptComposerProps> = ({
   hasActiveDoc,
   mode,
-  title,
   prompt,
   attachedImage,
   sessionModels,
@@ -49,7 +46,6 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   showBuiltinOllama,
   busy,
   promptInputRef,
-  onTitleChange,
   onPromptChange,
   onAttachedImageChange,
   onSelectModelKey,
@@ -96,11 +92,12 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
   };
 
   return (
-    <div className="shrink-0 border-t p2a-bdr p2a-bg-h px-3 py-2">
+    <div className="shrink-0 border-t p2a-bdr p2a-bg-h px-3.5 py-2.5">
       <form
         onSubmit={(e) => {
           e.preventDefault();
           if (busy) return;
+          setImageError(null);
           onSubmit();
         }}
         data-testid="ai-image-dropzone"
@@ -133,31 +130,18 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           }}
         />
 
-        {mode === "generate" ? (
-          <div className="border-b p2a-bdr-s px-3 py-1.5">
-            <input
-              type="text"
-              aria-label="Architecture Title"
-              value={title}
-              onChange={(e) => onTitleChange(e.target.value)}
-              placeholder="Architecture Title"
-              className="w-full bg-transparent p2a-sm font-medium p2a-txt focus:outline-none"
-            />
-          </div>
-        ) : null}
-
         {attachedImage ? (
-          <div className="flex items-center gap-2 border-b p2a-bdr-s p2a-bg-s px-2.5 py-1.5">
-            <img src={attachedImage.previewUrl} alt="Attached architecture diagram preview" className="h-8 w-8 shrink-0 rounded-md border p2a-bdr object-contain" />
+          <div className="flex items-center gap-2.5 border-b p2a-bdr-s p2a-bg-s px-3 py-2">
+            <img src={attachedImage.previewUrl} alt="Attached architecture diagram preview" className="h-10 w-10 shrink-0 rounded-md border p2a-bdr object-contain" />
             <div className="min-w-0 flex-1">
-              <div className="truncate p2a-sm font-medium p2a-txt">{attachedImage.fileName}</div>
+              <div className="truncate text-xs font-medium p2a-txt">{attachedImage.fileName}</div>
               <div data-testid="ai-image-meta" className="p2a-xs p2a-muted">
                 {attachedImage.width && attachedImage.height ? `${attachedImage.width}×${attachedImage.height} · ` : ""}
                 {Math.max(1, Math.round(attachedImage.sizeBytes / 1024))} KiB · {attachedImage.attachment.mime_type}
               </div>
             </div>
             <button type="button" aria-label="Clear attached image" onClick={() => { onAttachedImageChange(null); setImageError(null); }} className="rounded-md p-1 p2a-muted p2a-htxt">
-              <IcoX className="h-3.5 w-3.5" />
+              <IcoX className="h-4 w-4" />
             </button>
           </div>
         ) : null}
@@ -176,7 +160,7 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
         {imageError ? <p className="p2a-badge-danger border-b px-3 py-1 p2a-xs font-medium">{imageError}</p> : null}
 
         <textarea
-          ref={promptInputRef} aria-label="AI Prompt" rows={3} value={prompt}
+          ref={promptInputRef} aria-label="AI Prompt" rows={4} value={prompt}
           onChange={(e) => onPromptChange(e.target.value)}
           onPaste={(e) => {
             if (mode === "ask") return;
@@ -191,7 +175,10 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
-              if (!busy && !(mode === "ask" && !hasActiveDoc)) onSubmit();
+              if (!busy && !(mode === "ask" && !hasActiveDoc)) {
+                setImageError(null);
+                onSubmit();
+              }
             }
           }}
           placeholder={
@@ -200,22 +187,22 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
                 : mode === "ask" ? (hasActiveDoc ? "Ask about architecture..." : "Open a document...")
                   : "Describe changes (e.g. Add CloudFront in front of ALB)..."
           }
-          className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs p2a-txt focus:outline-none"
+          className="block w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-sm leading-relaxed p2a-txt focus:outline-none"
         />
 
-        <div className="flex items-center justify-between gap-1.5 border-t p2a-bdr-s p2a-bg-s px-2 py-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div className="flex items-center justify-between gap-2 border-t p2a-bdr-s p2a-bg-s px-2.5 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <div className="relative min-w-0 flex-1">
-              <IcoSparkles className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 p2a-muted" style={{ transform: "translateY(-50%)" }} />
-              <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1 pr-1.5 pl-6 p2a-sm font-medium">
+              <IcoSparkles className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 p2a-muted" style={{ transform: "translateY(-50%)" }} />
+              <select aria-label="AI Model" data-testid="ai-model-select" value={resolvedModel?.key ?? ""} onChange={(e) => e.target.value && onSelectModelKey(e.target.value)} className="p2a-input w-full truncate rounded-lg border py-1.5 pr-2 pl-7 text-xs font-medium">
                 {showBuiltinMock ? <option value="builtin:mock" className="p2a-option">Mock (Offline)</option> : null}
                 {showBuiltinOllama ? <option value="builtin:ollama" className="p2a-option">Ollama — llama3.1:8b</option> : null}
                 {sessionModels.map((m) => <option key={m.id} value={`profile:${m.id}`} className="p2a-option">{m.model_id} · {m.provider_preset}</option>)}
                 {!resolvedModel ? <option value="" disabled className="p2a-option">No models — click + Models</option> : null}
               </select>
             </div>
-            <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 py-1 p2a-xs font-semibold p2a-sub">
-              <IcoPlus className="h-3 w-3 p2a-aws" /><span>Models</span>
+            <button type="button" data-testid="ai-open-models-btn" aria-label="Configure AI Models" onClick={onOpenModels} className="p2a-input inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold p2a-sub">
+              <IcoPlus className="h-3.5 w-3.5 p2a-aws" /><span>Models</span>
             </button>
             <button
               type="button"
@@ -223,25 +210,25 @@ export const PromptComposer: React.FC<PromptComposerProps> = ({
               disabled={mode === "ask"}
               title={mode === "ask" ? "Supported in Patch and Generate" : "Upload image (or paste)"}
               onClick={() => imageInputRef.current?.click()}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border disabled:opacity-40 ${attachedImage ? "p2a-b-aws p2a-acc p2a-aws" : "p2a-input p2a-muted"}`}
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border disabled:opacity-40 ${attachedImage ? "p2a-b-aws p2a-acc p2a-aws" : "p2a-input p2a-muted"}`}
             >
-              <IcoPlus className="h-3.5 w-3.5" />
+              <IcoPlus className="h-4 w-4" />
             </button>
             {mode === "generate" && onOpenSpecEditor ? (
-              <button type="button" data-testid="open-spec-editor-btn" aria-label="Open Long-Spec Editor" onClick={onOpenSpecEditor} className="p2a-input rounded-lg border px-1.5 py-1 p2a-xs font-semibold p2a-sub">Spec</button>
+              <button type="button" data-testid="open-spec-editor-btn" aria-label="Open Long-Spec Editor" onClick={onOpenSpecEditor} className="p2a-input rounded-lg border px-2 py-1.5 text-xs font-semibold p2a-sub">Spec</button>
             ) : null}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             {busy && onCancel ? (
-              <button type="button" data-testid="ai-cancel-btn" onClick={onCancel} className="p2a-btn-danger p2a-ib shrink-0 px-2 py-1 p2a-sm">Stop</button>
+              <button type="button" data-testid="ai-cancel-btn" onClick={onCancel} className="p2a-btn-danger p2a-ib shrink-0 px-3 py-1.5 text-xs">Stop</button>
             ) : null}
             <button
               type="submit"
               disabled={busy || !resolvedModel || (mode === "ask" && !hasActiveDoc) || (!prompt.trim() && (mode === "ask" || !attachedImage))}
-              className="p2a-btn-amber shrink-0 rounded-lg py-1 p2a-sm"
+              className="p2a-btn-amber shrink-0 rounded-lg px-3 py-1.5 text-xs"
             >
-              {busy ? <IcoLoader className="h-3 w-3 animate-spin" /> : <IcoSparkles className="h-3 w-3" />}
+              {busy ? <IcoLoader className="h-3.5 w-3.5 animate-spin" /> : <IcoSparkles className="h-3.5 w-3.5" />}
               <span className="sr-only">{mode === "generate" ? "Generate Preview" : mode === "ask" ? "Ask AI Question" : "Propose Semantic Patch"}</span>
               <span aria-hidden="true">{mode === "generate" ? "Generate" : mode === "ask" ? "Ask" : "Propose"}</span>
             </button>

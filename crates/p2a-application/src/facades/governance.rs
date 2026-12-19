@@ -6,9 +6,10 @@ use std::sync::Arc;
 use p2a_drift::SourceOfTruthPolicy;
 use p2a_iac::{HclValidationReport, IacImportPreview, TerraformBundle};
 use p2a_ports::{
-    CancellationCheck, CloudGovernancePort, CloudTargetKind, IacCliValidatorPort,
-    LiveGovernanceReport, LiveGovernanceScanRequest, LiveGovernanceSourceReport,
-    LiveGovernanceSourceStatus, WaWorkloadSummary, WorkspaceIacFileEntry, WorkspaceIacReader,
+    BulkPricingSnapshotData, CancellationCheck, CloudGovernancePort, CloudTargetKind,
+    IacCliValidatorPort, LiveGovernanceReport, LiveGovernanceScanRequest,
+    LiveGovernanceSourceReport, LiveGovernanceSourceStatus, WaWorkloadSummary,
+    WorkspaceIacFileEntry, WorkspaceIacReader,
 };
 use p2a_schema::patch::{PatchActor, TopologyPatch};
 use p2a_schema::ArchitectureDocument;
@@ -99,6 +100,7 @@ pub struct GovernanceDriftFacade<'a> {
     pub(crate) cloud_governance: Option<&'a dyn CloudGovernancePort>,
     pub(crate) workspace_iac_writer: &'a dyn p2a_ports::WorkspaceIacWriter,
     pub(crate) waivers: WaiverService,
+    pub(crate) pricing_snapshot: Option<BulkPricingSnapshotData>,
 }
 
 impl std::fmt::Debug for GovernanceDriftFacade<'_> {
@@ -163,7 +165,12 @@ impl<'a> GovernanceDriftFacade<'a> {
         req: ReviewDocumentRequest<'_>,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
         let snap = self.catalog.snapshot();
-        self.governance.review_document_with_catalog(&snap, req)
+        let snapshot = self
+            .pricing_snapshot
+            .as_ref()
+            .filter(|snapshot| !snapshot.content_hash.trim().is_empty());
+        self.governance
+            .review_document_with_catalog_and_pricing_snapshot(&snap, req, snapshot)
     }
 
     pub async fn scan_live_governance(

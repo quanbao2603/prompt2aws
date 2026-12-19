@@ -17,8 +17,26 @@ pub use online::{
     OnlineQuoteContext,
 };
 pub use online_join::{build_filter_hash, catalog_slug_to_aws_service_code};
-pub use rates::{catalog_metadata, BillingModel, PricingCatalogMetadata};
+pub use rates::{
+    aws_service_code_for_slug, catalog_metadata, BillingModel, PricingCatalogMetadata,
+};
 pub use workload::{PriceBasis, WorkloadPreset};
+
+/// Resolve sorted unique AWS Price List service codes represented in a document.
+pub fn aws_service_codes_for_document(doc: &ArchitectureDocument) -> Vec<String> {
+    let mut codes = BTreeSet::new();
+    for node in doc.pages.iter().flat_map(|page| page.topology.nodes.iter()) {
+        let slug = node
+            .catalog_ref
+            .as_ref()
+            .map(|catalog_ref| catalog_ref.slug.as_str())
+            .unwrap_or(node.id.as_str());
+        if let Some(code) = rates::aws_service_code_for_slug(slug) {
+            codes.insert(code.to_string());
+        }
+    }
+    codes.into_iter().collect()
+}
 
 use std::collections::{BTreeMap, BTreeSet};
 

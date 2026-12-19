@@ -83,9 +83,9 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     id: "canvas-tools",
-    title: "Canvas Tools, Properties & Theme",
+    title: "Setting & Appearance",
     description:
-      "Run deterministic Rust Auto Layout, Clear Pins without altering containment, Fit View (Ctrl+0), inspect Properties of selected elements, and switch Light, Dark, or System appearance.",
+      "Run deterministic Rust Auto Layout, Clear Pins without altering containment, Fit View (Ctrl+0), switch Light/Dark/System appearance, or configure MCP HTTP Endpoint & Token.",
     targetSelector: '[data-testid="dock-tools"]',
     placement: "right",
     icon: IcoSliders,
@@ -123,9 +123,9 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     id: "history-mcp",
-    title: "History, MCP Inbox & Shortcuts",
+    title: "MCP Inbox & Shortcuts",
     description:
-      "Inspect version diffs & restore snapshots, review AI agent proposals via MCP Inbox, press Ctrl+K for Command Palette, or press ? for all keyboard shortcuts.",
+      "Review AI agent proposals via MCP Inbox, press Ctrl+K for Command Palette, or press ? for all keyboard shortcuts. Open Version History from the command palette.",
     targetSelector: '[data-testid="tour-target-settings"]',
     placement: "bottom",
     icon: IcoHistory,

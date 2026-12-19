@@ -92,6 +92,8 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
     await expect(page.getByTestId("status-banner")).toContainText("Created blank project");
 
     const docId = await page.evaluate(() => {
+      const p = window.location.pathname.match(/^\/docs\/([^/]+)/);
+      if (p) return decodeURIComponent(p[1]);
       const m = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
       return m ? decodeURIComponent(m[1]) : "";
     });
@@ -269,7 +271,7 @@ test.describe("W-P0 Web Canvas & Server End-to-End", () => {
       const tokenRespPromise = page.waitForResponse(
         (res) => res.url().endsWith("/api/v1/mcp/token") && res.request().method() === "GET"
       );
-      await page.getByRole("button", { name: /Workspace settings, theme and history/i }).click();
+      await page.getByTestId("dock-tools").click();
       await page.getByTestId("settings-mcp-token-btn").click();
       const tokenResp = await tokenRespPromise;
       expect(tokenResp.headers()["cache-control"]).toBe("no-store");

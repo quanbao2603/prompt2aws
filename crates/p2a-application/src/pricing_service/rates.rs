@@ -220,6 +220,11 @@ pub(super) fn baseline_unit_price_usd(slug: &str) -> Option<(f64, f64, f64, &'st
 }
 
 pub(super) fn lookup_aws_service_code(slug: &str) -> Option<&'static str> {
+    aws_service_code_for_slug(slug)
+}
+
+/// Resolves a catalog service slug to its AWS Price List ServiceCode.
+pub fn aws_service_code_for_slug(slug: &str) -> Option<&'static str> {
     let trimmed = slug.trim();
     let leaf = trimmed
         .rsplit(':')

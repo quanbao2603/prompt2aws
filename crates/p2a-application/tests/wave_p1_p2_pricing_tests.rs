@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use p2a_application::{
-    catalog_metadata, estimate_offline_for_page, estimate_offline_for_page_with_snapshot,
-    estimate_online_cost_with_context, ArchitectureGovernanceService, FindingAutoFixRequest,
-    OnlineQuoteContext, PriceBasis, PricingEstimateOptions, PricingWhatIfNodeOverride,
-    ReviewDocumentRequest, WorkloadPreset,
+    aws_service_codes_for_document, catalog_metadata, estimate_offline_for_page,
+    estimate_offline_for_page_with_snapshot, estimate_online_cost_with_context,
+    ArchitectureGovernanceService, FindingAutoFixRequest, OnlineQuoteContext, PriceBasis,
+    PricingEstimateOptions, PricingWhatIfNodeOverride, ReviewDocumentRequest, WorkloadPreset,
 };
 use p2a_catalog::CatalogRegistry;
 use p2a_ports::{
@@ -279,6 +279,43 @@ pages:
     );
     assert_eq!(cf.billing_unit, "GB");
 
+    Ok(())
+}
+
+#[test]
+fn aws_service_codes_for_document_are_sorted_deduplicated_and_ignore_unknowns() -> TestResult {
+    let doc = parse_yaml(
+        r#"
+schema_version: 1
+meta: { id: "service_codes", title: "Service Codes" }
+pages:
+  - id: "p1"
+    name: "Main"
+    topology:
+      nodes:
+        - id: "rds"
+          kind: "service"
+          label: "RDS"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "rds", kind: "service", slug: "amazon-rds" }
+        - id: "ec2"
+          kind: "service"
+          label: "EC2"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "ec2", kind: "service", slug: "amazon-ec2" }
+        - id: "ec2-copy"
+          kind: "service"
+          label: "EC2 copy"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "ec2-copy", kind: "service", slug: "amazon-ec2" }
+        - id: "unknown"
+          kind: "service"
+          label: "Unknown"
+          catalog_ref: { catalog_id: "custom", entry_id: "unknown", kind: "service", slug: "custom-unknown" }
+"#,
+    )?;
+
+    assert_eq!(
+        aws_service_codes_for_document(&doc),
+        vec!["AmazonEC2".to_string(), "AmazonRDS".to_string()]
+    );
     Ok(())
 }
 

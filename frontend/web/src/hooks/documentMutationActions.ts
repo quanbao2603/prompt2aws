@@ -275,13 +275,14 @@ export const execRedoDocument = (args: CursorMoveArgs) => execCursorMove(args, "
 export async function execSwitchPage(args: {
   api: Pick<DocumentReadApiPort, "getLayout">; curDocId: string; pageId: string; onClearSelection: () => void;
   commitDocState: DocMutationCtx["commitDocState"]; setBusy: (busy: boolean) => void; showError: (err: unknown) => void;
+  pushHistory?: boolean; skipUrlSync?: boolean;
 }) {
-  const { api, curDocId, pageId, onClearSelection, commitDocState, setBusy, showError } = args;
+  const { api, curDocId, pageId, onClearSelection, commitDocState, setBusy, showError, pushHistory, skipUrlSync } = args;
   onClearSelection();
   await runBusySafe(setBusy, showError, async () => {
     const r = await api.getLayout(curDocId, pageId);
     const l = r.layouts.find((x) => x.page_id === pageId) ?? r.layouts[0] ?? null;
-    commitDocState(curDocId, r.document, r.document_revision, r.topology_fingerprint || l?.topology_fingerprint || "", r.full_fingerprint || l?.full_fingerprint || "", l, { pageId, clearSelection: true, fit: true });
+    commitDocState(curDocId, r.document, r.document_revision, r.topology_fingerprint || l?.topology_fingerprint || "", r.full_fingerprint || l?.full_fingerprint || "", l, { pageId, clearSelection: true, fit: true, pushHistory, skipUrlSync });
   });
 }
 

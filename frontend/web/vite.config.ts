@@ -58,7 +58,6 @@ export default defineConfig({
             norm.includes("QuickConnectPicker") ||
             norm.includes("DocumentDropdown") ||
             norm.includes("ExportDropdown") ||
-            norm.includes("SettingsDropdown") ||
             norm.includes("McpTokenModal") ||
             norm.includes("AnnotationAddMenu")
           ) {

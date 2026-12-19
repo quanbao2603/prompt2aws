@@ -19,7 +19,7 @@ use p2a_drift::{
     SourceOfTruthPolicy, SourceToDiagramProposal,
 };
 use p2a_iac::IacImportPreview;
-use p2a_ports::CancellationCheck;
+use p2a_ports::{BulkPricingSnapshotData, CancellationCheck};
 use p2a_schema::patch::{PatchActor, TopologyPatch};
 use p2a_schema::ArchitectureDocument;
 use p2a_well_architected::{
@@ -190,7 +190,7 @@ impl ArchitectureGovernanceService {
         &self,
         req: ReviewDocumentRequest<'_>,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
-        self.review_document_inner(None, req)
+        self.review_document_inner(None, req, None)
     }
 
     /// Runs offline pricing + 6-pillar review using an injected [`CatalogRegistry`] snapshot (`S3-1`).
@@ -199,17 +199,35 @@ impl ArchitectureGovernanceService {
         registry: &CatalogRegistry,
         req: ReviewDocumentRequest<'_>,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
-        self.review_document_inner(Some(registry), req)
+        self.review_document_inner(Some(registry), req, None)
+    }
+
+    /// Runs review using verified cached bulk pricing when available.
+    pub fn review_document_with_catalog_and_pricing_snapshot(
+        &self,
+        registry: &CatalogRegistry,
+        req: ReviewDocumentRequest<'_>,
+        snapshot: Option<&BulkPricingSnapshotData>,
+    ) -> Result<ArchitectureReviewBundle, ApplicationError> {
+        self.review_document_inner(Some(registry), req, snapshot)
     }
 
     fn review_document_inner(
         &self,
         registry: Option<&CatalogRegistry>,
         req: ReviewDocumentRequest<'_>,
+        pricing_snapshot: Option<&BulkPricingSnapshotData>,
     ) -> Result<ArchitectureReviewBundle, ApplicationError> {
         let eff_budget =
             resolve_effective_monthly_budget_usd(req.policy_budget_usd, req.request_budget_usd)?;
-        let pricing = estimate_architecture_cost_offline(req.doc, None)?;
+        let pricing = match pricing_snapshot {
+            Some(snapshot) => crate::pricing_service::estimate_offline_for_page_with_snapshot(
+                req.doc,
+                &crate::pricing_service::PricingEstimateOptions::default(),
+                Some(snapshot),
+            )?,
+            None => estimate_architecture_cost_offline(req.doc, None)?,
+        };
         let budget_evaluation = evaluate_budget_against_pricing(&pricing, eff_budget);
         let opts = review_opts_from_eval(
             req.now_epoch_secs,

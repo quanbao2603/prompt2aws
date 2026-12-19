@@ -1,9 +1,7 @@
 //! SSRF-guarded `PricingBulkSyncPort` adapter syncing official AWS Public Bulk Price List JSON.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use p2a_ports::{
@@ -14,13 +12,15 @@ use p2a_security::OutboundNetPolicy;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::acquisition::{fetch_csv_rate, is_fallback_error, request_json_fallback};
+use super::parser::{parse_offer_index_publication_date, parse_offer_rates};
 use crate::catalog_sync::net::fetch_https_bounded_with_policy;
-
-use super::parser::{parse_offer_index_publication_date, parse_offer_rates, BulkOfferExtract};
 
 /// Canonical official root AWS Offer Index URL.
 pub const AWS_PRICING_INDEX_URL: &str =
     "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json";
+pub const AWS_PRICING_CSV_INDEX_URL: &str =
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.csv";
 /// Generated snapshot JSON filename under `~/.prompt2aws/pricing/`.
 pub const AWS_PRICING_SNAPSHOT_FILENAME: &str = "aws-pricing.generated.json";
 /// Byte cap for the root Offer Index JSON (`4 MiB`).
@@ -45,8 +45,9 @@ const DEFAULT_SYNC_SERVICES: &[&str] = &[
     "AmazonCloudWatch",
 ];
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
+fn conv(x: String, old: Option<&String>) -> String {
+    old.map_or(x.clone(), |v| v.clone().max(x))
+}
 fn invalid_resp(msg: impl Into<String>) -> PortError {
     PortError::new(
         port_error_codes::INVALID_RESPONSE,
@@ -154,31 +155,7 @@ impl OfficialAwsBulkPricingSyncAdapter {
 impl PricingBulkSyncPort for OfficialAwsBulkPricingSyncAdapter {
     fn load_cached_snapshot(&self) -> Result<Option<BulkPricingSnapshotData>, PortError> {
         let path = self.resolve_snapshot_path()?;
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let raw = fs::read_to_string(&path).map_err(|e| {
-            PortError::new(
-                port_error_codes::INTERNAL,
-                PortErrorCategory::Internal,
-                format!("failed reading cached pricing snapshot: {e}"),
-                false,
-            )
-        })?;
-        let parsed: BulkPricingSnapshotData = serde_json::from_str(&raw)
-            .map_err(|e| invalid_resp(format!("cached pricing snapshot JSON invalid: {e}")))?;
-        let expected = compute_bulk_snapshot_hash(
-            &parsed.publication_date,
-            &parsed.offer_version,
-            &parsed.region_rates,
-        );
-        if parsed.content_hash != expected {
-            return Err(invalid_resp(format!(
-                "cached pricing snapshot content_hash mismatch (stored '{}', computed '{expected}')",
-                parsed.content_hash
-            )));
-        }
-        Ok(Some(parsed))
+        super::snapshot_store::load_verified(&path)
     }
 
     fn sync_official_bulk_prices<'a>(
@@ -221,52 +198,147 @@ impl PricingBulkSyncPort for OfficialAwsBulkPricingSyncAdapter {
                 .map_err(|e| invalid_resp(format!("AWS Offer Index invalid JSON: {e}")))?;
             let index_pub_date = parse_offer_index_publication_date(&index_val);
 
+            let verified_cache = self.load_cached_snapshot().ok().flatten();
             let mut source_urls = vec![index_url];
-            let mut region_rates: BTreeMap<String, BTreeMap<String, BulkSkuRate>> = BTreeMap::new();
+            let mut region_rates: BTreeMap<String, BTreeMap<String, BulkSkuRate>> = verified_cache
+                .as_ref()
+                .map(|snap| snap.region_rates.clone())
+                .unwrap_or_default();
             let mut latest_pub_date: Option<String> = index_pub_date;
             let mut latest_version: Option<String> = None;
 
+            let mut warnings = Vec::new();
+            let mut failed_services = Vec::new();
             for region in &regions {
-                let mut per_service: BTreeMap<String, BulkSkuRate> = BTreeMap::new();
+                let mut per_service = region_rates.get(region).cloned().unwrap_or_default();
+                for service in &services {
+                    per_service.remove(service);
+                }
                 for service in &services {
                     if cancel.is_cancelled() {
                         return Err(PortError::cancelled());
                     }
-                    let url =
-                        format!("{base}/offers/v1.0/aws/{service}/current/{region}/index.json");
-                    let bytes = fetch_https_bounded_with_policy(
-                        &url,
-                        MAX_BULK_OFFER_BYTES,
-                        Some(&policy),
-                        cancel,
-                    )?;
-                    let val: Value = serde_json::from_slice(&bytes).map_err(|e| {
-                        invalid_resp(format!(
-                            "AWS bulk offer JSON invalid for {service}/{region}: {e}"
-                        ))
-                    })?;
-                    let extract: BulkOfferExtract = parse_offer_rates(&val);
-                    if let Some(d) = extract.publication_date.as_ref() {
-                        if latest_pub_date
-                            .as_deref()
-                            .is_none_or(|cur| d.as_str() > cur)
-                        {
-                            latest_pub_date = Some(d.clone());
-                        }
+                    let result = fetch_csv_rate(&policy, &base, service, region, cancel);
+                    if let Some(date) = result.publication_date.clone() {
+                        latest_pub_date = Some(conv(date, latest_pub_date.as_ref()));
                     }
-                    if let Some(v) = extract.offer_version.as_ref() {
-                        if latest_version.as_deref().is_none_or(|cur| v.as_str() > cur) {
-                            latest_version = Some(v.clone());
-                        }
+                    if let Some(version) = result.offer_version.clone() {
+                        latest_version = Some(conv(version, latest_version.as_ref()));
                     }
-                    if let Some(rate) = extract.rate {
+                    let mut service_success = false;
+                    if let Some(rate) = result.rate {
                         per_service.insert(service.clone(), rate);
+                        if let Some(url) = result.source {
+                            source_urls.push(url);
+                        }
+                        service_success = true;
+                    } else if result.error.as_ref().is_some_and(is_fallback_error) {
+                        let mut csv_or_json = result.error.clone();
+                        for url in [
+                            format!("{base}/offers/v1.0/aws/{service}/current/{region}/index.json"),
+                            format!("{base}/offers/v1.0/aws/{service}/current/index.json"),
+                        ] {
+                            match request_json_fallback(&policy, &url, MAX_BULK_OFFER_BYTES, cancel)
+                            {
+                                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                                    Ok(val) => {
+                                        let extract = parse_offer_rates(&val);
+                                        if let Some(d) = extract.publication_date {
+                                            latest_pub_date =
+                                                Some(conv(d, latest_pub_date.as_ref()));
+                                        }
+                                        if let Some(v) = extract.offer_version {
+                                            latest_version = Some(conv(v, latest_version.as_ref()));
+                                        }
+                                        if let Some(rate) = extract.rate {
+                                            per_service.insert(service.clone(), rate);
+                                            service_success = true;
+                                            source_urls.push(url);
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => warnings.push(format!(
+                                        "{service}/{region}: JSON fallback invalid: {e}"
+                                    )),
+                                },
+                                Err(e) if e.code == p2a_ports::port_error_codes::CANCELLED => {
+                                    return Err(e)
+                                }
+                                Err(e) if e.status_code == Some(404) => {
+                                    csv_or_json = Some(e);
+                                    continue;
+                                }
+                                Err(e) => {
+                                    warnings.push(format!(
+                                        "{service}/{region}: JSON fallback failed: {e}"
+                                    ));
+                                    csv_or_json = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        if !service_success {
+                            if let Some(error) = csv_or_json {
+                                warnings.push(format!("{service}/{region}: {error}"));
+                            }
+                        }
+                    } else if let Some(error) = result.error {
+                        if error.code == p2a_ports::port_error_codes::CANCELLED {
+                            return Err(error);
+                        }
+                        if error.category == p2a_ports::PortErrorCategory::Network
+                            && error.status_code.is_some()
+                        {
+                            warnings.push(format!("{service}/{region}: CSV unavailable: {error}"));
+                        } else {
+                            return Err(error);
+                        }
                     }
-                    source_urls.push(url);
+                    if !service_success {
+                        failed_services.push(format!("{service}/{region}"));
+                    }
+                }
+                let mut retained_cached = false;
+                if let Some(cached_services) = verified_cache
+                    .as_ref()
+                    .and_then(|snap| snap.region_rates.get(region))
+                {
+                    for service in &services {
+                        if failed_services
+                            .iter()
+                            .any(|key| key == &format!("{service}/{region}"))
+                        {
+                            if let Some(rate) = cached_services.get(service) {
+                                per_service.insert(service.clone(), rate.clone());
+                                retained_cached = true;
+                            }
+                        }
+                    }
+                }
+                if retained_cached {
+                    warnings.push(format!(
+                        "{region}: retained verified cached rates for unavailable services"
+                    ));
                 }
                 region_rates.insert(region.clone(), per_service);
             }
-
+            if failed_services.len() == services.len() * regions.len()
+                && !region_rates.values().any(|rates| !rates.is_empty())
+            {
+                return Err(PortError::new(
+                    port_error_codes::NETWORK_ERROR,
+                    PortErrorCategory::Network,
+                    format!(
+                        "all AWS bulk pricing service/region fetches failed: {}",
+                        warnings.join("; ")
+                    ),
+                    true,
+                ));
+            }
+            warnings.sort();
+            warnings.dedup();
+            failed_services.sort();
+            failed_services.dedup();
             let publication_date = latest_pub_date.unwrap_or_else(|| "unknown".to_string());
             let offer_version = latest_version.unwrap_or_else(|| "current".to_string());
             let content_hash =
@@ -290,7 +362,7 @@ impl PricingBulkSyncPort for OfficialAwsBulkPricingSyncAdapter {
                 region_rates,
             };
 
-            let unchanged = write_snapshot_atomic(&snapshot_path, &snapshot)?;
+            let unchanged = super::snapshot_store::write_atomic(&snapshot_path, &snapshot)?;
             Ok(BulkPricingSyncResult {
                 publication_date,
                 offer_version,
@@ -303,6 +375,8 @@ impl PricingBulkSyncPort for OfficialAwsBulkPricingSyncAdapter {
                 ),
                 source_urls,
                 unchanged,
+                warnings,
+                failed_services,
             })
         })
     }
@@ -364,77 +438,6 @@ fn sanitize_services(raw: &[String]) -> Result<Vec<String>, PortError> {
         }
     }
     Ok(out)
-}
-
-fn write_snapshot_atomic(
-    path: &Path,
-    snapshot: &BulkPricingSnapshotData,
-) -> Result<bool, PortError> {
-    if path.is_file() {
-        if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(existing) = serde_json::from_str::<BulkPricingSnapshotData>(&raw) {
-                if existing.content_hash == snapshot.content_hash {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| {
-        invalid_resp(format!(
-            "failed creating pricing snapshot directory '{}': {e}",
-            parent.display()
-        ))
-    })?;
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(
-        ".aws-pricing-stage-{}-{seq}.json",
-        std::process::id()
-    ));
-    let json = serde_json::to_string_pretty(snapshot)
-        .map_err(|e| invalid_resp(format!("failed serializing bulk pricing snapshot: {e}")))?;
-    fs::write(&tmp_path, &json).map_err(|e| {
-        invalid_resp(format!(
-            "failed writing staged pricing snapshot '{}': {e}",
-            tmp_path.display()
-        ))
-    })?;
-    // Verify written file hash before atomic rename.
-    let verify_res = (|| -> Result<(), PortError> {
-        let staged = fs::read_to_string(&tmp_path)
-            .map_err(|e| invalid_resp(format!("failed verifying staged snapshot: {e}")))?;
-        let parsed: BulkPricingSnapshotData = serde_json::from_str(&staged)
-            .map_err(|e| invalid_resp(format!("staged snapshot JSON invalid: {e}")))?;
-        let recomputed = compute_bulk_snapshot_hash(
-            &parsed.publication_date,
-            &parsed.offer_version,
-            &parsed.region_rates,
-        );
-        if recomputed != parsed.content_hash {
-            return Err(invalid_resp(
-                "staged pricing snapshot content_hash mismatch",
-            ));
-        }
-        Ok(())
-    })();
-    if let Err(err) = verify_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        invalid_resp(format!(
-            "failed promoting staged pricing snapshot '{}': {e}",
-            path.display()
-        ))
-    })?;
-    Ok(false)
 }
 
 #[cfg(test)]

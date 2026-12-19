@@ -150,6 +150,12 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
       acts.push({ id: "action-auto-layout", label: "Auto-Layout", meta: "Action · Re-compute Rust geometry", run: () => { setActiveTab("canvas"); onAutoLayout(); } });
     }
     if (doc.activeDocId) {
+      acts.push({
+        id: "action-version-history",
+        label: "Version History",
+        meta: `Action · Snapshots & diffs (r${doc.revision})`,
+        run: () => history.setVersionsOpen(true)
+      });
       for (const fmt of EXPORT_FORMAT_REGISTRY) {
         if (fmt.downloadMode === "artifact" && "inCommandPalette" in fmt && fmt.inCommandPalette) {
           acts.push({
@@ -170,7 +176,7 @@ export const WorkspaceOverlays: React.FC<WorkspaceOverlaysProps> = ({
       }
     }
     return acts;
-  }, [doc.activeDocId, doc.triggerFit, doc.handleExport, mcpInbox.setInboxOpen, setActiveTab, setTourOpen, onAutoLayout, onThemeChange]);
+  }, [doc.activeDocId, doc.revision, doc.triggerFit, doc.handleExport, history.setVersionsOpen, mcpInbox.setInboxOpen, setActiveTab, setTourOpen, onAutoLayout, onThemeChange]);
 
   return (
     <>

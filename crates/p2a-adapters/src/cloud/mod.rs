@@ -26,6 +26,6 @@ pub use ministack::MiniStackDiscoveryAdapter;
 pub use mock_cloud::{MockCloudDiscoveryAdapter, MockCloudLogsAdapter};
 pub use pricing_sync::{
     compute_bulk_snapshot_hash, default_pricing_cache_dir, OfficialAwsBulkPricingSyncAdapter,
-    AWS_PRICING_INDEX_URL, AWS_PRICING_SNAPSHOT_FILENAME,
+    AWS_PRICING_CSV_INDEX_URL, AWS_PRICING_INDEX_URL, AWS_PRICING_SNAPSHOT_FILENAME,
 };
 pub use profile_discovery::OsAwsProfileDiscovery;

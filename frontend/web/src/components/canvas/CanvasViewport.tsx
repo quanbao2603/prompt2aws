@@ -99,8 +99,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [quickConnectAnchor, setQuickConnectAnchor] = useState<QuickConnectAnchor | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
-  const [zoomPct, setZoomPct] = useState(100);
-  const [trackpadMode, setTrackpadMode] = useState(false);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const { fitView, getViewport, setCenter, setViewport, zoomIn, zoomOut, screenToFlowPosition } = useReactFlow();
 
@@ -291,8 +289,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           onConnect={({ source, target }) => {
             if (!previewActive && source && target && source !== target) { setQuickConnectAnchor(null); onConnectNodes?.(source, target); }
           }}
-          panOnDrag={spaceHeld ? [0, 1] : [1]} panOnScroll={trackpadMode} zoomOnScroll={!trackpadMode} zoomOnPinch
-          onMove={(_ev, vp) => setZoomPct(Math.round(vp.zoom * 100))}
+          panOnDrag={spaceHeld ? [0, 1] : [1]} zoomOnScroll zoomOnPinch
           deleteKeyCode={previewActive ? null : ["Backspace", "Delete"]} selectionKeyCode={null} multiSelectionKeyCode={["Shift", "Control", "Meta"]}
           onDelete={({ nodes: dn, edges: de }) => {
             if (previewActive) return;
@@ -325,21 +322,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           {showMiniMap ? <Suspense fallback={null}><CanvasMiniMap maskColor={minimapMaskColor} /></Suspense> : null}
         </ReactFlow>
 
-        <div className="pointer-events-auto absolute bottom-3 left-16 z-20 flex items-center gap-1.5">
-          <span data-testid="canvas-zoom-pct" className="p2a-drawer p2a-sh rounded border px-2 py-0.5 font-mono p2a-xs p2a-sub">
-            {zoomPct}%
-          </span>
-          <button
-            type="button"
-            data-testid="canvas-trackpad-toggle"
-            aria-pressed={trackpadMode}
-            onClick={() => setTrackpadMode((v) => !v)}
-            title="Toggle Trackpad 2-finger Pan + Pinch Zoom"
-            className={`p2a-sh rounded border px-2 py-0.5 p2a-xs font-medium ${trackpadMode ? "p2a-btn-accent" : "p2a-drawer p2a-sub"}`}
-          >
-            Trackpad
-          </button>
-          {bottleneckCount > 0 && onClearBottlenecks ? (
+        {bottleneckCount > 0 && onClearBottlenecks ? (
+          <div className="pointer-events-auto absolute bottom-3 left-16 z-20 flex items-center gap-1.5">
             <button
               type="button"
               data-testid="clear-highlighted-nodes-pill"
@@ -348,8 +332,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             >
               Clear Highlighted Nodes ({bottleneckCount})
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {dropTargetLabel && !previewActive ? (
           <div data-testid="drop-target-pill" style={{ transform: "translateX(-50%)" }} className="p2a-btn-accent p2a-sh pointer-events-none absolute top-3 left-1/2 z-30 rounded-full border px-3 py-1 p2a-sm font-semibold">

@@ -29,7 +29,7 @@ fn spawn_mock_bulk_server(
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let handle = thread::spawn(move || {
-        for _ in 0..12 {
+        for _ in 0..16 {
             let Ok((mut sock, _)) = listener.accept() else {
                 break;
             };
@@ -42,7 +42,15 @@ fn spawn_mock_bulk_server(
                 .and_then(|l| l.split_whitespace().nth(1))
                 .unwrap_or("/");
 
-            let body = if path == "/offers/v1.0/aws/index.json" {
+            let body = if path == "/offers/v1.0/aws/index.csv" {
+                "offerCode,publicationDate\nAmazonEC2,2026-12-15T00:00:00Z\nAmazonS3,2026-12-15T00:00:00Z\n".to_string()
+            } else if path.contains("/index.csv") {
+                if path.contains("AmazonEC2") {
+                    "SKU,TermType,unit,pricePerUnit/USD,description,operatingSystem,tenancy\nSKU_EC2_LNX,OnDemand,Hrs,0.0416,Linux t3.medium,Linux,Shared\n".to_string()
+                } else {
+                    "SKU,TermType,unit,pricePerUnit/USD,description\nSKU_S3_STD,OnDemand,GB-Mo,0.023,S3 Standard\n".to_string()
+                }
+            } else if path == "/offers/v1.0/aws/index.json" {
                 json!({
                     "formatVersion": "v1.0",
                     "disclaimer": "test",
@@ -128,7 +136,7 @@ fn spawn_mock_bulk_server(
             };
 
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = sock.write_all(resp.as_bytes());
@@ -160,6 +168,8 @@ async fn bulk_pricing_sync_fetches_parses_writes_verifies_and_reloads_atomically
     assert_eq!(res.publication_date, "2026-12-15T00:00:00Z");
     assert_eq!(res.service_count, 2);
     assert_eq!(res.sku_count, 2);
+    assert!(res.warnings.is_empty());
+    assert!(res.failed_services.is_empty());
     assert!(res.content_hash.starts_with("sha256:"));
     assert!(!res.unchanged);
     assert!(res
@@ -210,6 +220,163 @@ async fn bulk_pricing_sync_fetches_parses_writes_verifies_and_reloads_atomically
     Ok(())
 }
 
+#[tokio::test]
+async fn bulk_pricing_sync_streams_over_35_mib_csv_over_network() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let handle = thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            if path == "/offers/v1.0/aws/index.json" {
+                let body = json!({"publicationDate": "2026-12-20T00:00:00Z"}).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(resp.as_bytes());
+            } else {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nConnection: close\r\n\r\nSKU,TermType,Unit,PricePerUnit/USD,OfferCode,Description,Operating System,Tenancy\r\nSKU_BIG,OnDemand,Hrs,0.0416,AmazonEC2,Linux t3.medium,Linux,Shared\r\n";
+                let _ = sock.write_all(head.as_bytes());
+                let chunk = "SKU_FILL,Reserved,Hrs,9.99,AmazonEC2,filler,Linux,Shared\r\n";
+                let row_count = (36 * 1024 * 1024) / chunk.len() + 1;
+                for _ in 0..row_count {
+                    if sock.write_all(chunk.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let out_dir = temp_snapshot_dir("big_csv");
+    let adapter = OfficialAwsBulkPricingSyncAdapter::new(Some(out_dir.clone()))
+        .with_policy_override(Arc::new(RwLock::new(Some(
+            OutboundNetPolicy::for_loopback_test(addr.port()),
+        ))));
+    let req = BulkPricingSyncRequest {
+        regions: vec!["us-east-1".to_string()],
+        services: vec!["AmazonEC2".to_string()],
+        base_url_override: Some(format!("http://{addr}")),
+    };
+    let res = adapter
+        .sync_official_bulk_prices(req, &NeverCancelled)
+        .await
+        .map_err(|e| format!("sync error: {e}"))?;
+    assert!(res.failed_services.is_empty(), "{:?}", res.failed_services);
+    let loaded = adapter
+        .load_cached_snapshot()
+        .map_err(|e| format!("load: {e}"))?
+        .ok_or("snapshot missing")?;
+    let rate = loaded
+        .region_rates
+        .get("us-east-1")
+        .and_then(|m| m.get("AmazonEC2"))
+        .ok_or("missing EC2")?;
+    assert_eq!(rate.sku_code.as_deref(), Some("SKU_BIG"));
+    let _ = fs::remove_dir_all(&out_dir);
+    drop(handle);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_pricing_sync_keeps_partial_success_and_merges_verified_cache() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let handle = thread::spawn(move || {
+        for n in 0..7 {
+            let Ok((mut sock, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let read = sock.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..read]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (status, ctype, body) = if path == "/offers/v1.0/aws/index.json" {
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"publicationDate": "2026-12-20T00:00:00Z"}).to_string(),
+                )
+            } else if path.contains("AmazonEC2") {
+                let price = if n < 3 { "0.0416" } else { "0.0500" };
+                ("200 OK", "text/csv", format!("SKU,TermType,Unit,PricePerUnit/USD,Description,Operating System,Tenancy\r\nSKU_EC2,OnDemand,Hrs,{price},Linux t3,Linux,Shared\r\n"))
+            } else if n < 3 && path.contains("AmazonS3") {
+                ("200 OK", "text/csv", "SKU,TermType,Unit,PricePerUnit/USD,Description\r\nSKU_S3,OnDemand,GB-Mo,0.023,S3\r\n".to_string())
+            } else if path.contains("AmazonS3") {
+                (
+                    "503 Service Unavailable",
+                    "text/plain",
+                    "unavailable".to_string(),
+                )
+            } else {
+                ("404 Not Found", "text/plain", "not found".to_string())
+            };
+            let resp = format!("HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+    let out_dir = temp_snapshot_dir("partial_merge");
+    let adapter = OfficialAwsBulkPricingSyncAdapter::new(Some(out_dir.clone()))
+        .with_policy_override(Arc::new(RwLock::new(Some(
+            OutboundNetPolicy::for_loopback_test(addr.port()),
+        ))));
+    let initial_req = BulkPricingSyncRequest {
+        regions: vec!["us-east-1".to_string()],
+        services: vec!["AmazonEC2".to_string(), "AmazonS3".to_string()],
+        base_url_override: Some(format!("http://{addr}")),
+    };
+    let first = adapter
+        .sync_official_bulk_prices(initial_req, &NeverCancelled)
+        .await
+        .map_err(|e| format!("first sync: {e}"))?;
+    assert!(first.failed_services.is_empty());
+    let second_req = BulkPricingSyncRequest {
+        regions: vec!["us-east-1".to_string()],
+        services: vec!["AmazonEC2".to_string(), "AmazonS3".to_string()],
+        base_url_override: Some(format!("http://{addr}")),
+    };
+    let second = adapter
+        .sync_official_bulk_prices(second_req, &NeverCancelled)
+        .await
+        .map_err(|e| format!("second sync: {e}"))?;
+    assert_eq!(
+        second.failed_services,
+        vec!["AmazonS3/us-east-1".to_string()]
+    );
+    assert!(!second.warnings.is_empty());
+    let loaded = adapter
+        .load_cached_snapshot()
+        .map_err(|e| format!("load: {e}"))?
+        .ok_or("snapshot missing")?;
+    let region = loaded
+        .region_rates
+        .get("us-east-1")
+        .ok_or("missing region")?;
+    assert!((region.get("AmazonEC2").ok_or("EC2 missing")?.unit_price_usd - 0.05).abs() < 1e-9);
+    assert!(
+        (region
+            .get("AmazonS3")
+            .ok_or("S3 cache missing")?
+            .unit_price_usd
+            - 0.023)
+            .abs()
+            < 1e-9
+    );
+    let _ = fs::remove_dir_all(&out_dir);
+    drop(handle);
+    Ok(())
+}
+
 #[cfg(feature = "aws-live")]
 #[tokio::test]
 async fn online_pricing_wire_test_handles_units_pagination_and_rds_filters() -> TestResult {
@@ -221,7 +388,7 @@ async fn online_pricing_wire_test_handles_units_pagination_and_rds_filters() -> 
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let handle = thread::spawn(move || {
-        for _ in 0..12 {
+        for _ in 0..16 {
             let Ok((mut sock, _)) = listener.accept() else {
                 break;
             };
@@ -318,7 +485,7 @@ async fn online_pricing_wire_test_handles_units_pagination_and_rds_filters() -> 
             .to_string();
 
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = sock.write_all(resp.as_bytes());

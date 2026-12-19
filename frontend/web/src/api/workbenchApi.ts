@@ -57,7 +57,7 @@ export interface WorkbenchApiPort {
   ): Promise<PricingReport>;
   getPricingCatalog?(): Promise<PricingCatalogMetadata>;
   estimatePricingLive?(docId: string, payload: LivePricingRequest): Promise<LivePricingResponse>;
-  syncOfficialPricing?(payload?: { regions?: string[]; services?: string[] }): Promise<PricingSyncResult>;
+  syncOfficialPricing?(payload?: { regions?: string[]; services?: string[]; document_id?: string; all?: boolean }): Promise<PricingSyncResult>;
   runSimulation(
     docId: string,
     config: { seed?: number; initial_requests?: number; max_events?: number }

@@ -129,7 +129,7 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
       await expect(page.getByTestId("status-banner")).toContainText(/Saved position|Pinned/i);
     }
 
-    // 5. Select a service node, edit metadata.description, toggle Inspector
+    // 5. Select a service node, edit metadata.description, close/reopen Inspector
     const svcNode = page.locator(".react-flow__node-awsService").first();
     await svcNode.click();
     const descInput = page.getByTestId("metadata-description-input");
@@ -138,11 +138,9 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
     await descInput.blur();
     await expect(page.getByTestId("status-banner")).toContainText(/Saved changes to/i);
 
-    await page.getByTestId("dock-tools").click();
-    await page.getByTestId("dock-inspector").click();
+    await page.getByRole("button", { name: "Close inspector" }).click();
     await expect(descInput).toBeHidden();
-    await page.getByTestId("dock-tools").click();
-    await page.getByTestId("dock-inspector").click();
+    await svcNode.click();
     await expect(descInput).toHaveValue("E2E W-P1 node note");
 
     // 6. Outline search + focus pan
@@ -346,6 +344,8 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
       await page.getByTestId("welcome-blank-canvas-btn").click();
       await expect(page.getByTestId("status-banner")).toContainText("Created blank project");
       savedDocId = await page.evaluate(() => {
+        const p = window.location.pathname.match(/^\/docs\/([^/]+)/);
+        if (p) return decodeURIComponent(p[1]);
         const m = window.location.hash.match(/(?:^#|&)doc=([^&]+)/);
         return m ? decodeURIComponent(m[1]) : "";
       });
@@ -378,7 +378,29 @@ test.describe("W-P1 Web Canvas & Server Parity E2E", () => {
       await page.goto(printedUrl);
       await expect(page.locator("header")).toBeVisible();
       await expect(page.locator(".react-flow__node-awsContainer").first()).toBeVisible();
-      await expect(page.evaluate(() => window.location.hash)).resolves.toBe(`#doc=${encodeURIComponent(savedDocId)}`);
+      await expect
+        .poll(() => page.evaluate(() => window.location.pathname))
+        .toBe(`/docs/${encodeURIComponent(savedDocId)}`);
+
+      // Switching to a Workbench tab updates the URL path; reload keeps the tab; Back returns to Canvas.
+      await page.getByTestId("workbench-tools-trigger").click();
+      await page.getByRole("menuitem", { name: /^Findings/i }).click();
+      await expect(page.getByText("AWS Well-Architected & Security/Cost Guardrails")).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => window.location.pathname))
+        .toBe(`/docs/${encodeURIComponent(savedDocId)}/findings`);
+
+      await page.reload();
+      await expect(page.getByText("AWS Well-Architected & Security/Cost Guardrails")).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => window.location.pathname))
+        .toBe(`/docs/${encodeURIComponent(savedDocId)}/findings`);
+
+      await page.goBack();
+      await expect(page.locator(".react-flow__node-awsContainer").first()).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => window.location.pathname))
+        .toBe(`/docs/${encodeURIComponent(savedDocId)}`);
     } finally {
       await deep.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });

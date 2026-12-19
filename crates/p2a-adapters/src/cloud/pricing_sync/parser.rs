@@ -124,7 +124,7 @@ fn parse_usd(v: &Value) -> Option<f64> {
     (parsed.is_finite() && parsed >= 0.0).then_some(parsed)
 }
 
-fn normalize_unit_price(usd: f64, unit: PriceUnit, raw_unit: &str) -> (f64, u8) {
+pub(super) fn normalize_unit_price(usd: f64, unit: PriceUnit, raw_unit: &str) -> (f64, u8) {
     let lower = raw_unit.trim().to_ascii_lowercase();
     if unit == PriceUnit::PerMillionRequests {
         if lower.contains("million") || lower.starts_with("1m") {
@@ -142,8 +142,8 @@ fn normalize_unit_price(usd: f64, unit: PriceUnit, raw_unit: &str) -> (f64, u8) 
     let rank = match unit {
         PriceUnit::PerHour => 3,
         PriceUnit::PerGbMonth => 2,
-        PriceUnit::PerMillionRequests | PriceUnit::Per1kTokens | PriceUnit::PerGb => 2,
-        PriceUnit::PerLcuHour => 1,
+        PriceUnit::PerMillionRequests | PriceUnit::Per1kTokens => 2,
+        PriceUnit::PerGb | PriceUnit::PerLcuHour => 1,
         PriceUnit::Free => 0,
     };
     (usd, rank)
@@ -196,9 +196,58 @@ fn product_score(attrs: Option<&Value>) -> u8 {
     base_rank.saturating_mul(2) + engine_rank
 }
 
-fn score_desc(desc: &str) -> u8 {
+pub(super) fn instance_type_score(instance_type: Option<&str>) -> u8 {
+    let Some(raw) = instance_type else { return 1 };
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() || value == "na" {
+        return 1;
+    }
+    if matches!(
+        value.as_str(),
+        "t3.medium" | "db.t4g.medium" | "cache.t3.micro"
+    ) {
+        return 5;
+    }
+    if matches!(
+        value.as_str(),
+        "t4g.medium" | "db.t3.medium" | "cache.t4g.micro"
+    ) {
+        return 4;
+    }
+    if matches!(value.as_str(), "t3.small" | "t3.micro" | "db.t4g.micro") {
+        return 3;
+    }
+    if value.contains("metal")
+        || ["24xlarge", "16xlarge", "12xlarge", "32xlarge", "48xlarge"]
+            .iter()
+            .any(|size| value.contains(size))
+        || value.starts_with("u-")
+        || value.starts_with("p4")
+        || value.starts_with("p5")
+    {
+        return 0;
+    }
+    if value.starts_with("t3.")
+        || value.starts_with("t4g.")
+        || value == "m5.large"
+        || value == "m6i.large"
+        || value.starts_with("db.t3.")
+        || value.starts_with("db.t4g.")
+        || value.starts_with("cache.t3.")
+        || value.starts_with("cache.t4g.")
+    {
+        return 2;
+    }
+    1
+}
+
+pub(super) fn score_desc(desc: &str) -> u8 {
     let lower = desc.to_ascii_lowercase();
-    if lower.contains("spot") || lower.contains("reserved") || lower.contains("dedicated") {
+    if lower.contains("spot")
+        || lower.contains("reserved")
+        || lower.contains("dedicated")
+        || lower.contains("extended support")
+    {
         0
     } else {
         1

@@ -289,7 +289,7 @@ describe("W-P1 frontend unit & component tests", () => {
     expect(screen.queryByText(/AWS account spend limit/i)).toBeNull();
     expect(screen.getByTestId("hcl-diagnostics-list").textContent).toContain("HCL_ERR_1");
 
-    fireEvent.click(screen.getByTestId("findings-sev-high"));
+    fireEvent.change(screen.getByTestId("findings-filter-severity"), { target: { value: "high" } });
     expect(screen.getByText("Enable WAF")).toBeTruthy();
     expect(screen.queryByText("Review tier")).toBeNull();
   });

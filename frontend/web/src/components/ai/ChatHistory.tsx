@@ -25,7 +25,7 @@ const CodeBlock: React.FC<{ code: string }> = ({ code }) => {
         {copied ? <IcoCheck className="h-3 w-3 p2a-tok" /> : <IcoCopy className="h-3 w-3" />}
         {copied ? "Copied" : "Copy"}
       </button>
-      <pre className="overflow-x-auto p-1.5 pr-16 font-mono p2a-xs"><code>{code}</code></pre>
+      <pre className="overflow-x-auto p-2 pr-16 font-mono text-xs"><code>{code}</code></pre>
     </div>
   );
 };
@@ -77,7 +77,7 @@ export const SafeMarkdown: React.FC<{ text: string }> = ({ text }) => {
       while (i < lines.length && lines[i].trim().includes("|")) rows.push(splitRow(lines[i++]));
       blocks.push(
         <div key={blocks.length} className="my-1 overflow-x-auto rounded border p2a-bdr">
-          <table className="w-full border-collapse text-left p2a-xs">
+          <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b p2a-bdr p2a-bg-s">
                 {headers.map((h, k) => <th key={k} className="px-2 py-1 font-semibold">{renderInline(h)}</th>)}
@@ -158,15 +158,15 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
         <div>
           <div className="flex flex-col items-center pt-3 pb-4 text-center">
             <div className="p2a-btn-accent flex h-10 w-10 items-center justify-center rounded-xl border p2a-aws"><IcoSparkles className="h-5 w-5" /></div>
-            <h2 className="mt-2 text-sm font-semibold p2a-txt">{heading}</h2>
-            <p className="mt-1 max-w-xs p2a-sm p2a-muted">{subtitle}</p>
+            <h2 className="mt-2 text-base font-semibold p2a-txt">{heading}</h2>
+            <p className="mt-1 max-w-sm text-xs p2a-muted">{subtitle}</p>
           </div>
           <div className="mb-2 flex items-center justify-between p2a-xs p2a-muted"><span className="font-semibold uppercase">Starter Prompts</span><span>Click to fill</span></div>
           <div className="grid grid-cols-2 gap-2">
             {templates.map((tpl) => (
-              <button key={tpl.label} type="button" onClick={() => onFillTemplate(tpl.prompt, "title" in tpl ? tpl.title : undefined)} className="p2a-card p2a-tr group flex flex-col justify-between rounded-lg border p-2 text-left p2a-hb-aws p2a-hov">
+              <button key={tpl.label} type="button" onClick={() => onFillTemplate(tpl.prompt)} className="p2a-card p2a-tr group flex flex-col justify-between rounded-lg border p-2.5 text-left p2a-hb-aws p2a-hov">
                 <div className="flex items-start justify-between gap-1">
-                  <span className="p2a-sm font-semibold leading-snug p2a-txt">{tpl.label}</span>
+                  <span className="text-xs font-semibold leading-snug p2a-txt">{tpl.label}</span>
                   <IcoChevron className="p2a-tr h-3 w-3 shrink-0 p2a-muted p2a-hacc" style={{ transform: "rotate(-90deg)" }} />
                 </div>
                 <span className="mt-1 line-clamp-2 p2a-xs leading-snug p2a-muted">{tpl.subtitle}</span>
@@ -205,8 +205,8 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
             {chatHistory.map((item) =>
               item.role === "user" ? (
                 <div key={item.id} className="flex justify-end">
-                  <div className="p2a-btn-accent max-w-11/12 rounded-lg border px-3 py-2 p2a-sm">
-                    <div className="mb-0.5 flex items-center justify-between gap-2 p2a-xs font-semibold uppercase opacity-75">
+                  <div className="p2a-btn-accent max-w-11/12 rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed">
+                    <div className="mb-1 flex items-center justify-between gap-2 p2a-xs font-semibold uppercase opacity-75">
                       <span>{item.mode === "generate" ? "Generate" : item.mode === "ask" ? "Ask" : "Patch"}</span>
                       {item.imageName ? <span className="truncate rounded p2a-sin px-1 font-mono p2a-txt">img: {item.imageName}</span> : null}
                     </div>
@@ -215,8 +215,8 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
                 </div>
               ) : (
                 <div key={item.id} className="flex justify-start">
-                  <div className="p2a-card max-w-11/12 rounded-lg border px-3 py-2 p2a-sm">
-                    <div className="mb-1 flex items-center gap-1.5">
+                  <div className="p2a-card max-w-11/12 rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed">
+                    <div className="mb-1.5 flex items-center gap-1.5">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${item.ok === false ? "bg-red-600" : "bg-emerald-500"}`} />
                       <span className="rounded p2a-bg-ch px-1.5 py-0.5 font-mono p2a-xs font-semibold p2a-sub uppercase">{item.provider ?? "ai"}</span>
                       {item.streaming ? <span data-testid="ai-streaming-badge" className="p2a-xs p2a-aws">Streaming...</span> : null}
@@ -231,7 +231,7 @@ export const ChatHistory: React.FC<ChatHistoryProps> = ({
       ) : null}
 
       {busy || progressEvents.length > 0 ? (
-        <div data-testid="ai-progress-feed" className="rounded-xl border p2a-b-aws p2a-code px-3 py-2 p2a-xs text-slate-100">
+        <div data-testid="ai-progress-feed" className="rounded-xl border p2a-b-aws p2a-code px-3.5 py-2.5 text-xs text-slate-100">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
               {busy ? (

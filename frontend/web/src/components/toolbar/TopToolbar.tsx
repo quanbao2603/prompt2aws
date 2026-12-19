@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 
 import brandLogoUrl from "../../assets/logo.svg?no-inline";
-import { IcoChevron, IcoDownload, IcoHistory, IcoLayers, IcoSliders, IcoSparkles, IcoUndo } from "../SvgIcon";
+import { IcoChevron, IcoDownload, IcoHistory, IcoLayers, IcoSliders, IcoSparkles } from "../SvgIcon";
 
 const ToolsDropdown = lazy(() =>
   import("./ToolsDropdown").then((m) => ({ default: m.ToolsDropdown }))
@@ -22,7 +22,6 @@ import { useOutsideClick } from "../../hooks/useOutsideClick";
 import { DocumentMenu } from "./DocumentMenu";
 import { ExportMenu } from "./ExportMenu";
 import { SampleMenu } from "./SampleMenu";
-import { SettingsMenu } from "./SettingsMenu";
 
 export interface ToolbarDocumentState {
   documents: DocumentSummary[];
@@ -43,8 +42,6 @@ export interface ToolbarStatusState {
 export interface ToolbarUiState {
   theme: ThemePreset;
   activeTab: WorkbenchTab;
-  canUndo: boolean;
-  canRedo: boolean;
 }
 
 export interface ToolbarDocumentActions {
@@ -73,15 +70,9 @@ export interface ToolbarExportActions {
 }
 
 export interface ToolbarNavActions {
-  onUndo: () => void;
-  onRedo: () => void;
   onThemeChange: (theme: ThemePreset) => void;
   onTabChange: (tab: WorkbenchTab) => void;
   onOpenAiGenerate: () => void;
-  onOpenVersions: () => void;
-  onToggleAiDrawer: () => void;
-  onOpenShortcuts?: () => void;
-  onOpenMcpToken?: () => void;
   onOpenMcpInbox?: () => void;
   onGoHome?: () => void;
 }
@@ -95,7 +86,7 @@ export interface TopToolbarProps {
   navActions: ToolbarNavActions;
 }
 
-type OpenMenu = "projects" | "sample" | "tools" | "export" | "settings" | null;
+type OpenMenu = "projects" | "sample" | "tools" | "export" | null;
 
 let cachedTabLabels: ReadonlyMap<WorkbenchTab, string> | null = null;
 const loadTabLabels = (): Promise<ReadonlyMap<WorkbenchTab, string>> =>
@@ -124,7 +115,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     pageCount = 1
   } = docState;
   const { networkState, catalogMode, busy, mcpPendingCount = 0 } = status;
-  const { activeTab, canUndo, canRedo } = uiState;
+  const { activeTab } = uiState;
 
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
@@ -221,17 +212,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             Save Copy
           </button>
         ) : null}
-
-        <div className="flex shrink-0 items-center rounded bg-slate-800 p-0.5">
-          {([
-            ["Undo", "Undo (Ctrl+Z)", !canUndo || busy, navActions.onUndo, ""],
-            ["Redo", "Redo (Ctrl+Y)", !canRedo || busy, navActions.onRedo, "p2a-flip"]
-          ] as const).map(([lbl, ttl, dis, fn, cls]) => (
-            <button key={lbl} type="button" disabled={dis} onClick={fn} title={ttl} aria-label={lbl} className="rounded p-1 text-slate-200 hover:bg-slate-700 disabled:opacity-40">
-              <IcoUndo className={`h-3.5 w-3.5 ${cls}`} />
-            </button>
-          ))}
-        </div>
       </div>
 
       <nav
@@ -299,18 +279,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </div>
 
         <div data-testid="tour-target-settings" className="flex shrink-0 items-center gap-1.5">
-          <SettingsMenu
-            activeDocId={activeDocId}
-            revision={revision}
-            open={openMenu === "settings"}
-            onToggle={() => toggleMenu("settings")}
-            onClose={closeMenus}
-            onOpenVersions={navActions.onOpenVersions}
-            onToggleAiDrawer={navActions.onToggleAiDrawer}
-            onOpenShortcuts={navActions.onOpenShortcuts}
-            onOpenMcpToken={navActions.onOpenMcpToken}
-          />
-
           {navActions.onOpenMcpInbox ? (
             <button
               type="button"

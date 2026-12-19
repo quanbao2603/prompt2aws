@@ -62,22 +62,22 @@ export const FindingCard: React.FC<FindingCardProps> = ({
   };
 
   return (
-    <div data-testid={`finding-card-${f.finding_id}`} className="p2a-card rounded border p-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="p2a-s1 min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="p2a-chip font-mono">{f.rule_id}</span>
-            <span className="rounded p2a-inf px-1.5 py-0.5 p2a-xs font-semibold uppercase p2a-tinf">
-              {badges.pillarLabel}
-            </span>
+    <div data-testid={`finding-card-${f.finding_id}`} className="p2a-card rounded-xl border p-4">
+      {/* Zone 1: Scannable Header + Primary Actions */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             {badges.severityLabel ? (
               <span
                 data-testid={`finding-sev-badge-${f.finding_id}`}
-                className={`p2a-tag uppercase ${badges.severityClassName}`}
+                className={`p2a-tag shrink-0 uppercase ${badges.severityClassName}`}
               >
                 {badges.severityLabel}
               </span>
             ) : null}
+            <h3 className="min-w-0 text-sm font-semibold leading-snug p2a-txt">{f.title}</h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 p2a-xs">
             <span
               data-testid={`finding-status-badge-${f.finding_id}`}
               title={badges.statusTitle}
@@ -85,33 +85,11 @@ export const FindingCard: React.FC<FindingCardProps> = ({
             >
               {badges.statusLabel}
             </span>
+            <span aria-hidden="true" className="p2a-muted">·</span>
+            <span className="font-semibold uppercase tracking-wide p2a-tinf">
+              {badges.pillarLabel}
+            </span>
           </div>
-          {auth ? (
-            <div data-testid={`finding-authority-${f.finding_id}`} className="flex flex-wrap items-center gap-1 pt-0.5">
-              {auth.wa_best_practice_id ? (
-                <span className="p2a-chip border p2a-bdr font-mono">WA: {auth.wa_best_practice_id}</span>
-              ) : null}
-              {auth.security_hub_control_id ? (
-                <span className="p2a-chip border p2a-bdr font-mono">FSBP: {auth.security_hub_control_id}</span>
-              ) : null}
-              {auth.aws_config_rule_id ? (
-                <span className="p2a-chip border p2a-bdr font-mono">Config: {auth.aws_config_rule_id}</span>
-              ) : null}
-              {badges.docUrl ? (
-                <a
-                  href={badges.docUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid={`finding-aws-doc-${f.finding_id}`}
-                  className="p2a-tag p2a-inf hover:underline"
-                >
-                  AWS Docs ↗
-                </a>
-              ) : null}
-            </div>
-          ) : null}
-          <h3 className="text-xs font-bold">{f.title}</h3>
-          <p className="p2a-sub text-xs">{f.rationale}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {autofixDelta !== undefined ? (
@@ -168,12 +146,71 @@ export const FindingCard: React.FC<FindingCardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Zone 2: Rationale & Remediation */}
+      <p className="p2a-sub mt-2.5 max-w-4xl text-xs leading-relaxed">{f.rationale}</p>
       {f.remediation.length ? (
-        <div className="p2a-sub mt-2 rounded p2a-bg-s px-2 py-1.5 p2a-sm">
-          <span className="font-semibold">Remediation: </span>
-          {f.remediation.map((r) => r.step).join(" | ")}
+        <div className="mt-3 rounded-lg border p2a-bdr-s p2a-bg-s px-3 py-2 text-xs leading-relaxed">
+          <div className="mb-0.5 p2a-xs font-semibold uppercase tracking-wide p2a-muted">
+            Remediation
+          </div>
+          {f.remediation.length === 1 ? (
+            <p className="p2a-txt">{f.remediation[0].step}</p>
+          ) : (
+            <ul className="list-disc space-y-0.5 pl-4 p2a-txt">
+              {f.remediation.map((r, rIdx) => (
+                <li key={rIdx}>{r.step}</li>
+              ))}
+            </ul>
+          )}
         </div>
       ) : null}
+
+      {/* Zone 3: Technical Reference Footer */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t p2a-bdr-s pt-2.5 p2a-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono p2a-muted">
+          <span>
+            <span className="opacity-70">Rule:</span>{" "}
+            <span className="p2a-sub">{f.rule_id}</span>
+          </span>
+          {auth ? (
+            <div
+              data-testid={`finding-authority-${f.finding_id}`}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1"
+            >
+              {auth.wa_best_practice_id ? (
+                <span>
+                  <span className="opacity-70">WA:</span>{" "}
+                  <span className="p2a-sub">{auth.wa_best_practice_id}</span>
+                </span>
+              ) : null}
+              {auth.security_hub_control_id ? (
+                <span>
+                  <span className="opacity-70">FSBP:</span>{" "}
+                  <span className="p2a-sub">{auth.security_hub_control_id}</span>
+                </span>
+              ) : null}
+              {auth.aws_config_rule_id ? (
+                <span>
+                  <span className="opacity-70">Config:</span>{" "}
+                  <span className="p2a-sub">{auth.aws_config_rule_id}</span>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {auth && badges.docUrl ? (
+          <a
+            href={badges.docUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`finding-aws-doc-${f.finding_id}`}
+            className="p2a-tinf shrink-0 font-semibold hover:underline"
+          >
+            AWS Docs ↗
+          </a>
+        ) : null}
+      </div>
     </div>
   );
 };
