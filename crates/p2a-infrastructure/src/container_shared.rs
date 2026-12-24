@@ -9,8 +9,8 @@ use p2a_adapters::{
     build_optional_aws_cloud_ports, build_optional_aws_sso_auth, default_icon_cache_dir,
     load_catalog_with_assets_from_dir, CatalogArchiveSyncAdapter, DefaultAiProviderFactory,
     DefaultAiProviderProbe, DefaultCloudDiscoveryFactory, FsIconAssetResolver,
-    OfficialAwsBulkPricingSyncAdapter, OfficialCatalogSyncAdapter, OsAwsProfileDiscovery, OsClock,
-    SvgAssetMap, GENERATED_CATALOG_FILENAME,
+    GithubReleaseUpdateAdapter, OfficialAwsBulkPricingSyncAdapter, OfficialCatalogSyncAdapter,
+    OsAwsProfileDiscovery, OsClock, SvgAssetMap, GENERATED_CATALOG_FILENAME,
 };
 use p2a_application::{
     AppServicePortOverrides, AppServicePorts, AppServices, ArchitectureGovernanceService,
@@ -30,10 +30,10 @@ use p2a_ports::{
     DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort, HistoryCursorPort,
     IacCliValidatorPort, IconAssetResolverPort, ModelProfileMetadataRepository,
     ModelProfileRepository, PolicyPort, PricingBulkSyncPort, PricingQuoteCachePort,
-    ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader, SecretStore,
-    SecretWriter, SessionByokStore, VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader,
-    WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
-    WorkspaceWatermarkPort,
+    ProposalLifecyclePort, ProposalQueryPort, ReleaseUpdatePort, RuntimeRunStore, SecretReader,
+    SecretStore, SecretWriter, SessionByokStore, VersionSnapshotPort, WorkspaceFileReadPort,
+    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort,
+    WorkspaceWaiverPort, WorkspaceWatermarkPort,
 };
 use p2a_security::{ApprovalTokenGuard, InMemorySecretStore, OutboundNetPolicy};
 
@@ -338,6 +338,16 @@ pub(crate) fn assemble_shared_app_services(
             )) as Arc<dyn CatalogArchiveSyncPort>
         });
 
+    let release_update: Option<Arc<dyn ReleaseUpdatePort>> =
+        Some(Arc::new(GithubReleaseUpdateAdapter::new(
+            env!("CARGO_PKG_VERSION"),
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            Arc::clone(&shared_clock),
+            Arc::clone(&policy_override),
+        )) as Arc<dyn ReleaseUpdatePort>);
+
     let services = Arc::new(
         AppServices::from_ports(AppServicePorts {
             catalog: catalog_service,
@@ -386,6 +396,7 @@ pub(crate) fn assemble_shared_app_services(
             runtime_descriptor_store: Some(runtime_descriptor_store),
             catalog_archive_sync: Some(catalog_archive_sync),
             ministack_sandbox: Some(ministack_sandbox),
+            release_update: Some(release_update),
             ..Default::default()
         }),
     );

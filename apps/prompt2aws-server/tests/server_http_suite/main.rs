@@ -8,3 +8,4 @@ mod catalog_pages;
 mod core_flows;
 mod discovery_and_models;
 mod edges_and_byok;
+mod system_update;

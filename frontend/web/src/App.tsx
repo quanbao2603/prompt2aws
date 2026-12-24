@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef } from "react";
 
 import { LocalCanvasApiClient, type LocalCanvasApiPort } from "./api/client";
 import { ALLOWED_IMPORT_EXTS } from "./api/limits";
@@ -51,6 +51,21 @@ export const App: React.FC<AppProps> = ({ client }) => {
 
   const shell = useAppShellUiState({ activeDocId: doc.activeDocId, activeTab, tourOpen });
   const activeTourReveal = tourOpen ? shell.tourReveal : null;
+  const availableUpdate = !shell.updateBannerDismissed && shell.updateStatus?.update_available
+    ? shell.updateStatus
+    : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.checkAppUpdate?.(false)
+      .then((res) => {
+        if (!cancelled && res?.update_available) shell.setUpdateStatus(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, shell.setUpdateStatus]);
 
   const previews = usePreviewCoordinator({
     api, doc, busy, setBusy, triggerFit, refreshAll,
@@ -82,7 +97,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
   };
 
   const hasAnyModal =
-    session.toasts.length > 0 || shell.mcpTokenOpen || shell.aiModelsOpen || shell.awsImportOpen ||
+    session.toasts.length > 0 || shell.mcpTokenOpen || shell.updateModalOpen || shell.aiModelsOpen || shell.awsImportOpen ||
     history.versionsOpen || shell.quickSearchOpen || mcpInbox.inboxOpen ||
     Boolean(docActions.iacImportPreview || conflictRecovery.conflict) || shell.shortcutsOpen || tourOpen;
 
@@ -128,14 +143,17 @@ export const App: React.FC<AppProps> = ({ client }) => {
         }}
       />
 
-      {session.browserOffline || Boolean(session.banner) || Boolean(mcpInbox.externalUpdate) ? (
+      {session.browserOffline || Boolean(session.banner) || Boolean(mcpInbox.externalUpdate) || Boolean(availableUpdate) ? (
         <S>
           <WorkspaceBanners
             browserOffline={session.browserOffline} banner={session.banner} externalUpdate={mcpInbox.externalUpdate}
+            availableUpdate={availableUpdate}
             onRetry={() => void refreshAll(doc.activeDocId || undefined)}
             onReloadSession={() => window.location.reload()}
             onDismiss={() => session.setBanner(null)}
             onReloadExternalUpdate={() => void mcpInbox.reloadExternalUpdate()} onDismissExternalUpdate={mcpInbox.dismissExternalUpdate}
+            onOpenUpdateModal={() => shell.setUpdateModalOpen(true)}
+            onDismissUpdate={() => shell.setUpdateBannerDismissed(true)}
           />
         </S>
       ) : null}
@@ -204,6 +222,8 @@ export const App: React.FC<AppProps> = ({ client }) => {
           <AppModalStack
             api={api}
             mcpTokenOpen={shell.mcpTokenOpen} setMcpTokenOpen={shell.setMcpTokenOpen}
+            updateModalOpen={shell.updateModalOpen} setUpdateModalOpen={shell.setUpdateModalOpen}
+            updateStatus={shell.updateStatus} setUpdateStatus={shell.setUpdateStatus}
             aiModelsOpen={shell.aiModelsOpen} setAiModelsOpen={shell.setAiModelsOpen}
             awsImportOpen={shell.awsImportOpen} setAwsImportOpen={shell.setAwsImportOpen}
             quickSearchOpen={shell.quickSearchOpen} setQuickSearchOpen={shell.setQuickSearchOpen}

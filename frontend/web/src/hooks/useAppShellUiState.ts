@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { ArchitectureDocument } from "../api/types";
+import type { AppUpdateCheckDto } from "../api/services/systemUpdateApi";
 import type {
   CanvasMinistackNodeBadge,
   CanvasPlaybackOverlayState,
@@ -37,6 +38,9 @@ export function useAppShellUiState({ activeDocId, activeTab, tourOpen }: AppShel
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mcpTokenOpen, setMcpTokenOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateCheckDto | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [aiModelsOpen, setAiModelsOpen] = useState(false);
   const [awsImportOpen, setAwsImportOpen] = useState(false);
   const [specModalOpen, setSpecModalOpen] = useState(false);
@@ -143,6 +147,9 @@ export function useAppShellUiState({ activeDocId, activeTab, tourOpen }: AppShel
     quickSearchOpen, setQuickSearchOpen,
     shortcutsOpen, setShortcutsOpen,
     mcpTokenOpen, setMcpTokenOpen,
+    updateModalOpen, setUpdateModalOpen,
+    updateStatus, setUpdateStatus,
+    updateBannerDismissed, setUpdateBannerDismissed,
     aiModelsOpen, setAiModelsOpen,
     awsImportOpen, setAwsImportOpen,
     specModalOpen, setSpecModalOpen,

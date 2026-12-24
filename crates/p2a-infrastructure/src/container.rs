@@ -83,6 +83,7 @@ pub struct AppContainer {
     pub config: P2aConfig,
     pub services: Arc<AppServices>,
     pub(crate) workspace_fs: WorkspaceProjectStore,
+    sqlite_repo: Option<SqliteRepository>,
     pub catalog_root: Arc<RwLock<Option<PathBuf>>>,
     outbound_net_policy_override: Arc<RwLock<Option<OutboundNetPolicy>>>,
     entropy: Arc<dyn EntropySourcePort>,
@@ -156,6 +157,7 @@ impl AppContainer {
             config,
             services: assembled.services,
             workspace_fs,
+            sqlite_repo: Some(repo),
             catalog_root: assembled.catalog_root,
             outbound_net_policy_override: assembled.outbound_net_policy_override,
             entropy,
@@ -251,6 +253,15 @@ impl AppContainer {
             lease_ttl_secs,
             self.entropy.as_ref(),
         )?)
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on the owned SQLite database so every WAL frame
+    /// is flushed into the main file before a graceful server restart/self-update (`v0.2.0`).
+    pub fn checkpoint_wal_truncate(&self) -> Result<(), InfraError> {
+        if let Some(repo) = self.sqlite_repo.as_ref() {
+            repo.checkpoint_wal_truncate()?;
+        }
+        Ok(())
     }
 
     /// Atomically stages and commits a multi-file directory bundle (e.g., generated Terraform

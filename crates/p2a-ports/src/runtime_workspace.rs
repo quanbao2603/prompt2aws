@@ -351,7 +351,7 @@ pub trait WorkspaceRuntimeDescriptorPort: Send + Sync {
     fn cleanup_descriptor(&self, expected_instance_id: &str) -> Result<(), PortError>;
 }
 
-/// Redacted structured audit record (`AGENTS.md` Â§10 & Â§15.8).
+/// Redacted structured audit record (`AGENTS.md` §10 & §15.8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEventRecord {
     pub event_id: String,

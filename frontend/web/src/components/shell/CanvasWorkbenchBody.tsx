@@ -167,6 +167,9 @@ export const CanvasWorkbenchBody: React.FC<CanvasWorkbenchBodyProps> = ({
           awsImportOpen={shell.awsImportOpen}
           onOpenAwsImport={() => shell.setAwsImportOpen(true)}
           onOpenMermaidImport={() => shell.setMermaidModalOpen(true)}
+          updateAvailable={Boolean(shell.updateStatus?.update_available)}
+          updateLatestVersion={shell.updateStatus?.latest_version ?? null}
+          onOpenUpdateModal={() => shell.setUpdateModalOpen(true)}
           ministackOpen={shell.ministackOpen}
           onOpenMinistack={() => { setAskPanelOpen(false); shell.setMinistackOpen((v) => !v); }}
           nodeDisplayMode={shell.nodeDisplayMode}

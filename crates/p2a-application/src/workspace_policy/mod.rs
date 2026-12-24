@@ -15,6 +15,7 @@ mod glob;
 mod intersect;
 pub(crate) mod policy;
 mod presets;
+pub(crate) mod release_update;
 pub(crate) mod runtime_descriptor;
 pub mod service;
 pub(crate) mod workspace_watch;

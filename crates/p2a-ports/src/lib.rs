@@ -41,9 +41,9 @@ pub mod error;
 pub mod ministack_sandbox;
 pub mod model_profile;
 pub mod persistence;
-pub mod persistence_iac;
 pub mod persistence_runs;
 pub mod pricing;
+pub mod release_update;
 pub mod runtime_workspace;
 pub mod security;
 
@@ -116,6 +116,10 @@ pub use pricing::{
     BulkPricingSnapshotData, BulkPricingSyncRequest, BulkPricingSyncResult, BulkSkuRate,
     CloudPricingFactoryPort, CloudPricingPort, CloudPricingTargetRequest, PriceQuote,
     PriceQuoteRequest, PriceUnit, PricingBulkSyncPort, PricingQuoteCachePort,
+};
+pub use release_update::{
+    ReleaseApplyRequest, ReleaseApplyResult, ReleaseCheckRequest, ReleaseCheckResult,
+    ReleaseRollbackResult, ReleaseUpdatePort, OFFICIAL_RELEASE_REPO,
 };
 pub use runtime_workspace::NetworkState;
 pub use runtime_workspace::{AtomicCancelFlag, CancellationCheck, NeverCancelled};

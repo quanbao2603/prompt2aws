@@ -782,7 +782,7 @@ fn c_p0_5_ci_release_cdk_tests() -> TestResult {
 
     let readme = fs::read_to_string(root.join("README.md"))?;
     assert!(readme.contains("48"));
-    assert!(readme.contains("39"));
+    assert!(readme.contains("40"));
     assert!(readme.contains("v9"));
 
     let mcp_readme = fs::read_to_string(root.join("integrations/mcp/README.md"))?;

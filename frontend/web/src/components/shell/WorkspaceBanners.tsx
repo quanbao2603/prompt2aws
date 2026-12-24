@@ -4,16 +4,20 @@ import { DismissibleBanner } from "./DismissibleBanner";
 import { IcoAlert, IcoRefresh, IcoX } from "../SvgIcon";
 
 import type { ExternalUpdateNotice } from "../../hooks/useMcpInbox";
+import type { AppUpdateCheckDto } from "../../api/services/systemUpdateApi";
 
 interface WorkspaceBannersProps {
   browserOffline: boolean;
   banner: { kind: "info" | "error"; text: string; code?: string } | null;
   externalUpdate?: ExternalUpdateNotice | null;
+  availableUpdate?: AppUpdateCheckDto | null;
   onRetry: () => void;
   onReloadSession?: () => void;
   onDismiss: () => void;
   onReloadExternalUpdate?: () => void;
   onDismissExternalUpdate?: () => void;
+  onOpenUpdateModal?: () => void;
+  onDismissUpdate?: () => void;
 }
 
 const alertRow = (p: {
@@ -47,11 +51,14 @@ export const WorkspaceBanners: React.FC<WorkspaceBannersProps> = ({
   browserOffline,
   banner,
   externalUpdate,
+  availableUpdate,
   onRetry,
   onReloadSession,
   onDismiss,
   onReloadExternalUpdate,
-  onDismissExternalUpdate
+  onDismissExternalUpdate,
+  onOpenUpdateModal,
+  onDismissUpdate
 }) => {
   const [offlineDismissed, setOfflineDismissed] = useState(false);
   useEffect(() => {
@@ -107,6 +114,41 @@ export const WorkspaceBanners: React.FC<WorkspaceBannersProps> = ({
           onDismiss: onDismissExternalUpdate
         })
       : null}
+    {availableUpdate ? (
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="update-available-banner"
+        className="p2a-badge-success flex items-center justify-between border-b px-4 py-1.5 text-xs"
+      >
+        <div className="flex items-center gap-1.5">
+          <IcoRefresh className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            New version <strong>{availableUpdate.latest_version}</strong> available (current v{availableUpdate.current_version})
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {onOpenUpdateModal ? (
+            <button
+              type="button"
+              data-testid="update-banner-open-btn"
+              onClick={onOpenUpdateModal}
+              className="p2a-cbtn py-0.5 font-semibold"
+            >
+              Update &amp; Restart
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onDismissUpdate}
+            aria-label="Dismiss update notification"
+            className="rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            <IcoX className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    ) : null}
   </>
   );
 };

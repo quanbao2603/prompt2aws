@@ -25,6 +25,9 @@ pub enum InfraError {
 
     #[error("port error: {0}")]
     Port(#[from] PortError),
+
+    #[error("adapter error: {0}")]
+    Adapter(String),
 }
 
 pub(crate) struct SecretLayerBundle {

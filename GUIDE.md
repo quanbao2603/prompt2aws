@@ -1,6 +1,6 @@
 # `prompt2aws` — Cẩm Nang Toàn Diện Cho Người Dùng & AI Agent (`GUIDE.md`)
 
-> **Phiên bản tài liệu:** Ground-truth đối chiếu trực tiếp mã nguồn hiện tại (`p2a-schema` v1 / spec `1.2`, SQLite WAL `v9`, `LAYOUT_ENGINE_VERSION = 2`, `38` AWS Well-Architected rules, `39` visible + `1` hidden CLI subcommands, `48` MCP tools, `5` MCP prompts, `50` built-in AWS templates).  
+> **Phiên bản tài liệu:** Ground-truth đối chiếu trực tiếp mã nguồn hiện tại (`p2a-schema` v1 / spec `1.2`, SQLite WAL `v9`, `LAYOUT_ENGINE_VERSION = 2`, `38` AWS Well-Architected rules, `40` visible + `1` hidden CLI subcommands, `48` MCP tools, `5` MCP prompts, `50` built-in AWS templates).  
 > **Mục đích:** Bạn có thể đưa nguyên file `GUIDE.md` này cho bất kỳ AI Agent nào (ChatGPT, Claude, Cursor, Gemini, Antigravity, Codex, Windsurf, Cline...) để AI **(a) vận hành `prompt2aws` chính xác 100% không ảo giác flag/tool/route**, và **(b) hướng dẫn lại từng màn hình, nút bấm, tab và quy trình cho bạn một cách rõ ràng.**
 
 ---
@@ -55,7 +55,7 @@ STRICT OPERATING RULES:
 flowchart TB
     subgraph Entrypoints["3 Supported Entrypoints (Thin Adapters)"]
         WEB["Local Web Canvas<br/>(prompt2aws-server · React Flow)"]
-        CLI["CLI<br/>(prompt2aws · 39 visible + 1 hidden)"]
+        CLI["CLI<br/>(prompt2aws · 40 visible + 1 hidden)"]
         MCP["MCP Server<br/>(prompt2aws-mcp / POST /mcp · 48 Tools)"]
     end
 
@@ -113,7 +113,7 @@ Cả hai bộ cài đặt chính thức đều tự động tải `SHA256SUMS.tx
 .\scripts\install.ps1
 
 # Tùy chọn phiên bản, thư mục đích và xác thực GitHub attestation (yêu cầu gh CLI)
-.\scripts\install.ps1 -Version v0.1.0 -InstallDir "$env:LOCALAPPDATA\Programs\prompt2aws\bin" -VerifyAttestation
+.\scripts\install.ps1 -Version v0.2.0 -InstallDir "$env:LOCALAPPDATA\Programs\prompt2aws\bin" -VerifyAttestation
 ```
 
 **Linux / macOS (POSIX sh):**
@@ -122,7 +122,7 @@ Cả hai bộ cài đặt chính thức đều tự động tải `SHA256SUMS.tx
 sh ./scripts/install.sh
 
 # Tùy chọn qua biến môi trường
-PROMPT2AWS_VERSION=v0.1.0 PROMPT2AWS_INSTALL_DIR="$HOME/.local/bin" PROMPT2AWS_VERIFY_COSIGN=1 sh ./scripts/install.sh
+PROMPT2AWS_VERSION=v0.2.0 PROMPT2AWS_INSTALL_DIR="$HOME/.local/bin" PROMPT2AWS_VERIFY_COSIGN=1 sh ./scripts/install.sh
 ```
 
 ### 2.2 Build Từ Mã Nguồn (Rust `1.89+` & Node.js `20+`)
@@ -305,6 +305,7 @@ Thanh công cụ dọc nổi bên trái Canvas (từ trên xuống dưới — `
    - `Node View`: chuyển đổi hiển thị node giữa `Icon` (mặc định) và `Card` (thẻ gọn 88×70px không đè cạnh/label)
    - `Animated Connectors`: bật/tắt hiệu ứng dòng chảy động trên đường nối
    - `MCP HTTP Endpoint & Token` — mở `McpTokenModal` (xem URL `/mcp`, sao chép/xoay vòng token, grace `300s`)
+   - `Check for Updates` — mở `AppUpdateModal` (kiểm tra bản phát hành GitHub mới, `Update & Restart` tự checkpoint SQLite WAL và khởi động lại không mất dữ liệu, hoặc `Rollback Previous Version` từ `*.prev`; tắt kiểm tra tự động bằng `P2A_DISABLE_UPDATE_CHECK=1`)
    - `AWS Icons` — đồng bộ/cập nhật bộ AWS Architecture Icons chính thức
    - `About` — thông tin phiên bản & giấy phép
 
@@ -622,7 +623,7 @@ Mở từ dropdown **`Tools`** ở giữa Header Bar hoặc Command Palette `Ctr
 
 ---
 
-## 6. CLI Complete Reference (`39` Visible + `1` Hidden Subcommand)
+## 6. CLI Complete Reference (`40` Visible + `1` Hidden Subcommand)
 
 ### 6.1 Global Flags (`GlobalCliArgs`)
 
@@ -651,7 +652,7 @@ Có thể truyền trước hoặc sau subcommand:
 > - Lệnh `prompt2aws price` ước tính chi phí tài liệu với `--online`, `--workload <dev_mvp|staging|production|custom>`, `--profile <AWS_PROFILE>`, `--force-refresh`, `--what-if`, `--compare`, `--budget`, `--region`, `--page`, `--deadline-ms`, `--json`. **`price` KHÔNG CÓ flag `--mode` hay `--sync`!**
 > - Đồng bộ bảng giá công khai AWS là một subcommand tách biệt: **`prompt2aws pricing sync`**.
 
-### 6.3 Toàn Bộ `39` Visible Subcommands (6 Nhóm) + `1` Hidden Subcommand
+### 6.3 Toàn Bộ `40` Visible Subcommands (6 Nhóm) + `1` Hidden Subcommand
 
 #### Nhóm 1: Core Authoring (`8` lệnh)
 
@@ -723,6 +724,7 @@ Có thể truyền trước hoặc sau subcommand:
 | `serve` | Multicall chạy Local Web Canvas HTTP/SSE server | `--host` (`127.0.0.1`), `--port` (`47831`), `--auto-port`, `--web-dir <DIR>`, `--doc <ID>`, `--print-url`, `--enable-mcp-http`, `--enable-mcp-http-legacy`, `--enable-mcp-apps`, `--mcp-http-token-env <VAR>`, `--mcp-http-token-file <PATH>`, `--mcp-profile <full\|minimal\|reviewer\|architect\|iac>`, `--mcp-toolsets <all>`, `--mcp-read-only`, `--mcp-max-active <1..=16>`, `--mcp-deadline-secs <5..=600>` |
 | `completions` | Sinh script shell completion (read-only) | `<bash\|zsh\|fish\|powershell\|elvish>` |
 | `doctor` | Chẩn đoán tổng thể workspace/DB/catalog/BYOK/AWS/PATH | `--json`, `--fix` (dọn stale `server-runtime.json`/thư mục thiếu), `--yes` |
+| `update` | Kiểm tra, tải & xác thực SHA-256 bản phát hành GitHub chính thức, thay binary nguyên tử hoặc rollback `*.prev` (`P2A_DISABLE_UPDATE_CHECK=1` để tắt mạng) | `--check`, `--yes`, `--version <TAG>`, `--force`, `--rollback` (cần `--yes`), `--repo <OWNER/REPO>` (cảnh báo bảo mật), `--json` |
 
 #### Hidden Subcommand (`1` lệnh — `#[command(hide = true)]`)
 
@@ -1154,6 +1156,9 @@ prompt2aws mcp-config --client vscode --transport http --profile architect --ver
 | | `GET /api/v1/mcp-proposals/{pid}/preview` (+ doc-scoped) | Xem trước diff & layout của proposal `{pid}` |
 | | `POST /api/v1/mcp-proposals/{pid}/decide` (+ doc-scoped) | Duyệt (`Approve & Commit`) hoặc từ chối (`Reject`) proposal `{pid}` |
 | | `GET /api/v1/health` | Kiểm tra sức khỏe server & trạng thái DB/catalog |
+| **System Update** | `GET /api/v1/system/update/check` | Kiểm tra bản phát hành GitHub mới nhất của repo chính thức (chỉ đọc, cache 6h, không chấp nhận đổi repo) |
+| | `POST /api/v1/system/update/apply` | Tải, xác thực SHA-256 `SHA256SUMS.txt`, thay 3 binary nguyên tử (`*.prev`) và khởi động lại sạch sau khi checkpoint WAL SQLite (`restart: true`) |
+| | `POST /api/v1/system/update/rollback` | Khôi phục 3 binary cũ từ backup `*.prev` và khởi động lại (`restart: true`) |
 | | `POST /api/v1/session/refresh` | Làm mới phiên Web token |
 | | `GET /api/v1/events` | Luồng SSE live sync (`schema_version=1`, tối đa `16` stream đồng thời, keep-alive `20s`) |
 

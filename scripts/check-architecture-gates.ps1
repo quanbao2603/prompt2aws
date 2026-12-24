@@ -1664,10 +1664,6 @@ try {
     # 4C. Zero silent-downgrade default bodies on required p2a-ports methods.
     $portContracts = @(
         @{
-            RelPath = "crates/p2a-ports/src/persistence_iac.rs"
-            Methods = @("write_iac_files_atomic")
-        },
-        @{
             RelPath = "crates/p2a-ports/src/model_profile.rs"
             Methods = @(
                 "save_profile_with_clear",
@@ -1682,6 +1678,7 @@ try {
         @{
             RelPath = "crates/p2a-ports/src/persistence.rs"
             Methods = @(
+                "write_iac_files_atomic",
                 "commit_atomic",
                 "delete_document_with_receipt_atomic",
                 "apply_history_cursor_transition_atomic",
@@ -1737,6 +1734,7 @@ try {
     Write-Output "=== [Gate 5/11] Shell / Subprocess Execution Boundary ==="
     $subprocessAllowlist = @(
         "crates/p2a-adapters/src/iac_sandbox.rs",
+        "crates/p2a-adapters/src/release_update/reexec.rs",
         "apps/prompt2aws-cli/src/browser_launch.rs"
     )
     $g5Pattern = '\bCommand::new\b|std::process::Command\b|tokio::process::Command\b|\bprocess::Command\b'

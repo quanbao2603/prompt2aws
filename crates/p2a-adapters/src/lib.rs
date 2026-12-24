@@ -8,6 +8,7 @@ pub mod catalog_sync;
 pub mod clock;
 pub mod cloud;
 pub mod iac_sandbox;
+pub mod release_update;
 pub mod shared;
 
 pub use ai::{
@@ -30,6 +31,10 @@ pub use cloud::{
     OptionalAwsCloudPorts, OsAwsProfileDiscovery,
 };
 pub use iac_sandbox::SandboxedIacCliValidator;
+pub use release_update::{
+    cleanup_staging_for_executable, cleanup_stale_staging_dirs, spawn_replacement_executable,
+    GithubReleaseUpdateAdapter,
+};
 
 #[cfg(feature = "aws-live")]
 pub use cloud::{

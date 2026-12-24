@@ -34,8 +34,8 @@ use crate::commands::config::{AuthCommands, ModelsCommands, PolicyCommands};
 use crate::commands::docs::{DocsCommands, OpenArgs};
 use crate::commands::iac::{IacCommands, SyncCommands, TerraformArgs};
 use crate::commands::ops::{
-    run_mcp_multicall, run_serve_multicall, DoctorArgs, IconsCommands, McpConfigArgs,
-    McpMulticallArgs, ServeMulticallArgs,
+    run_mcp_multicall, run_serve_multicall, run_update, DoctorArgs, IconsCommands, McpConfigArgs,
+    McpMulticallArgs, ServeMulticallArgs, UpdateArgs,
 };
 use crate::commands::proposals::ProposalsCommands;
 use crate::commands::render::{LayoutArgs, RenderArgs};
@@ -49,7 +49,7 @@ Command Groups:
   Governance & Review    review, guardrails, price, pricing, simulate, spec, ci-check
   IaC & Drift            terraform, iac, sync, discover, sandbox
   Workspace & Proposals  docs, proposals, open, import, export-json-schema
-  Setup & Integrations   setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor";
+  Setup & Integrations   setup, auth, models, icons, policy, mcp-config, mcp, serve, completions, doctor, update";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -178,6 +178,8 @@ enum Commands {
     },
     /// TTY-only interactive first-run setup wizard (refuses cleanly in non-TTY CI).
     Setup(crate::commands::ops::SetupArgs),
+    /// Check for official GitHub Releases updates, apply SHA-256 verified binary updates, or roll back.
+    Update(UpdateArgs),
     /// Single-command monorepo CI pipeline (validate + review + guardrails + SARIF / PR comment).
     #[command(name = "ci-check")]
     CiCheck(CiCheckArgs),
@@ -230,6 +232,7 @@ fn run(cli: Cli, tokio_rt: &tokio::runtime::Runtime) -> Result<(), CliFailure> {
         Commands::Open(args) => commands::docs::run_open(args, global),
         Commands::Policy { command } => commands::config::run_policy(command, global),
         Commands::Setup(args) => commands::ops::run_setup(args, global, tokio_rt),
+        Commands::Update(args) => run_update(args, global, tokio_rt),
         Commands::CiCheck(args) => run_ci_check(args, global),
         Commands::Mcp(args) => run_mcp_multicall(args, global),
         Commands::Serve(args) => run_serve_multicall(args, global),

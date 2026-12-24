@@ -68,6 +68,7 @@ export interface SseSubscriptionOptions {
 
 export interface JsonTransportPort {
   requestJson<T>(path: string, init?: TransportRequestInit): Promise<T>;
+  isServerReady?(): Promise<boolean>;
   getSessionToken?(): string;
   tryRefreshSession?(signal?: AbortSignal): Promise<boolean>;
 }

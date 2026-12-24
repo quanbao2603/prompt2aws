@@ -42,8 +42,8 @@ p2a-infrastructure.workspace = true
 p2a-layout = { workspace = true, features = ["debug-svg", "json-schema"] }
 p2a-ports.workspace = true
 p2a-schema.workspace = true
-prompt2aws-mcp = { version = "0.1.0", path = "../prompt2aws-mcp" }
-prompt2aws-server = { version = "0.1.0", path = "../prompt2aws-server", features = ["mcp-http"] }
+prompt2aws-mcp = { version = "0.2.0", path = "../prompt2aws-mcp" }
+prompt2aws-server = { version = "0.2.0", path = "../prompt2aws-server", features = ["mcp-http"] }
 rpassword.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

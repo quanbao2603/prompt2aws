@@ -17,6 +17,7 @@ import type {
 } from "./services/governanceApi";
 import { ApiClientError, createHttpTransports } from "./httpTransport";
 import { createMcpReadApi, type McpReadApiPort, type McpTokenStatusDto } from "./services/mcpReadApi";
+import type { SystemUpdateApiPort } from "./services/systemUpdateApi";
 import {
   isAlreadyDecidedProposalError,
   isRevisionConflictError,
@@ -83,17 +84,21 @@ export type LocalCanvasApiPort = DocumentApiPort &
   WorkbenchApiPort &
   McpReadApiPort &
   GovernanceApiPort &
-  EventStreamPort;
+  SystemUpdateApiPort &
+  EventStreamPort & {
+    isServerReady?(): Promise<boolean>;
+  };
 
 export type LocalCanvasApiClient = LocalCanvasApiPort & LocalCanvasDomainPortGetters;
 
-type LazyPortKey = "documentWrite" | "ai" | "workbench" | "governance";
+type LazyPortKey = "documentWrite" | "ai" | "workbench" | "governance" | "systemUpdate";
 
 type LazyMethodName =
   | keyof DocumentWriteApiPort
   | keyof AiApiPort
   | keyof WorkbenchApiPort
-  | keyof GovernanceApiPort;
+  | keyof GovernanceApiPort
+  | keyof SystemUpdateApiPort;
 
 // Compile-time-exhaustive dispatch table: each lazy method maps to exactly one code-split port,
 // so calling any lazy method loads only its single domain chunk without sequential probe scanning.
@@ -183,7 +188,11 @@ const LAZY_METHOD_PORT_MAP: Record<LazyMethodName, LazyPortKey> = {
   listWorkspaceWaivers: "governance",
   createWorkspaceWaiver: "governance",
   updateWorkspaceWaiver: "governance",
-  deleteWorkspaceWaiver: "governance"
+  deleteWorkspaceWaiver: "governance",
+  // SystemUpdateApiPort
+  checkAppUpdate: "systemUpdate",
+  applyAppUpdate: "systemUpdate",
+  rollbackAppUpdate: "systemUpdate"
 };
 
 function memoizeAsync<T>(loadOnce: () => Promise<T>): () => Promise<T> {
@@ -285,6 +294,9 @@ export function createLocalCanvasApiClient(
   const getGovernancePort = memoizeAsync(() =>
     import("./services/governanceApi").then((m) => m.createGovernanceApi(transports.json))
   );
+  const getSystemUpdatePort = memoizeAsync(() =>
+    import("./services/systemUpdateApi").then((m) => m.createSystemUpdateApi(transports.json))
+  );
   const getDocumentPort = memoizeAsync(async (): Promise<DocumentApiPort> => ({
     ...docReadPort,
     ...(await getDocumentWritePort())
@@ -300,6 +312,8 @@ export function createLocalCanvasApiClient(
         onEvent: (envelope: SseEnvelope) => void,
         options?: SseSubscriptionOptions
       ) => eventPort.subscribeEvents(onEvent, options),
+      isServerReady: () =>
+        transports.json.isServerReady ? transports.json.isServerReady() : Promise.resolve(true),
       getDocumentPort,
       getDocumentWritePort,
       getAiPort,
@@ -315,7 +329,8 @@ export function createLocalCanvasApiClient(
     documentWrite: getDocumentWritePort,
     ai: getAiPort,
     workbench: getWorkbenchPort,
-    governance: getGovernancePort
+    governance: getGovernancePort,
+    systemUpdate: getSystemUpdatePort
   });
 }
 

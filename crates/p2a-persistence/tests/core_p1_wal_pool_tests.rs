@@ -25,6 +25,7 @@ fn sqlite_wal_concurrent_readers_writer_and_vacuum_into_hot_backup() -> TestResu
     let backup_path = dir.join("hot_backup.sqlite");
 
     let repo = Arc::new(SqliteRepository::open(&db_path)?);
+    repo.checkpoint_wal_truncate()?;
     let mut seed_doc = parse_yaml(GOLDEN_AWS)?;
     seed_doc.meta.id = "wal_doc".to_string();
     repo.save_document(None, &seed_doc, 1_700_000_000)?;

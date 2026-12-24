@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use p2a_ports::{
-    ApprovalActor, ApprovalDecision, AuditEventRecord, CatalogArchiveSyncPort, PolicyPort,
-    PortErrorCategory, ProposedAction, WorkspaceFileReadPort,
+    ApprovalActor, ApprovalDecision, AuditEventRecord, CatalogArchiveSyncPort, ClockPort,
+    PolicyPort, PortErrorCategory, ProposedAction, ReleaseUpdatePort, WorkspaceFileReadPort,
+    WorkspaceLeasePort,
 };
 
 use crate::catalog_service::CatalogAdminService;
 use crate::catalog_service::CatalogService;
 use crate::governance_service::waivers::WaiverService;
 use crate::workspace_policy::audit_trail::AuditTrailService;
+use crate::workspace_policy::release_update::ReleaseUpdateService;
 use crate::workspace_policy::{
     EffectiveMcpPolicy, GovernanceFailOn, McpPolicyRequest, StickyPolicySnapshot, ToolCatalogView,
     WorkspacePolicyService, WorkspacePolicySpec,
@@ -67,6 +69,9 @@ pub struct WorkspacePolicyFacade<'a> {
     pub(crate) workspace_files: Option<&'a Arc<dyn WorkspaceFileReadPort>>,
     pub(crate) waivers: WaiverService,
     pub(crate) catalog_archive_sync: Option<&'a Arc<dyn CatalogArchiveSyncPort>>,
+    pub(crate) release_update: Option<&'a Arc<dyn ReleaseUpdatePort>>,
+    pub(crate) workspace_lease: Option<&'a Arc<dyn WorkspaceLeasePort>>,
+    pub(crate) clock: Option<&'a Arc<dyn ClockPort>>,
 }
 
 impl std::fmt::Debug for WorkspacePolicyFacade<'_> {
@@ -86,6 +91,15 @@ impl WorkspacePolicyFacade<'_> {
 
     pub fn catalog_admin(&self) -> CatalogAdminService {
         CatalogAdminService::new(Arc::clone(self.catalog), self.catalog_archive_sync.cloned())
+    }
+
+    pub fn release_update(&self) -> Option<ReleaseUpdateService<'_>> {
+        Some(ReleaseUpdateService {
+            release_update: self.release_update,
+            workspace_lease: self.workspace_lease?,
+            audit_trail: self.audit_trail,
+            clock: self.clock?,
+        })
     }
 
     pub fn evaluate_approval(

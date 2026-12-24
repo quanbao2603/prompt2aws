@@ -15,10 +15,10 @@ use p2a_ports::{
     CloudLogsPort, CloudPricingFactoryPort, CloudPricingPort, DocumentReadPort, DocumentWritePort,
     DriftIntentRepository, EndpointUrlValidatorPort, EntropySourcePort, FixedClock,
     HistoryCursorPort, MiniStackSandboxPort, PolicyPort, PricingBulkSyncPort,
-    PricingQuoteCachePort, ProposalLifecyclePort, ProposalQueryPort, RuntimeRunStore, SecretReader,
-    SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort, WorkspaceIacReader,
-    WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort,
-    WorkspaceWatermarkPort,
+    PricingQuoteCachePort, ProposalLifecyclePort, ProposalQueryPort, ReleaseUpdatePort,
+    RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort,
+    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort,
+    WorkspaceWaiverPort, WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 
@@ -97,6 +97,7 @@ pub struct AppServices {
     pub(crate) runtime_descriptor_store: Option<Arc<dyn WorkspaceRuntimeDescriptorPort>>,
     pub(crate) catalog_archive_sync: Option<Arc<dyn CatalogArchiveSyncPort>>,
     pub(crate) ministack_sandbox: Option<Arc<dyn MiniStackSandboxPort>>,
+    pub(crate) release_update: Option<Arc<dyn ReleaseUpdatePort>>,
 }
 
 impl std::fmt::Debug for AppServices {
@@ -171,6 +172,7 @@ impl AppServices {
             runtime_descriptor_store: None,
             catalog_archive_sync: None,
             ministack_sandbox: None,
+            release_update: None,
         }
     }
 
@@ -323,6 +325,9 @@ impl AppServices {
             ministack_sandbox: overrides
                 .ministack_sandbox
                 .unwrap_or_else(|| self.ministack_sandbox.clone()),
+            release_update: overrides
+                .release_update
+                .unwrap_or_else(|| self.release_update.clone()),
         }
     }
 

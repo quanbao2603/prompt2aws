@@ -434,7 +434,7 @@ jobs:
                           "component": {
                               "type": "application",
                               "name": "prompt2aws",
-                              "version": doc.get("metadata", {}).get("component", {}).get("version", "0.1.0"),
+                              "version": doc.get("metadata", {}).get("component", {}).get("version", "0.2.0"),
                           }
                       },
                       "components": [],
@@ -668,7 +668,7 @@ jobs:
           body: |
             ## prompt2aws ${{ github.ref_name }}
 
-            Local-first, AWS-first semantic architecture workbench written in Rust — **Local Web Canvas**, **CLI (`39` commands)**, and **MCP Server (`48` tools)**.
+            Local-first, AWS-first semantic architecture workbench written in Rust — **Local Web Canvas**, **CLI (`40` commands)**, and **MCP Server (`48` tools)**.
 
             ### Quick Start
             ```bash

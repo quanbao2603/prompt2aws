@@ -61,7 +61,14 @@ export default defineConfig({
           ) {
             return "modal-import";
           }
-          if (norm.includes("ArchitectureSpecModal") || norm.includes("CanvasFeatureOverlays") || norm.includes("MermaidImportModal") || norm.includes("AppModalStack")) {
+          if (
+            norm.includes("ArchitectureSpecModal") ||
+            norm.includes("CanvasFeatureOverlays") ||
+            norm.includes("MermaidImportModal") ||
+            norm.includes("AppModalStack") ||
+            norm.includes("systemUpdateApi") ||
+            norm.includes("/src/components/modals/update/")
+          ) {
             return "spec-modal";
           }
           if (

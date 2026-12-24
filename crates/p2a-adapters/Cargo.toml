@@ -29,6 +29,8 @@ tokio.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+zip.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 p2a-application.workspace = true

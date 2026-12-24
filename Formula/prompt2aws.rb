@@ -1,7 +1,7 @@
 class Prompt2aws < Formula
   desc "Local-first, AWS-first semantic architecture CLI, Web Canvas server, and MCP server"
   homepage "https://github.com/quanbao2603/prompt2aws"
-  version "0.1.0"
+  version "0.2.0"
   license "MIT"
 
   on_macos do

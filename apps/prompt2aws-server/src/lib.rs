@@ -28,7 +28,8 @@ pub use middleware::{
 pub use routes::build_router;
 pub use runner::{
     is_strict_loopback_ip, parse_bind_socket_addr, preflight_server_startup,
-    run_server_with_services, run_server_with_shutdown, ServerRuntimeDeps, WorkspaceBytesWriteFn,
+    run_server_with_restart, run_server_with_restart_and_shutdown, run_server_with_services,
+    run_server_with_shutdown, ServerRunOutcome, ServerRuntimeDeps, WorkspaceBytesWriteFn,
 };
 pub use state::{
     AppFacadeState, McpBridgeState, ProposalCacheState, ServerState, SessionAuthState, SseEventHub,

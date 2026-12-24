@@ -12,6 +12,7 @@ import type { useWorkspaceDocs } from "../../hooks/document/useWorkspaceDocs";
 import type { TourRevealTarget } from "../tour/tourSteps";
 
 const McpTokenModal = lazy(() => import("../toolbar/McpTokenModal"));
+const AppUpdateModal = lazy(() => import("./update/AppUpdateModal"));
 const AiModelsModal = lazy(() => import("../ai/models/AiModelsModal"));
 const AwsImportModal = lazy(() => import("./AwsImportModal"));
 const WorkspaceOverlays = lazy(() => import("../shell/WorkspaceOverlays"));
@@ -23,6 +24,10 @@ export interface AppModalStackProps {
   api: LocalCanvasApiPort;
   mcpTokenOpen: boolean;
   setMcpTokenOpen: (v: boolean) => void;
+  updateModalOpen: boolean;
+  setUpdateModalOpen: (v: boolean) => void;
+  updateStatus: import("../../api/services/systemUpdateApi").AppUpdateCheckDto | null;
+  setUpdateStatus: (dto: import("../../api/services/systemUpdateApi").AppUpdateCheckDto | null) => void;
   aiModelsOpen: boolean;
   setAiModelsOpen: (v: boolean) => void;
   awsImportOpen: boolean;
@@ -77,6 +82,21 @@ export const AppModalStack: React.FC<AppModalStackProps> = (p) => {
       {p.mcpTokenOpen ? (
         <S>
           <McpTokenModal open={p.mcpTokenOpen} api={p.api} onClose={() => p.setMcpTokenOpen(false)} />
+        </S>
+      ) : null}
+
+      {p.updateModalOpen ? (
+        <S>
+          <AppUpdateModal
+            open={p.updateModalOpen}
+            initialStatus={p.updateStatus}
+            checkUpdate={(force) => p.api.checkAppUpdate(force)}
+            applyUpdate={(opts) => p.api.applyAppUpdate(opts)}
+            rollbackUpdate={(opts) => p.api.rollbackAppUpdate(opts)}
+            probeServerReady={() => (p.api.isServerReady ? p.api.isServerReady() : Promise.resolve(true))}
+            onReloadPage={() => window.location.reload()}
+            onClose={() => p.setUpdateModalOpen(false)}
+          />
         </S>
       ) : null}
 

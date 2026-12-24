@@ -1,6 +1,7 @@
 //! Application facade & workspace policy sub-state extracted by Axum routes (`S4-1`).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use p2a_application::facades::{
@@ -9,6 +10,7 @@ use p2a_application::facades::{
     VersionHistoryFacade, WorkspacePolicyFacade,
 };
 use p2a_application::{AppServices, CatalogService, WorkspacePolicySpec, WorkspaceWaiverSnapshot};
+use tokio::sync::Notify;
 
 use super::policy::{WorkspacePolicyOutcome, WorkspacePolicyTracker};
 use crate::dto::ApiError;
@@ -17,6 +19,8 @@ struct AppFacadeInner {
     services: Arc<AppServices>,
     static_web_dir: Option<PathBuf>,
     policy_tracker: RwLock<WorkspacePolicyTracker>,
+    restart_requested: AtomicBool,
+    restart_notify: Arc<Notify>,
 }
 
 impl std::fmt::Debug for AppFacadeInner {
@@ -42,6 +46,8 @@ impl AppFacadeState {
                 services,
                 static_web_dir,
                 policy_tracker: RwLock::new(WorkspacePolicyTracker::default()),
+                restart_requested: AtomicBool::new(false),
+                restart_notify: Arc::new(Notify::new()),
             }),
         }
     }
@@ -114,6 +120,22 @@ impl AppFacadeState {
         if let Ok(mut guard) = self.inner.policy_tracker.write() {
             let _ = guard.refresh_and_resolve(&self.inner.services);
         }
+    }
+
+    /// Signals the server loop to shut down gracefully for a post-update restart.
+    pub fn request_graceful_restart(&self) {
+        self.inner.restart_requested.store(true, Ordering::SeqCst);
+        self.inner.restart_notify.notify_waiters();
+    }
+
+    /// Returns `true` once a post-update graceful restart has been requested.
+    pub fn is_restart_requested(&self) -> bool {
+        self.inner.restart_requested.load(Ordering::SeqCst)
+    }
+
+    /// Returns a cloned notifier fired when a post-update restart is requested.
+    pub fn restart_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.inner.restart_notify)
     }
 
     /// Evaluates `.prompt2aws/mcp-policy.yaml` with sticky fail-closed tracking via `WorkspacePolicyFacade`.

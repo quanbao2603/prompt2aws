@@ -21,11 +21,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-blue?style=flat-square" alt="Version 0.1.0" />
+  <img src="https://img.shields.io/badge/version-0.2.0-blue?style=flat-square" alt="Version 0.2.0" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Rust-1.89%2B-orange?style=flat-square&logo=rust" alt="Rust 1.89+" />
   <img src="https://img.shields.io/badge/Templates-50%20AWS-ff9900?style=flat-square" alt="50 AWS Templates" />
-  <img src="https://img.shields.io/badge/CLI-39%20Commands-38bdf8?style=flat-square" alt="39 CLI Commands" />
+  <img src="https://img.shields.io/badge/CLI-40%20Commands-38bdf8?style=flat-square" alt="40 CLI Commands" />
   <img src="https://img.shields.io/badge/MCP-48%20Tools-8b5cf6?style=flat-square" alt="48 MCP Tools" />
 </p>
 
@@ -52,7 +52,7 @@ Unlike generic AI diagram generators that guess pixel coordinates or raw XML, `p
 
 > **Load [`GUIDE.md`](GUIDE.md) into ChatGPT, Claude, Cursor, Gemini, Antigravity, Codex, Windsurf, or Cline.**
 >
-> [`GUIDE.md`](GUIDE.md) is the single-source, zero-hallucination operating manual for both human users and external AI coding agents. It maps every exact UI label, CLI command & flag (`39` visible commands), MCP tool (`48` tools / `5` toolsets / `5` prompts / `9` resource templates), HTTP route, environment variable, and end-to-end decision-tree playbook directly against the current codebase.
+> [`GUIDE.md`](GUIDE.md) is the single-source, zero-hallucination operating manual for both human users and external AI coding agents. It maps every exact UI label, CLI command & flag (`40` visible commands), MCP tool (`48` tools / `5` toolsets / `5` prompts / `9` resource templates), HTTP route, environment variable, and end-to-end decision-tree playbook directly against the current codebase.
 >
 > Contributors should also read [`CONTRIBUTING.md`](CONTRIBUTING.md) for the 11 Architecture Gates and crate boundary rules.
 
@@ -80,7 +80,8 @@ Launch `prompt2aws-server` and open `http://127.0.0.1:47831` — a thin React 19
 | **Import & 50 Templates** | Round-trip Draw.io XML, Mermaid (`flowchart` & `sequenceDiagram`), Terraform HCL, Terraform JSON, CloudFormation, canonical `.p2a.yaml`/`.json`, plus **50 built-in AWS templates** across 5 tiers. |
 | **Review, Pricing & Simulation** | `38` Well-Architected rules (`aws-wa-guardrails/1.2`), 6 pillars, Auto-Fix with `cost_delta`, SARIF 2.1.0, Official AWS Bulk Price List auto-sync + 24h SQLite `v9` Live Price cache, and deterministic XorShift64 Simulation v2 with What-If Fault Injection. |
 | **IaC, Drift & MiniStack** | Terraform HCL / CloudFormation / CDK TS baseline + AI Enhance, bi-directional 3-step atomic sync (`ADR-017`), AWS Live / SSO / MiniStack discovery, and strictly loopback-only **MiniStack Local Sandbox** (`plan`, `deploy`, `teardown`, 8 Mini-Consoles, Hybrid Simulation). |
-| **CLI (`39` Commands) & MCP (`48` Tools)** | Thin Clap CLI (`39` visible + `1` hidden subcommand) with structured JSON errors & exit codes; MCP Server (`stdio` + Streamable HTTP `/mcp`, `2026-07-28` / `2025-06-18` / `2025-03-26`) with `48` typed tools across `5` toolsets, `9` resource templates, `5` prompts, and opt-in MCP Apps UI. |
+| **CLI (`40` Commands) & MCP (`48` Tools)** | Thin Clap CLI (`40` visible + `1` hidden subcommand) with structured JSON errors, exit codes, and built-in `prompt2aws update` (`--check`, `--yes`, `--rollback`); MCP Server (`stdio` + Streamable HTTP `/mcp`, `2026-07-28` / `2025-06-18` / `2025-03-26`) with `48` typed tools across `5` toolsets, `9` resource templates, `5` prompts, and opt-in MCP Apps UI. |
+| **Self-Update & Safe Restart** | Automatic background release check with dismissible Web Canvas banner (`Setting` → `Check for Updates`), SHA-256 verified atomic binary replacement + `*.prev` rollback, and SQLite WAL-checkpointed graceful restart preserving all diagrams, history, and OS Keyring keys. |
 
 ---
 
@@ -91,7 +92,7 @@ Launch `prompt2aws-server` and open `http://127.0.0.1:47831` — a thin React 19
 ```mermaid
 flowchart TB
     subgraph Entrypoints["Inbound Entrypoints (Thin Adapters)"]
-        CLI["prompt2aws CLI<br/>(39 visible commands)"]
+        CLI["prompt2aws CLI<br/>(40 visible commands)"]
         WEB["Local Web Canvas<br/>(Axum + React Flow + Tailwind)"]
         MCP["prompt2aws-mcp<br/>(stdio & Streamable HTTP · 48 Tools / 5 Toolsets)"]
     end

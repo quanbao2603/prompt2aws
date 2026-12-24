@@ -31,6 +31,9 @@ export interface CanvasDockSettingsMenuProps {
   mcpPendingCount: number;
   onOpenMcpInbox?: () => void;
   onOpenMcpToken?: () => void;
+  updateAvailable?: boolean;
+  updateLatestVersion?: string | null;
+  onOpenUpdateModal?: () => void;
   nodeDisplayMode: NodeDisplayMode;
   onNodeDisplayModeChange?: (mode: NodeDisplayMode) => void;
   animateEdges: boolean;
@@ -49,6 +52,9 @@ export const CanvasDockSettingsMenu: React.FC<CanvasDockSettingsMenuProps> = ({
   mcpPendingCount,
   onOpenMcpInbox,
   onOpenMcpToken,
+  updateAvailable = false,
+  updateLatestVersion = null,
+  onOpenUpdateModal,
   nodeDisplayMode,
   onNodeDisplayModeChange,
   animateEdges,
@@ -134,6 +140,14 @@ export const CanvasDockSettingsMenu: React.FC<CanvasDockSettingsMenuProps> = ({
             {onOpenMcpToken ? (
               <button type="button" role="menuitem" data-testid="settings-mcp-token-btn" onClick={() => { onCloseToolsMenu(); onOpenMcpToken(); }} className="p2a-dock-row p2a-hov p2a-txt">
                 <IcoLock className="p2a-aws h-4 w-4 shrink-0" /><span className="flex-1">MCP HTTP Endpoint &amp; Token</span>
+              </button>
+            ) : null}
+            {onOpenUpdateModal ? (
+              <button type="button" role="menuitem" data-testid="settings-update-btn" onClick={() => { onCloseToolsMenu(); onOpenUpdateModal(); }} className="p2a-dock-row p2a-hov p2a-txt">
+                <IcoRefresh className="p2a-tok h-4 w-4 shrink-0" /><span className="flex-1">Check for Updates</span>
+                {updateAvailable && updateLatestVersion ? (
+                  <span className="p2a-badge-success rounded px-1.5 p2a-xs font-bold">{updateLatestVersion}</span>
+                ) : null}
               </button>
             ) : null}
           </div>

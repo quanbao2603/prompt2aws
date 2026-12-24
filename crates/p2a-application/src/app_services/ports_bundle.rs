@@ -11,9 +11,9 @@ use p2a_ports::{
     DocumentReadPort, DocumentWritePort, DriftIntentRepository, EndpointUrlValidatorPort,
     EntropySourcePort, HistoryCursorPort, MiniStackSandboxPort, PolicyPort, PortError,
     PricingBulkSyncPort, PricingQuoteCachePort, ProposalLifecyclePort, ProposalQueryPort,
-    RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort, WorkspaceFileReadPort,
-    WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort, WorkspaceRuntimeDescriptorPort,
-    WorkspaceWaiverPort, WorkspaceWatermarkPort,
+    ReleaseUpdatePort, RuntimeRunStore, SecretReader, SecretWriter, VersionSnapshotPort,
+    WorkspaceFileReadPort, WorkspaceIacReader, WorkspaceIacWriter, WorkspaceLeasePort,
+    WorkspaceRuntimeDescriptorPort, WorkspaceWaiverPort, WorkspaceWatermarkPort,
 };
 use p2a_schema::ArchitectureDocument;
 use p2a_validator::ValidatorOptions;
@@ -237,6 +237,7 @@ pub struct AppServicePortOverrides {
     pub runtime_descriptor_store: Option<Option<Arc<dyn WorkspaceRuntimeDescriptorPort>>>,
     pub catalog_archive_sync: Option<Option<Arc<dyn CatalogArchiveSyncPort>>>,
     pub ministack_sandbox: Option<Option<Arc<dyn MiniStackSandboxPort>>>,
+    pub release_update: Option<Option<Arc<dyn ReleaseUpdatePort>>>,
 }
 
 impl std::fmt::Debug for AppServicePorts {

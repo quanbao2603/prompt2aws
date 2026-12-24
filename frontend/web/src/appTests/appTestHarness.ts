@@ -190,6 +190,23 @@ export function createStubClient(
     schema_version: 1,
     proposals: []
   });
+  vi.spyOn(client, "checkAppUpdate").mockResolvedValue({
+    current_version: "0.1.0",
+    latest_version: "v0.1.0",
+    update_available: false,
+    disabled: false,
+    offline: false,
+    can_self_update: true,
+    rollback_available: false,
+    repo: "quanbao2603/prompt2aws",
+    target: "x86_64-pc-windows-msvc",
+    install_dir: null,
+    release_url: null,
+    release_notes: null,
+    published_at: null,
+    checked_at_epoch_secs: 1700000000,
+    status_message: "Up to date (0.1.0)"
+  });
   return client;
 }
 

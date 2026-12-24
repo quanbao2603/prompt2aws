@@ -603,3 +603,27 @@ fn p2_3_review_dir_pr_comment_clamps_policy_budget() -> TestResult {
     let _ = fs::remove_dir_all(&ws);
     Ok(())
 }
+
+#[test]
+fn update_check_disabled_envs_and_json_report_without_touching_disk() -> Result<(), Box<dyn Error>>
+{
+    let bin = env!("CARGO_BIN_EXE_prompt2aws");
+    let ws = temp_ws("p2_3_update_check")?;
+    let ws_s = ws_str(&ws)?;
+    let out = Command::new(bin)
+        .env("P2A_DISABLE_UPDATE_CHECK", "1")
+        .args(["update", "--check", "--json", "--workspace", ws_s])
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(
+        out.status.success(),
+        "update --check --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(parsed["disabled"], true);
+    assert_eq!(parsed["update_available"], false);
+    assert!(!ws.join(".prompt2aws").exists());
+    let _ = fs::remove_dir_all(&ws);
+    Ok(())
+}

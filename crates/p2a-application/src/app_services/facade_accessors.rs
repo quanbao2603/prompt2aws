@@ -171,6 +171,9 @@ impl AppServices {
             workspace_files: self.workspace_files.as_ref(),
             waivers: self.waivers(),
             catalog_archive_sync: self.catalog_archive_sync.as_ref(),
+            release_update: self.release_update.as_ref(),
+            workspace_lease: Some(&self.workspace_lease),
+            clock: Some(&self.clock),
         }
     }
 

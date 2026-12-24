@@ -9,7 +9,7 @@ use std::sync::Arc;
 use p2a_application::{
     AppServices, ApplicationError, SimulationConfig, SimulationOutcome, ValidatorOptions,
 };
-use p2a_ports::CancellationCheck;
+use p2a_ports::{CancellationCheck, ReleaseCheckRequest, ReleaseCheckResult};
 use p2a_schema::ArchitectureDocument;
 
 use crate::cli_types::CliFailure;
@@ -68,5 +68,21 @@ impl<'a> CliReadServices<'a> {
             .workspace_policy()
             .read_optional_workspace_rel_file(rel_path, max_bytes)
             .map_err(|err| CliFailure::from_application_error(&err))
+    }
+
+    /// Checks official GitHub Releases metadata without acquiring a write lease or mutating disk.
+    pub fn check_release_update(
+        &self,
+        req: &ReleaseCheckRequest,
+        allow_repo_override: bool,
+        cancel: &dyn CancellationCheck,
+    ) -> Result<ReleaseCheckResult, ApplicationError> {
+        let policy_facade = self.0.workspace_policy();
+        let Some(svc) = policy_facade.release_update() else {
+            return Err(ApplicationError::Port(
+                p2a_ports::PortError::not_configured("ReleaseUpdatePort is not configured"),
+            ));
+        };
+        svc.check_latest(req, allow_repo_override, cancel)
     }
 }

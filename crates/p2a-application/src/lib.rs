@@ -156,6 +156,7 @@ pub use workspace_policy::audit_trail::{
     sanitize_audit_value, AuditSequenceCounter, AuditTrailService,
 };
 pub use workspace_policy::policy::DefaultApprovalPolicy;
+pub use workspace_policy::release_update::{ReleaseUpdateService, RELEASE_UPDATE_LEASE_OWNER};
 pub use workspace_policy::runtime_descriptor::{
     canonical_loopback_base_url, compute_workspace_id_hash, is_strict_loopback_host,
     percent_encode_rfc3986, LoopbackRuntimeDescriptor, RuntimeHandoffService, WebHandoffTarget,

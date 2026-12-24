@@ -84,7 +84,11 @@ codesign --verify --deep --strict --verbose=2 ./prompt2aws ./prompt2aws-server .
 2. **Whole-Document Save Validation & Destructive Guard (`F-R17-01`):** Every whole-document save, import, and page mutation enforces `DocumentLimits` (e.g., `<=32` pages, `<=16 KiB`/edge description), `ArchitectureValidator`, optimistic CAS (`expected_document_revision`), and semantic destructive replacement approval (`422`/`428`), backed by a persistence-layer `prepare_document` size/limits invariant.
 3. **Connection-Bound SSRF DNS Pinning (`F-R17-04`):** Outbound AI HTTP, AWS Live, MiniStack (`reqwest`), and `icon_sync` (`ureq::Agent::with_parts`) resolve DNS with a bounded timeout, validate all IPs against loopback/RFC1918/IMDS/IPv4-mapped IPv6 rules, disable automatic redirects, and pin the socket connector strictly to the validated `SocketAddr` list (eliminating DNS rebinding TOCTOU).
 4. **BYOK Secret Isolation & Token Lifecycle (`F-R17-07`, `F-R17-10`):** Web session BYOK keys live strictly in volatile server RAM (`InMemorySecretStore`) while persistent model profiles (`p2a.ai.model.<id>`) use OS Keyring/Memory with truthful `storage_mode` and mandatory `save_profile_with_clear`. `prompt2aws-server` rotates session tokens before expiry with a 300s grace window (`X-P2A-Session-Rotated`), wires `CancelOnDrop` cancellation into long tasks (`catalog/sync`), and `frontend/web` enforces AST static lint (`npm run lint`).
-5. **11 Architecture Gates 4.0:** [`scripts/check-architecture-gates.ps1`](../scripts/check-architecture-gates.ps1) verifies all 11 automated gates across pure-core resolved allowlists, narrow `AppServices` facades (`F-R17-08`), zero silent port defaults (`F-R17-11`), mutation validation, and cross-entrypoint/release truth parity.
+5. **Self-Update Security & Safe Restart (`v0.2.0`):**
+   - `prompt2aws update` and `/api/v1/system/update/*` strictly target the official hardcoded repository (`quanbao2603/prompt2aws`) using DNS-pinned HTTPS GitHub hosts only (`OutboundNetPolicy::for_github_release_update()`, zero loopback/private/IMDS access; HTTP routes reject `repo_override`).
+   - Automatic background checks can be disabled with `P2A_DISABLE_UPDATE_CHECK=1` and never fail offline startup.
+   - Before swapping binaries, `SHA256SUMS.txt` is verified, only allowlisted binaries are extracted (traversal/symlink rejected), `*.prev` backups are retained for rollback, and `prompt2aws-server` executes `PRAGMA wal_checkpoint(TRUNCATE)` before graceful self-restart so SQLite data is preserved with zero loss.
+6. **11 Architecture Gates 4.0:** [`scripts/check-architecture-gates.ps1`](../scripts/check-architecture-gates.ps1) verifies all 11 automated gates across pure-core resolved allowlists, narrow `AppServices` facades (`F-R17-08`), zero silent port defaults (`F-R17-11`), mutation validation, and cross-entrypoint/release truth parity.
 
 ## 5. Database, Lease & Drift Sync Recovery (`ADR-017`)
 
@@ -95,7 +99,6 @@ codesign --verify --deep --strict --verbose=2 ./prompt2aws ./prompt2aws-server .
    - Live disk == `prior_manifest` → marks `rolled_back` cleanly without touching disk.
    - Neither (external edit or torn write) → marks `recovery_required` with redacted audit warning and **never overwrites user files on disk**.
 4. **Rollback a binary release:**
-   - Stop `prompt2aws-server` and `prompt2aws-mcp`.
-   - Replace the binaries (`prompt2aws`, `prompt2aws-server`, `prompt2aws-mcp`) with the previous verified release archive (after verifying `SHA256SUMS.txt` and provenance).
-   - If a newer schema migration was applied, restore the pre-upgrade `.backup.sqlite` file before starting the older binary.
+   - Built-in rollback (`v0.2.0+`): run `prompt2aws update --rollback --yes` or call `POST /api/v1/system/update/rollback` (`Setting` -> `Check for Updates` -> `Rollback Previous Version`) to restore the `*.prev` backups atomically and gracefully restart `prompt2aws-server`.
+   - Manual fallback: stop `prompt2aws-server` and `prompt2aws-mcp`; replace (`prompt2aws`, `prompt2aws-server`, `prompt2aws-mcp`) with the previous verified release archive (after verifying `SHA256SUMS.txt` and provenance). If a newer schema migration was applied, restore the pre-upgrade `.backup.sqlite` file before starting the older binary.
 5. **Recovery of corrupted local DB:** Restore the latest verified `.backup.sqlite` over `prompt2aws.sqlite` and confirm startup passes `PRAGMA quick_check`.

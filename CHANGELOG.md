@@ -2,6 +2,17 @@
 
 All notable changes to `prompt2aws` are documented in this file.
 
+## [0.2.0] — Self-Update, Safe Restart & Rollback
+
+- **Official Self-Update & Rollback (`ReleaseUpdatePort`):**
+  - Added pure Hexagonal `ReleaseUpdatePort` (`p2a-ports`) and `ReleaseUpdateService` (`p2a-application`) locked to official repository `quanbao2603/prompt2aws`, protected by `WorkspaceLeasePort` and `AuditTrailService`.
+  - Added `GithubReleaseUpdateAdapter` (`p2a-adapters`) with DNS-pinned HTTPS `OutboundNetPolicy::for_github_release_update()` (allowlisted GitHub hosts only), 6-hour metadata cache via `ClockPort`, `P2A_DISABLE_UPDATE_CHECK=1` opt-out, offline-safe startup check, `SHA256SUMS.txt` verification, strict allowlisted `.zip`/`.tar.gz` binary extraction (rejecting path traversal & symlinks), same-volume atomic swap with automatic mid-swap rollback, `*.prev` rollback restoration, and shell-free process re-execution.
+  - Added SQLite WAL `PRAGMA wal_checkpoint(TRUNCATE)` before server restart so all diagrams, version history, and OS Keyring keys are preserved with zero data loss.
+- **CLI (`40` visible commands):** Added `prompt2aws update` (`--check`, `--yes`, `--version`, `--force`, `--rollback`, `--repo`, `--json`).
+- **Local Web Server:** Added `/api/v1/system/update/check`, `/api/v1/system/update/apply`, and `/api/v1/system/update/rollback` with strict official-repository enforcement and graceful restart.
+- **Local Web Canvas UI:** Added silent startup release check with dismissible update banner (`×`), `Setting` → `Check for Updates` menu item with badge dot, and `AppUpdateModal` (`Update & Restart`, `Rollback Previous Version`, automatic reload preserving `#doc=<id>`).
+- **Architecture & Tests:** Expanded to `11/11` Architecture Gates (`4.0`), `4/4` `deslop-please v0.3.0` checks, `1012` passed Rust tests, Vitest & bundle budget (`BUNDLE_BUDGET_PASSED`).
+
 ## [0.1.0] — Initial Public Release
 
 - **Three supported entrypoints:** Local Web Canvas (`prompt2aws-server` + React 19 / React Flow `frontend/web`), CLI (`prompt2aws`, `39` visible commands), and MCP Server (`prompt2aws-mcp`, `48` typed tools across `5` toolsets / `5` prompts / `9` resource templates, `stdio` & Streamable HTTP `/mcp`).

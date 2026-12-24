@@ -165,6 +165,24 @@ impl OutboundNetPolicy {
         }
     }
 
+    /// Strict official GitHub Releases self-update policy: HTTPS only on official GitHub hosts
+    /// (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`),
+    /// zero loopback/private IPs (`v0.2.0`).
+    pub fn for_github_release_update() -> Self {
+        Self {
+            allowed_https_hosts: vec![
+                "api.github.com".to_string(),
+                "github.com".to_string(),
+                "objects.githubusercontent.com".to_string(),
+                "release-assets.githubusercontent.com".to_string(),
+            ],
+            allow_local_loopback_http: false,
+            allowed_loopback_ports: Vec::new(),
+            allow_any_public_https_host: false,
+            dns_timeout: DEFAULT_DNS_TIMEOUT,
+        }
+    }
+
     /// Explicit loopback policy scoped strictly to a single ephemeral test server port (`P0-5`).
     pub fn for_loopback_test(port: u16) -> Self {
         Self {
@@ -215,5 +233,42 @@ impl OutboundNetPolicy {
     /// Returns whether `port` is explicitly allowlisted for local loopback access.
     pub fn is_loopback_port_allowed(&self, port: u16) -> bool {
         self.allow_local_loopback_http && self.allowed_loopback_ports.contains(&port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutboundNetPolicy;
+
+    #[test]
+    fn github_release_update_policy_enforces_strict_https_github_hosts() {
+        let pol = OutboundNetPolicy::for_github_release_update();
+        assert!(pol
+            .validate_url("https://api.github.com/repos/quanbao2603/prompt2aws/releases/latest")
+            .is_ok());
+        assert!(pol
+            .validate_url(
+                "https://github.com/quanbao2603/prompt2aws/releases/download/v0.1.0/SHA256SUMS.txt"
+            )
+            .is_ok());
+        assert!(pol
+            .validate_url("https://objects.githubusercontent.com/asset")
+            .is_ok());
+        assert!(pol
+            .validate_url("https://release-assets.githubusercontent.com/asset")
+            .is_ok());
+
+        // HTTP, loopback, IMDS, and arbitrary hosts must be blocked.
+        assert!(pol
+            .validate_url("http://api.github.com/repos/a/b/releases/latest")
+            .is_err());
+        assert!(pol.validate_url("http://127.0.0.1:47831/").is_err());
+        assert!(pol.validate_url("https://127.0.0.1/").is_err());
+        assert!(pol
+            .validate_url("https://169.254.169.254/latest/meta-data")
+            .is_err());
+        assert!(pol
+            .validate_url("https://example.com/release.tar.gz")
+            .is_err());
     }
 }

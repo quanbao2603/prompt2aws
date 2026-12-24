@@ -24,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -32,23 +32,23 @@ repository = "https://github.com/quanbao2603/prompt2aws"
 authors = ["prompt2aws contributors"]
 
 [workspace.dependencies]
-p2a-schema = { version = "0.1.0", path = "crates/p2a-schema" }
-p2a-catalog = { version = "0.1.0", path = "crates/p2a-catalog" }
-p2a-validator = { version = "0.1.0", path = "crates/p2a-validator" }
-p2a-layout = { version = "0.1.0", path = "crates/p2a-layout" }
-p2a-export = { version = "0.1.0", path = "crates/p2a-export", default-features = false }
-p2a-iac = { version = "0.1.0", path = "crates/p2a-iac" }
-p2a-well-architected = { version = "0.1.0", path = "crates/p2a-well-architected" }
-p2a-drift = { version = "0.1.0", path = "crates/p2a-drift" }
-p2a-simulation = { version = "0.1.0", path = "crates/p2a-simulation" }
-p2a-ports = { version = "0.1.0", path = "crates/p2a-ports" }
-p2a-security-core = { version = "0.1.0", path = "crates/p2a-security-core" }
-p2a-security = { version = "0.1.0", path = "crates/p2a-security", default-features = false }
-p2a-ai = { version = "0.1.0", path = "crates/p2a-ai" }
-p2a-adapters = { version = "0.1.0", path = "crates/p2a-adapters", default-features = false }
-p2a-persistence = { version = "0.1.0", path = "crates/p2a-persistence" }
-p2a-infrastructure = { version = "0.1.0", path = "crates/p2a-infrastructure" }
-p2a-application = { version = "0.1.0", path = "crates/p2a-application" }
+p2a-schema = { version = "0.2.0", path = "crates/p2a-schema" }
+p2a-catalog = { version = "0.2.0", path = "crates/p2a-catalog" }
+p2a-validator = { version = "0.2.0", path = "crates/p2a-validator" }
+p2a-layout = { version = "0.2.0", path = "crates/p2a-layout" }
+p2a-export = { version = "0.2.0", path = "crates/p2a-export", default-features = false }
+p2a-iac = { version = "0.2.0", path = "crates/p2a-iac" }
+p2a-well-architected = { version = "0.2.0", path = "crates/p2a-well-architected" }
+p2a-drift = { version = "0.2.0", path = "crates/p2a-drift" }
+p2a-simulation = { version = "0.2.0", path = "crates/p2a-simulation" }
+p2a-ports = { version = "0.2.0", path = "crates/p2a-ports" }
+p2a-security-core = { version = "0.2.0", path = "crates/p2a-security-core" }
+p2a-security = { version = "0.2.0", path = "crates/p2a-security", default-features = false }
+p2a-ai = { version = "0.2.0", path = "crates/p2a-ai" }
+p2a-adapters = { version = "0.2.0", path = "crates/p2a-adapters", default-features = false }
+p2a-persistence = { version = "0.2.0", path = "crates/p2a-persistence" }
+p2a-infrastructure = { version = "0.2.0", path = "crates/p2a-infrastructure" }
+p2a-application = { version = "0.2.0", path = "crates/p2a-application" }
 zeroize = { version = "1.8", features = ["derive"] }
 tokio = { version = "1.43", default-features = false, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util", "io-std", "net", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

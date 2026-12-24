@@ -239,6 +239,19 @@ export class HttpTransport
     });
   }
 
+  async isServerReady(): Promise<boolean> {
+    try {
+      const res = await this.fetchWithTimeout("/", {
+        cache: "no-store",
+        includeJsonContentType: false,
+        timeoutMs: 2500
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
   fetchIconDataUrl(assetPath: string): Promise<string | null> {
     return this.icons.fetch(assetPath);
   }

@@ -82,6 +82,17 @@ impl SqliteDbHandle {
         }
     }
 
+    /// Checkpoints all pending WAL frames into the main database file and truncates the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`).
+    /// Used before graceful process restart/self-update so 100% of state is synced before handles close (`v0.2.0`).
+    pub fn checkpoint_wal_truncate(&self) -> Result<(), PersistenceError> {
+        if self.db_path().is_none() {
+            return Ok(());
+        }
+        let guard = self.lock_conn()?;
+        guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     /// Creates a transactionally consistent hot backup via `VACUUM INTO` + atomic rename (`CORE-P1-2`).
     pub fn create_backup(&self, backup_path: &Path) -> Result<PathBuf, PersistenceError> {
         if self.db_path().is_none() {
@@ -97,6 +108,11 @@ impl SqliteDbHandle {
 }
 
 impl SqliteRepository {
+    /// Checkpoints all pending WAL frames into the main database file and truncates the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`).
+    pub fn checkpoint_wal_truncate(&self) -> Result<(), PersistenceError> {
+        self.db.checkpoint_wal_truncate()
+    }
+
     /// Runs `PRAGMA quick_check` to verify database integrity after recovery (Refactor R4).
     pub fn verify_integrity(&self) -> Result<(), PersistenceError> {
         self.db.verify_integrity()

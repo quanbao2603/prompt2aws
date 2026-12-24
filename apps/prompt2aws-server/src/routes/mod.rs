@@ -14,6 +14,7 @@ mod mcp_auth;
 #[cfg(feature = "mcp-http")]
 mod mcp_http;
 mod mcp_token;
+mod system_update;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
@@ -63,6 +64,18 @@ fn build_api_routes(session_auth: SessionAuthState) -> Router<ServerState> {
         .route("/catalog/search", get(catalog::catalog_search_handler))
         .route("/catalog/metadata", get(catalog::catalog_metadata_handler))
         .route("/catalog/sync", post(catalog::catalog_sync_handler))
+        .route(
+            "/system/update/check",
+            get(system_update::check_update_handler),
+        )
+        .route(
+            "/system/update/apply",
+            post(system_update::apply_update_handler),
+        )
+        .route(
+            "/system/update/rollback",
+            post(system_update::rollback_update_handler),
+        )
         .route(
             "/catalog/icons/{*asset_path}",
             get(catalog::catalog_icon_handler),

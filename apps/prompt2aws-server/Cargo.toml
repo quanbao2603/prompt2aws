@@ -39,7 +39,7 @@ p2a-application = { workspace = true, features = ["png"] }
 p2a-infrastructure.workspace = true
 p2a-ports.workspace = true
 p2a-schema.workspace = true
-prompt2aws-mcp = { version = "0.1.0", path = "../prompt2aws-mcp", optional = true }
+prompt2aws-mcp = { version = "0.2.0", path = "../prompt2aws-mcp", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -31,3 +31,17 @@ pub fn write_staged_catalog(
 ) -> Result<bool, InfraError> {
     Ok(p2a_adapters::write_staged_catalog(target_dir, output)?)
 }
+
+/// Best-effort cleanup of abandoned `.p2a-update-stage-*` directories beside the running executable.
+pub fn cleanup_stale_update_staging(exe_path: &std::path::Path) {
+    p2a_adapters::cleanup_staging_for_executable(exe_path);
+}
+
+/// Spawns the freshly swapped executable with the original CLI arguments (zero shell invocation).
+pub fn spawn_replacement_executable(
+    exe_path: &std::path::Path,
+    args: &[std::ffi::OsString],
+) -> Result<u32, InfraError> {
+    p2a_adapters::spawn_replacement_executable(exe_path, args)
+        .map_err(|err| InfraError::Adapter(err.message))
+}
