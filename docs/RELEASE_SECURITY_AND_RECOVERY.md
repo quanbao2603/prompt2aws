@@ -99,6 +99,6 @@ codesign --verify --deep --strict --verbose=2 ./prompt2aws ./prompt2aws-server .
    - Live disk == `prior_manifest` → marks `rolled_back` cleanly without touching disk.
    - Neither (external edit or torn write) → marks `recovery_required` with redacted audit warning and **never overwrites user files on disk**.
 4. **Rollback a binary release:**
-   - Built-in rollback (`v0.2.0+`): run `prompt2aws update --rollback --yes` or call `POST /api/v1/system/update/rollback` (`Setting` -> `Check for Updates` -> `Rollback Previous Version`) to restore the `*.prev` backups atomically and gracefully restart `prompt2aws-server`.
+   - Built-in rollback (`v0.2.0+`): run `prompt2aws update --rollback --yes` or call `POST /api/v1/system/update/rollback` (Top Toolbar `Update` button next to `Import` -> `Check for Updates` -> `Rollback Previous Version`) to restore the `*.prev` backups atomically and gracefully restart `prompt2aws-server`.
    - Manual fallback: stop `prompt2aws-server` and `prompt2aws-mcp`; replace (`prompt2aws`, `prompt2aws-server`, `prompt2aws-mcp`) with the previous verified release archive (after verifying `SHA256SUMS.txt` and provenance). If a newer schema migration was applied, restore the pre-upgrade `.backup.sqlite` file before starting the older binary.
 5. **Recovery of corrupted local DB:** Restore the latest verified `.backup.sqlite` over `prompt2aws.sqlite` and confirm startup passes `PRAGMA quick_check`.

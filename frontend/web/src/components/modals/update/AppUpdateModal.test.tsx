@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppUpdateCheckDto } from "../../../api/services/systemUpdateApi";
 import { AppUpdateModal } from "./AppUpdateModal";
 import { WorkspaceBanners } from "../../shell/WorkspaceBanners";
+import { TopToolbar } from "../../toolbar/TopToolbar";
 
 afterEach(() => {
   cleanup();
@@ -153,5 +154,37 @@ describe("AppUpdateModal and update banner (v0.2.0)", () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByLabelText("Dismiss update notification"));
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders TopToolbar Update button next to Import with pulsing indicator when update is available", () => {
+    const onOpenUpdateModal = vi.fn();
+    const noop = vi.fn();
+    const baseProps = {
+      docState: { documents: [], activeDocId: "", revision: 0 },
+      uiState: { theme: "dark" as const, activeTab: "canvas" as const },
+      docActions: { onSelectDocument: noop, onCreateSample: noop, onTriggerImport: noop },
+      exportActions: { onExport: noop },
+      navActions: { onThemeChange: noop, onTabChange: noop, onOpenAiModels: noop, onOpenUpdateModal }
+    };
+
+    const { rerender } = render(
+      <TopToolbar {...baseProps} status={{ busy: false, updateAvailable: false, updateLatestVersion: null }} />
+    );
+    const idleUpdateBtn = screen.getByTestId("header-update-btn");
+    expect(idleUpdateBtn.textContent).toContain("Update");
+    expect(screen.queryByTestId("header-update-dot")).toBeNull();
+    const importBtn = screen.getByRole("button", { name: /Import/i });
+    expect(
+      Boolean(idleUpdateBtn.compareDocumentPosition(importBtn) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
+    rerender(
+      <TopToolbar {...baseProps} status={{ busy: false, updateAvailable: true, updateLatestVersion: "v0.2.1" }} />
+    );
+    const alertUpdateBtn = screen.getByTestId("header-update-btn");
+    expect(alertUpdateBtn.textContent).toContain("Update v0.2.1");
+    expect(screen.getByTestId("header-update-dot")).toBeTruthy();
+    fireEvent.click(alertUpdateBtn);
+    expect(onOpenUpdateModal).toHaveBeenCalledTimes(1);
   });
 });

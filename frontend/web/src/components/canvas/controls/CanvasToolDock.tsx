@@ -50,9 +50,6 @@ interface CanvasToolDockProps {
   mcpPendingCount?: number;
   onOpenMcpInbox?: () => void;
   onOpenMcpToken?: () => void;
-  updateAvailable?: boolean;
-  updateLatestVersion?: string | null;
-  onOpenUpdateModal?: () => void;
   awsImportOpen?: boolean;
   onOpenAwsImport?: () => void;
   onOpenMermaidImport?: () => void;
@@ -98,7 +95,6 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
   theme = "system", onThemeChange,
   onToggleLeftPanel, askPanelOpen = false, onToggleAskPanel, onAddAnnotation, onUndo, onRedo, onDeleteSelected, onAutoLayout, onClearPinsAutoLayout,
   onFitView, onToggleMiniMap, onStartTour, mcpPendingCount = 0, onOpenMcpInbox, onOpenMcpToken,
-  updateAvailable = false, updateLatestVersion = null, onOpenUpdateModal,
   awsImportOpen = false, onOpenAwsImport, onOpenMermaidImport, ministackOpen = false, onOpenMinistack, tourReveal = null,
   nodeDisplayMode = "icon", onNodeDisplayModeChange, animateEdges = false, onToggleAnimateEdges,
   playbackOpen = false, onTogglePlayback,
@@ -235,12 +231,6 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
           >
             {mcpPendingCount}
           </span>
-        ) : updateAvailable ? (
-          <span
-            data-testid="dock-tools-update-dot"
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-900"
-          />
         ) : null}
         {showToolsMenu ? (
           <Suspense fallback={null}>
@@ -256,9 +246,6 @@ export const CanvasToolDock: React.FC<CanvasToolDockProps> = ({
               mcpPendingCount={mcpPendingCount}
               onOpenMcpInbox={onOpenMcpInbox}
               onOpenMcpToken={onOpenMcpToken}
-              updateAvailable={updateAvailable}
-              updateLatestVersion={updateLatestVersion}
-              onOpenUpdateModal={onOpenUpdateModal}
               nodeDisplayMode={nodeDisplayMode}
               onNodeDisplayModeChange={onNodeDisplayModeChange}
               animateEdges={animateEdges}

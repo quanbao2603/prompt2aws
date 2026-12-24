@@ -270,6 +270,7 @@ Local Web Canvas sử dụng định tuyến SPA sạch, giữ nguyên đúng t�
 | **Trái** | `Templates` (`SampleMenu`) | Mở Thư viện `Templates` với `+ New Blank Canvas` và `50` mẫu kiến trúc AWS (`10` mẫu/nhóm trên 5 nhóm: `Web & App`, `Serverless`, `Containers`, `Data & AI`, `Enterprise`) phân theo 3 cấp độ (`★☆☆ Beginner`, `★★☆ Intermediate`, `★★★ Advanced`), hiển thị icon dịch vụ AWS chính (`<= 4`). |
 | **Trái** | `Save Copy` *(có điều kiện)* | Chỉ xuất hiện khi đang mở tài liệu mẫu (`isExampleDoc`), lưu thành bản sao bền vững trong `My Canvases`. |
 | **Giữa** | `Canvas` + `Tools` dropdown (`Workbench views`) | Chuyển đổi giữa chế độ vẽ `Canvas` và 6 tab công cụ (`Findings`, `Drift`, `Terraform`, `Pricing`, `Simulation`, `Discovery`). Nút `Tools` tự đổi nhãn thành tên tab đang mở. |
+| **Phải** | `Update` *(cạnh trái `Import`)* | Mở `AppUpdateModal` (`Check for Updates`). Khi GitHub Release mới hơn phiên bản hiện tại được phát hành, nút tự nổi bật màu xanh kèm chấm nhấp nháy và hiển thị `Update vX.Y.Z` (đồng thời xuất hiện banner thông báo phía trên Canvas có nút `×` để tắt). Hỗ trợ `Update & Restart` (tự checkpoint SQLite WAL) và `Rollback Previous Version` (`*.prev`); tắt kiểm tra tự động bằng `P2A_DISABLE_UPDATE_CHECK=1`. |
 | **Phải** | `Import` | Mở luồng nhập file `.p2a.yaml`, `.p2a.json`, `.drawio`/`.xml`, Mermaid `.mmd`/`.md` (có modal preview & validate), hoặc IaC (`.tf`/TF JSON/CloudFormation). |
 | **Phải** | `Export` | Dropdown xuất hiện 4 theme pills (`Canvas`, `AWS Light`, `Dark`, `Print B&W`), `Current Page` (gồm SVG, PNG 1x/2x, **PDF**, Draw.io, Mermaid, và **Architecture Spec `.md`/`.json`**), `Copy to Clipboard`, và `Project & All Pages` (gồm `PDF (All Pages)`, `Draw.io (All Pages)`, `SVG Bundle (ZIP)` & `PNG Bundle (ZIP)` khi `pageCount > 1`). |
 | **Phải** | `API Keys` | Mở modal quản lý khóa AI BYOK (OS Keyring / RAM-Only session), đăng nhập **AWS SSO** (`aws sso`) và cấu hình **MiniStack Local Sandbox**. |
@@ -305,7 +306,6 @@ Thanh công cụ dọc nổi bên trái Canvas (từ trên xuống dưới — `
    - `Node View`: chuyển đổi hiển thị node giữa `Icon` (mặc định) và `Card` (thẻ gọn 88×70px không đè cạnh/label)
    - `Animated Connectors`: bật/tắt hiệu ứng dòng chảy động trên đường nối
    - `MCP HTTP Endpoint & Token` — mở `McpTokenModal` (xem URL `/mcp`, sao chép/xoay vòng token, grace `300s`)
-   - `Check for Updates` — mở `AppUpdateModal` (kiểm tra bản phát hành GitHub mới, `Update & Restart` tự checkpoint SQLite WAL và khởi động lại không mất dữ liệu, hoặc `Rollback Previous Version` từ `*.prev`; tắt kiểm tra tự động bằng `P2A_DISABLE_UPDATE_CHECK=1`)
    - `AWS Icons` — đồng bộ/cập nhật bộ AWS Architecture Icons chính thức
    - `About` — thông tin phiên bản & giấy phép
 

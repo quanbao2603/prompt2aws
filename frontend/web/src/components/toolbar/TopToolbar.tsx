@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 
 import brandLogoUrl from "../../assets/logo.svg?no-inline";
-import { IcoChevron, IcoDownload, IcoLayers, IcoLock, IcoSliders } from "../SvgIcon";
+import { IcoChevron, IcoDownload, IcoLayers, IcoLock, IcoRefresh, IcoSliders } from "../SvgIcon";
 
 const ToolsDropdown = lazy(() =>
   import("./ToolsDropdown").then((m) => ({ default: m.ToolsDropdown }))
@@ -37,6 +37,8 @@ export interface ToolbarDocumentState {
 export interface ToolbarStatusState {
   busy: boolean;
   customModelCount?: number;
+  updateAvailable?: boolean;
+  updateLatestVersion?: string | null;
 }
 
 export interface ToolbarUiState {
@@ -75,6 +77,7 @@ export interface ToolbarNavActions {
   onThemeChange: (theme: ThemePreset) => void;
   onTabChange: (tab: WorkbenchTab) => void;
   onOpenAiModels: () => void;
+  onOpenUpdateModal?: () => void;
   onGoHome?: () => void;
 }
 
@@ -122,7 +125,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     isExampleDoc = false,
     pageCount = 1
   } = docState;
-  const { busy, customModelCount = 0 } = status;
+  const { busy, customModelCount = 0, updateAvailable = false, updateLatestVersion = null } = status;
   const { activeTab, tourReveal = null } = uiState;
 
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -279,6 +282,37 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </nav>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {navActions.onOpenUpdateModal ? (
+          <button
+            type="button"
+            data-testid="header-update-btn"
+            aria-label={updateAvailable ? `Update available: ${updateLatestVersion ?? "new release"}` : "Check for updates"}
+            title={
+              updateAvailable
+                ? `New version ${updateLatestVersion ?? ""} available — click to Update & Restart`.trim()
+                : "Check for Updates"
+            }
+            onClick={() => {
+              closeMenus();
+              navActions.onOpenUpdateModal?.();
+            }}
+            className={
+              updateAvailable
+                ? "p2a-tbtn p2a-btn-emerald font-semibold"
+                : "p2a-tbtn p2a-tbtn-slate"
+            }
+          >
+            {updateAvailable ? (
+              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true" data-testid="header-update-dot">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75 motion-reduce:hidden" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+              </span>
+            ) : (
+              <IcoRefresh className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{updateAvailable && updateLatestVersion ? `Update ${updateLatestVersion}` : "Update"}</span>
+          </button>
+        ) : null}
         <div data-testid="tour-target-io" className="flex shrink-0 items-center gap-1.5">
           <button type="button" disabled={busy} onClick={docActions.onTriggerImport} title="Import diagram or IaC" className="p2a-tbtn p2a-tbtn-slate">
             <IcoDownload className="h-3.5 w-3.5 shrink-0" style={{ transform: "rotate(180deg)" }} />

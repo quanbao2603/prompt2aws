@@ -59,7 +59,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
     let cancelled = false;
     void api.checkAppUpdate?.(false)
       .then((res) => {
-        if (!cancelled && res?.update_available) shell.setUpdateStatus(res);
+        if (!cancelled && res) shell.setUpdateStatus(res);
       })
       .catch(() => undefined);
     return () => {
@@ -113,7 +113,12 @@ export const App: React.FC<AppProps> = ({ client }) => {
           documents: userDocs, activeDocId: doc.activeDocId, activeDocTitle: doc.activeDoc?.meta.title ?? "",
           revision: doc.revision, isExampleDoc: isExampleDocument(doc.activeDoc), pageCount: doc.activeDoc?.pages.length ?? 1
         }}
-        status={{ busy, customModelCount: models.sessionModels.length }}
+        status={{
+          busy,
+          customModelCount: models.sessionModels.length,
+          updateAvailable: Boolean(shell.updateStatus?.update_available),
+          updateLatestVersion: shell.updateStatus?.latest_version ?? null
+        }}
         uiState={{ theme, activeTab, tourReveal: activeTourReveal }}
         docActions={{
           onSelectDocument: (id) => doc.loadDocument(id, { pushHistory: true }), onRenameDocument: docActions.handleRenameDocument,
@@ -134,6 +139,7 @@ export const App: React.FC<AppProps> = ({ client }) => {
             if (tab !== "canvas") { setLeftPanel(null); setAskPanelOpen(false); shell.collapseCanvasOverlays(); }
           },
           onOpenAiModels: () => shell.setAiModelsOpen(true),
+          onOpenUpdateModal: () => shell.setUpdateModalOpen(true),
           onGoHome: handleGoHome
         }}
         templates={{
