@@ -1,0 +1,157 @@
+{
+  "schema_version": "p2a-long-spec-benchmark/1",
+  "benchmark_id": "b7-bilingual-long-spec-suite",
+  "source_license": "MIT-synthetic-benchmark",
+  "ground_truth_review_status": "synthetic-reviewed-offline",
+  "allowed_providers": [
+    "mock",
+    "openai-compatible"
+  ],
+  "fixtures": [
+    {
+      "id": "01-ecommerce-vietnamese-prd",
+      "language": "vi",
+      "domain": "ecommerce-flash-sale",
+      "path": "fixtures/long-spec-benchmark/01-ecommerce-vietnamese-prd.md",
+      "sha256": "5f80131a4e035a79241de5f58909383c074432cbe641abe0ae95cca6cbffe7da",
+      "bytes": 8441,
+      "chars": 6890,
+      "unicode_normalization": "NFC",
+      "section_count": 8,
+      "expected_tier": "long",
+      "expected_requirements_count": 7,
+      "expected_services": [
+        "amazon-cloudfront",
+        "aws-waf",
+        "elastic-load-balancing",
+        "amazon-api-gateway",
+        "amazon-elastic-container-service",
+        "amazon-elastic-kubernetes-service",
+        "aws-lambda",
+        "amazon-rds",
+        "amazon-dynamodb",
+        "amazon-elasticache",
+        "amazon-opensearch-service",
+        "amazon-simple-queue-service",
+        "amazon-simple-notification-service",
+        "amazon-simple-storage-service",
+        "amazon-kinesis",
+        "aws-key-management-service",
+        "amazon-cloudwatch"
+      ],
+      "ground_truth_review_status": "synthetic-reviewed-offline",
+      "source_license": "MIT-synthetic-benchmark",
+      "allowed_providers": [
+        "mock",
+        "openai-compatible"
+      ],
+      "budget_profile": {
+        "spec_mode": "multi_page",
+        "max_pages": 3,
+        "max_output_tokens": 16384,
+        "max_total_tokens": 120000,
+        "coverage_threshold_pct": 85
+      }
+    },
+    {
+      "id": "02-fintech-multi-account-english-srs",
+      "language": "en",
+      "domain": "fintech-core-banking",
+      "path": "fixtures/long-spec-benchmark/02-fintech-multi-account-english-srs.md",
+      "sha256": "de6b0d64f4c3c0e21509e4fcd8374fbd828d0085c6f68695edb2300a2b1346e4",
+      "bytes": 10139,
+      "chars": 10135,
+      "unicode_normalization": "NFC",
+      "section_count": 5,
+      "expected_tier": "ultra_long",
+      "expected_requirements_count": 9,
+      "expected_services": [
+        "aws-organizations",
+        "aws-identity-and-access-management",
+        "aws-iam-identity-center",
+        "aws-waf",
+        "amazon-cloudfront",
+        "amazon-api-gateway",
+        "elastic-load-balancing",
+        "amazon-elastic-container-service",
+        "aws-step-functions",
+        "amazon-eventbridge",
+        "amazon-simple-queue-service",
+        "amazon-aurora",
+        "amazon-rds",
+        "amazon-elasticache",
+        "aws-secrets-manager",
+        "amazon-kinesis",
+        "aws-lambda",
+        "amazon-sagemaker",
+        "amazon-simple-storage-service",
+        "aws-key-management-service",
+        "aws-cloudtrail",
+        "amazon-guardduty",
+        "amazon-cloudwatch",
+        "amazon-simple-notification-service"
+      ],
+      "ground_truth_review_status": "synthetic-reviewed-offline",
+      "source_license": "MIT-synthetic-benchmark",
+      "allowed_providers": [
+        "mock",
+        "openai-compatible"
+      ],
+      "budget_profile": {
+        "spec_mode": "multi_page",
+        "max_pages": 3,
+        "max_output_tokens": 16384,
+        "max_total_tokens": 140000,
+        "coverage_threshold_pct": 85
+      }
+    },
+    {
+      "id": "03-iot-enterprise-hybrid-prd",
+      "language": "vi+en",
+      "domain": "smart-factory-iot",
+      "path": "fixtures/long-spec-benchmark/03-iot-enterprise-hybrid-prd.md",
+      "sha256": "e9c1c76a6619ae3bb72d8d33179cb5071b7d65fcd44187c168903b09711699c6",
+      "bytes": 17568,
+      "chars": 15802,
+      "unicode_normalization": "NFC",
+      "section_count": 8,
+      "expected_tier": "ultra_long",
+      "expected_requirements_count": 12,
+      "expected_services": [
+        "aws-iot-core",
+        "aws-iot-sitewise",
+        "aws-iot-twinmaker",
+        "amazon-kinesis",
+        "amazon-kinesis-data-firehose",
+        "amazon-simple-storage-service",
+        "aws-glue",
+        "amazon-athena",
+        "amazon-sagemaker",
+        "aws-lambda",
+        "amazon-dynamodb",
+        "amazon-cognito",
+        "aws-waf",
+        "amazon-api-gateway",
+        "amazon-elastic-container-service",
+        "aws-identity-and-access-management",
+        "aws-codepipeline",
+        "amazon-elastic-container-registry",
+        "aws-key-management-service",
+        "amazon-cloudwatch"
+      ],
+      "ground_truth_review_status": "synthetic-reviewed-offline",
+      "source_license": "MIT-synthetic-benchmark",
+      "allowed_providers": [
+        "mock",
+        "openai-compatible"
+      ],
+      "budget_profile": {
+        "spec_mode": "multi_page",
+        "max_pages": 4,
+        "max_output_tokens": 16384,
+        "max_total_tokens": 160000,
+        "coverage_threshold_pct": 85
+      }
+    }
+  ]
+}

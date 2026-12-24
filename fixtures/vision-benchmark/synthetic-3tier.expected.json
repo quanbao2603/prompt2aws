@@ -1,0 +1,30 @@
+{
+  "id": "synthetic-3tier",
+  "description": "3-tier AWS web application with CloudFront, WAF, ALB in Public Subnet, EC2 in Private Subnet, RDS PostgreSQL, and S3 static assets.",
+  "ground_truth": {
+    "case_id": "synthetic-3tier",
+    "containers": [
+      { "kind": "aws_cloud", "label": "AWS Cloud", "aliases": ["AWS"] },
+      { "kind": "vpc", "label": "VPC", "aliases": ["Main VPC", "Virtual Private Cloud"] },
+      { "kind": "public_subnet", "label": "Public Subnet", "aliases": ["Public subnet"] },
+      { "kind": "private_subnet", "label": "Private Subnet", "aliases": ["Private subnet"] }
+    ],
+    "nodes": [
+      { "slug": "users", "label": "Users", "aliases": ["User", "Clients"] },
+      { "slug": "amazon-cloudfront", "label": "Amazon CloudFront", "aliases": ["CloudFront"] },
+      { "slug": "aws-waf", "label": "AWS WAF", "aliases": ["WAF"] },
+      { "slug": "elastic-load-balancing-application-load-balancer", "label": "Application Load Balancer", "aliases": ["ALB", "Elastic Load Balancing Application Load Balancer"] },
+      { "slug": "amazon-ec2", "label": "Amazon EC2", "aliases": ["EC2", "App Server"] },
+      { "slug": "amazon-rds", "label": "Amazon RDS", "aliases": ["RDS", "PostgreSQL"] },
+      { "slug": "amazon-simple-storage-service", "label": "Amazon S3", "aliases": ["Amazon S3 bucket", "S3", "Static Assets"] }
+    ],
+    "edges": [
+      { "source_label_or_slug": "Users", "target_label_or_slug": "Amazon CloudFront" },
+      { "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "AWS WAF" },
+      { "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Amazon S3" },
+      { "source_label_or_slug": "AWS WAF", "target_label_or_slug": "Application Load Balancer" },
+      { "source_label_or_slug": "Application Load Balancer", "target_label_or_slug": "Amazon EC2" },
+      { "source_label_or_slug": "Amazon EC2", "target_label_or_slug": "Amazon RDS" }
+    ]
+  }
+}

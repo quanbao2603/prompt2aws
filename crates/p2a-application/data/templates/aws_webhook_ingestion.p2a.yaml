@@ -1,0 +1,93 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_webhook_ingestion"
+  title: "Secure Webhook Ingestion Pipeline"
+  description: "Edge-protected webhook receiver with CloudFront, WAF, API Gateway, SQS buffering, Lambda processing, and EventBridge."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_webhook_ingestion"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_hook"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "External Webhooks"
+          kind: "actor"
+        - id: "cloudfront"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront", asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg" }
+          label: "Amazon CloudFront"
+          parent: "aws_cloud"
+        - id: "waf"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-waf", kind: "service", category: "security-identity", slug: "aws-waf", asset: "icons/services/security-identity/aws-waf.svg" }
+          label: "AWS WAF"
+          parent: "aws_cloud"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "reg_hook"
+        - id: "sqs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Ingress Buffer"
+          parent: "reg_hook"
+        - id: "lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Validator"
+          parent: "reg_hook"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Idempotency"
+          parent: "reg_hook"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          subtitle: "Fan-out Bus"
+          parent: "reg_hook"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "cloudfront"
+          label: "HTTPS"
+        - id: "e2"
+          from: "cloudfront"
+          to: "waf"
+          label: "Inspect"
+        - id: "e3"
+          from: "waf"
+          to: "apigw"
+          label: "Allow"
+        - id: "e4"
+          from: "apigw"
+          to: "sqs"
+          label: "Enqueue"
+        - id: "e5"
+          from: "sqs"
+          to: "lambda"
+          label: "Consume"
+        - id: "e6"
+          from: "lambda"
+          to: "dynamodb"
+          label: "Dedup"
+        - id: "e7"
+          from: "lambda"
+          to: "eventbridge"
+          label: "Emit"

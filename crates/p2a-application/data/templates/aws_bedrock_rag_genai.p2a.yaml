@@ -1,0 +1,107 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_bedrock_rag_genai"
+  title: "Amazon Bedrock RAG Chat"
+  description: "Enterprise generative AI RAG stack with CloudFront, Cognito, API Gateway, Lambda, Amazon Bedrock, OpenSearch vector store, S3 knowledge base, and DynamoDB chat history."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_bedrock_rag_genai"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_ai"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "End Users"
+          kind: "actor"
+        - id: "cloudfront"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront", asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg" }
+          label: "Amazon CloudFront"
+          parent: "aws_cloud"
+        - id: "cognito"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-cognito", kind: "service", category: "security-identity", slug: "amazon-cognito", asset: "icons/services/security-identity/amazon-cognito.svg" }
+          label: "Amazon Cognito"
+          subtitle: "Auth & Quotas"
+          parent: "region_ai"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "region_ai"
+        - id: "lambda_rag"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "RAG Orchestrator"
+          parent: "region_ai"
+        - id: "bedrock"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:artificial-intelligence:amazon-bedrock", kind: "service", category: "artificial-intelligence", slug: "amazon-bedrock", asset: "icons/services/artificial-intelligence/amazon-bedrock.svg" }
+          label: "Amazon Bedrock"
+          subtitle: "Foundation Models"
+          parent: "region_ai"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch"
+          subtitle: "Vector Index"
+          parent: "region_ai"
+        - id: "s3_kb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Knowledge Base Docs"
+          parent: "region_ai"
+        - id: "ddb_chat"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Session Memory"
+          parent: "region_ai"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "cloudfront"
+          label: "HTTPS"
+        - id: "e2"
+          from: "cloudfront"
+          to: "apigw"
+          label: "API"
+        - id: "e3"
+          from: "apigw"
+          to: "cognito"
+          label: "Authorize"
+        - id: "e4"
+          from: "apigw"
+          to: "lambda_rag"
+          label: "Invoke"
+        - id: "e5"
+          from: "lambda_rag"
+          to: "bedrock"
+          label: "Converse"
+        - id: "e6"
+          from: "lambda_rag"
+          to: "opensearch"
+          label: "Retrieve"
+        - id: "e7"
+          from: "s3_kb"
+          to: "opensearch"
+          label: "Index Docs"
+        - id: "e8"
+          from: "lambda_rag"
+          to: "ddb_chat"
+          label: "Save History"
+        - id: "e9"
+          from: "bedrock"
+          to: "opensearch"
+          label: "Embed"

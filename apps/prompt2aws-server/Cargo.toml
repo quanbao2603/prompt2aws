@@ -1,0 +1,52 @@
+[package]
+name = "prompt2aws-server"
+description = "Local-first Axum HTTP/SSE server (127.0.0.1 default) for prompt2aws Web Canvas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "prompt2aws_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "prompt2aws-server"
+path = "src/main.rs"
+
+[features]
+default = []
+# Opt-in single-binary packaging embedding built `frontend/web/dist` assets (`v1.0-to-100-percent` T1.1).
+embed-web = []
+# Opt-in real AWS discovery & online pricing (`B4-1A`).
+aws-live = ["p2a-infrastructure/aws-live"]
+# Opt-in loopback Streamable HTTP `/mcp` transport (`ADR-020` `M3-3`).
+mcp-http = ["dep:prompt2aws-mcp"]
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+futures-core.workspace = true
+hex.workspace = true
+p2a-ai.workspace = true
+p2a-application = { workspace = true, features = ["png"] }
+p2a-infrastructure.workspace = true
+p2a-ports.workspace = true
+p2a-schema.workspace = true
+prompt2aws-mcp = { version = "0.1.0", path = "../prompt2aws-mcp", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+p2a-catalog.workspace = true
+p2a-security.workspace = true
+tower.workspace = true

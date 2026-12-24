@@ -1,0 +1,22 @@
+{
+  "id": "07-websocket-push",
+  "description": "Serverless WebSocket push sub-diagram with DynamoDB Connections, Lambda Connect/Disconnect, Lambda Push to front-end, and API Gateway WebSocket.",
+  "ground_truth": {
+    "case_id": "07-websocket-push",
+    "containers": [
+      { "id": "c1", "kind": "component_group", "label": "Back-end to front-end push", "aliases": [] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "amazon-dynamodb", "label": "DynamoDB", "subtitle": "Connections", "aliases": ["Amazon DynamoDB", "DynamoDB Connections"] },
+      { "id": "n2", "slug": "aws-lambda", "label": "Lambda", "subtitle": "Connect / Disconnect", "aliases": ["AWS Lambda", "Lambda Connect / Disconnect"] },
+      { "id": "n3", "slug": "aws-lambda", "label": "Lambda", "subtitle": "Push to front-end", "aliases": ["AWS Lambda", "Lambda Push to front-end"] },
+      { "id": "n4", "slug": "amazon-api-gateway", "label": "API Gateway", "subtitle": "WebSocket", "aliases": ["Amazon API Gateway", "API Gateway WebSocket"] }
+    ],
+    "edges": [
+      { "source_id": "n4", "target_id": "n2", "source_label_or_slug": "API Gateway WebSocket", "target_label_or_slug": "Lambda Connect / Disconnect", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n1", "source_label_or_slug": "Lambda Connect / Disconnect", "target_label_or_slug": "DynamoDB Connections", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n1", "source_label_or_slug": "Lambda Push to front-end", "target_label_or_slug": "DynamoDB Connections", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "Lambda Push to front-end", "target_label_or_slug": "API Gateway WebSocket", "bidirectional": false }
+    ]
+  }
+}

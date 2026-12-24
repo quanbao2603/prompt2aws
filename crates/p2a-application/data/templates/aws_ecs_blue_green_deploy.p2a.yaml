@@ -1,0 +1,99 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_ecs_blue_green_deploy"
+  title: "ECS Blue/Green CodeDeploy Pipeline"
+  description: "Zero-downtime ECS deployment using CodePipeline, CodeBuild, ECR, CodeDeploy, ALB, and Fargate."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_ecs_blue_green_deploy"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_bg"
+          kind: "vpc"
+          label: "Deploy VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "pub_subnet"
+          kind: "public_subnet"
+          label: "Public Subnet"
+          subtitle: "10.0.1.0/24"
+          parent: "vpc_bg"
+        - id: "priv_ecs"
+          kind: "private_subnet"
+          label: "ECS Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_bg"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Release Engineer"
+          kind: "actor"
+        - id: "codepipeline"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codepipeline", kind: "service", category: "developer-tools", slug: "aws-codepipeline", asset: "icons/services/developer-tools/aws-codepipeline.svg" }
+          label: "AWS CodePipeline"
+          parent: "aws_cloud"
+        - id: "codebuild"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codebuild", kind: "service", category: "developer-tools", slug: "aws-codebuild", asset: "icons/services/developer-tools/aws-codebuild.svg" }
+          label: "AWS CodeBuild"
+          parent: "aws_cloud"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          parent: "aws_cloud"
+        - id: "codedeploy"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codedeploy", kind: "service", category: "developer-tools", slug: "aws-codedeploy", asset: "icons/services/developer-tools/aws-codedeploy.svg" }
+          label: "AWS CodeDeploy"
+          subtitle: "Blue/Green"
+          parent: "aws_cloud"
+        - id: "alb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:elastic-load-balancing", kind: "service", category: "networking-content-delivery", slug: "elastic-load-balancing", asset: "icons/services/networking-content-delivery/elastic-load-balancing.svg" }
+          label: "Application Load Balancer"
+          parent: "pub_subnet"
+        - id: "ecs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon ECS"
+          subtitle: "Blue/Green Group"
+          parent: "priv_ecs"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "codepipeline"
+          label: "Approve"
+        - id: "e2"
+          from: "codepipeline"
+          to: "codebuild"
+          label: "Build"
+        - id: "e3"
+          from: "codebuild"
+          to: "ecr"
+          label: "Push"
+        - id: "e4"
+          from: "codepipeline"
+          to: "codedeploy"
+          label: "Shift Traffic"
+        - id: "e5"
+          from: "codedeploy"
+          to: "alb"
+          label: "Target Group"
+        - id: "e6"
+          from: "alb"
+          to: "ecs"
+          label: "Route"
+        - id: "e7"
+          from: "ecs"
+          to: "cloudwatch"
+          label: "Logs"

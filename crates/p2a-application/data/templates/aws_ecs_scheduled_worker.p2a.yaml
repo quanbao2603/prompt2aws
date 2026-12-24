@@ -1,0 +1,81 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_ecs_scheduled_worker"
+  title: "ECS Fargate Scheduled Worker"
+  description: "Scheduled Fargate batch worker triggered by EventBridge, pulling images from ECR, writing S3, and logging to CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_ecs_scheduled_worker"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_worker"
+          kind: "vpc"
+          label: "Worker VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "priv_ecs"
+          kind: "private_subnet"
+          label: "ECS Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_worker"
+      nodes:
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          subtitle: "Schedule Rule"
+          parent: "aws_cloud"
+        - id: "ecs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon ECS"
+          subtitle: "Scheduled Cluster"
+          parent: "priv_ecs"
+        - id: "fargate"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:aws-fargate", kind: "service", category: "containers", slug: "aws-fargate", asset: "icons/services/containers/aws-fargate.svg" }
+          label: "AWS Fargate"
+          subtitle: "Batch Task"
+          parent: "priv_ecs"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          subtitle: "Worker Image"
+          parent: "aws_cloud"
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Output Reports"
+          parent: "aws_cloud"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "eventbridge"
+          to: "ecs"
+          label: "RunTask"
+        - id: "e2"
+          from: "ecs"
+          to: "fargate"
+          label: "Schedule"
+        - id: "e3"
+          from: "ecr"
+          to: "fargate"
+          label: "Pull"
+        - id: "e4"
+          from: "fargate"
+          to: "s3"
+          label: "Write"
+        - id: "e5"
+          from: "fargate"
+          to: "cloudwatch"
+          label: "Logs"

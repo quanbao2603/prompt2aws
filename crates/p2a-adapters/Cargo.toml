@@ -1,0 +1,34 @@
+[package]
+name = "p2a-adapters"
+description = "Outbound adapters for AI providers (OpenAI, Gemini, Ollama, Bedrock, Mock) and cloud integrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+bedrock = []
+aws-live = []
+
+[dependencies]
+hex.workspace = true
+p2a-catalog = { workspace = true, features = ["archive"] }
+p2a-ports.workspace = true
+p2a-security.workspace = true
+p2a-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+p2a-application.workspace = true

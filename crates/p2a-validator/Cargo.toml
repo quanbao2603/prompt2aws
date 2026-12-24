@@ -1,0 +1,16 @@
+[package]
+name = "p2a-validator"
+description = "Pure 4-layer architecture and AWS scope validator for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-catalog.workspace = true
+p2a-schema.workspace = true

@@ -1,0 +1,90 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_batch_hpc_containers"
+  title: "AWS Batch HPC Container Cluster"
+  description: "High-performance batch compute with AWS Batch, Step Functions, ECR, S3 staging, shared EFS, and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_batch_hpc_containers"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_hpc"
+          kind: "vpc"
+          label: "HPC VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "priv_hpc"
+          kind: "private_subnet"
+          label: "Compute Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_hpc"
+      nodes:
+        - id: "s3_in"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Input Datasets"
+          parent: "aws_cloud"
+        - id: "step_functions"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:aws-step-functions", kind: "service", category: "application-integration", slug: "aws-step-functions", asset: "icons/services/application-integration/aws-step-functions.svg" }
+          label: "AWS Step Functions"
+          subtitle: "Job Orchestrator"
+          parent: "aws_cloud"
+        - id: "batch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-batch", kind: "service", category: "compute", slug: "aws-batch", asset: "icons/services/compute/aws-batch.svg" }
+          label: "AWS Batch"
+          subtitle: "Managed Compute"
+          parent: "aws_cloud"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          subtitle: "Simulation Image"
+          parent: "aws_cloud"
+        - id: "efs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-efs", kind: "service", category: "storage", slug: "amazon-efs", asset: "icons/services/storage/amazon-efs.svg" }
+          label: "Amazon EFS"
+          subtitle: "Scratch Storage"
+          parent: "priv_hpc"
+        - id: "s3_out"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Result Output"
+          parent: "aws_cloud"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "s3_in"
+          to: "step_functions"
+          label: "Trigger"
+        - id: "e2"
+          from: "step_functions"
+          to: "batch"
+          label: "SubmitJob"
+        - id: "e3"
+          from: "ecr"
+          to: "batch"
+          label: "Pull"
+        - id: "e4"
+          from: "batch"
+          to: "efs"
+          label: "Mount"
+        - id: "e5"
+          from: "batch"
+          to: "s3_out"
+          label: "Write Results"
+        - id: "e6"
+          from: "batch"
+          to: "cloudwatch"
+          label: "Metrics"

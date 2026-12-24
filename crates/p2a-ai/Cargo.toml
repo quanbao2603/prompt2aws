@@ -1,0 +1,37 @@
+[package]
+name = "p2a-ai"
+description = "Pure semantic prompt builder, wire firewall parser, diff summarizer, and bounded self-healing loop for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+benchmark = []
+
+[dependencies]
+p2a-schema.workspace = true
+p2a-catalog.workspace = true
+p2a-validator.workspace = true
+p2a-ports.workspace = true
+p2a-security-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[[test]]
+name = "vision_benchmark_tests"
+path = "tests/vision_benchmark_tests.rs"
+required-features = ["benchmark"]
+
+[[test]]
+name = "vision_benchmark_real_manifest_tests"
+required-features = ["benchmark"]

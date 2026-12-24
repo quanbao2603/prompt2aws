@@ -1,0 +1,88 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_cicd_container_pipeline"
+  title: "AWS CI/CD Container Pipeline"
+  description: "Automated source-to-ECS deployment pipeline with CodeCommit, CodePipeline, CodeBuild, ECR, notifications, and private ECS service."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_cicd_container_pipeline"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_prod"
+          kind: "vpc"
+          label: "Production VPC"
+          parent: "aws_cloud"
+        - id: "priv_ecs"
+          kind: "private_subnet"
+          label: "ECS Private Subnet"
+          parent: "vpc_prod"
+      nodes:
+        - id: "dev"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Engineering Team"
+          kind: "actor"
+        - id: "codecommit"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codecommit", kind: "service", category: "developer-tools", slug: "aws-codecommit", asset: "icons/services/developer-tools/aws-codecommit.svg" }
+          label: "AWS CodeCommit"
+          subtitle: "Git Repository"
+          parent: "aws_cloud"
+        - id: "codepipeline"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codepipeline", kind: "service", category: "developer-tools", slug: "aws-codepipeline", asset: "icons/services/developer-tools/aws-codepipeline.svg" }
+          label: "AWS CodePipeline"
+          subtitle: "Release Workflow"
+          parent: "aws_cloud"
+        - id: "codebuild"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codebuild", kind: "service", category: "developer-tools", slug: "aws-codebuild", asset: "icons/services/developer-tools/aws-codebuild.svg" }
+          label: "AWS CodeBuild"
+          subtitle: "Build & Test"
+          parent: "aws_cloud"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          subtitle: "Image Registry"
+          parent: "aws_cloud"
+        - id: "ecs_prod"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon ECS"
+          subtitle: "Production Service"
+          parent: "priv_ecs"
+        - id: "sns_alerts"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Pipeline Alerts"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "dev"
+          to: "codecommit"
+          label: "Push"
+        - id: "e2"
+          from: "codecommit"
+          to: "codepipeline"
+          label: "Source"
+        - id: "e3"
+          from: "codepipeline"
+          to: "codebuild"
+          label: "Build"
+        - id: "e4"
+          from: "codebuild"
+          to: "ecr"
+          label: "Push Image"
+        - id: "e5"
+          from: "codepipeline"
+          to: "ecs_prod"
+          label: "Deploy"
+        - id: "e6"
+          from: "codepipeline"
+          to: "sns_alerts"
+          label: "Notify"

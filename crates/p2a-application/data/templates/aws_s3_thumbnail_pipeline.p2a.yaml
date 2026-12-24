@@ -1,0 +1,77 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_s3_thumbnail_pipeline"
+  title: "S3 Event Thumbnail Pipeline"
+  description: "Event-driven image processing pipeline using S3 events, Lambda resize workers, SQS DLQ, and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_s3_thumbnail_pipeline"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_media"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Content Uploaders"
+          kind: "actor"
+        - id: "s3_uploads"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Uploads"
+          parent: "reg_media"
+        - id: "lambda_resizer"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Image Resizer"
+          parent: "reg_media"
+        - id: "s3_thumbs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Thumbnails"
+          parent: "reg_media"
+        - id: "sqs_dlq"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Failed Jobs DLQ"
+          parent: "reg_media"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_media"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "s3_uploads"
+          label: "PUT Object"
+        - id: "e2"
+          from: "s3_uploads"
+          to: "lambda_resizer"
+          label: "Event"
+        - id: "e3"
+          from: "lambda_resizer"
+          to: "s3_thumbs"
+          label: "Write Thumb"
+        - id: "e4"
+          from: "lambda_resizer"
+          to: "sqs_dlq"
+          label: "Failures"
+        - id: "e5"
+          from: "lambda_resizer"
+          to: "cloudwatch"
+          label: "Logs"

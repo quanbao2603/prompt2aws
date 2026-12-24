@@ -1,0 +1,24 @@
+{
+  "id": "12-async-tasks-dlq",
+  "description": "Asynchronous Tasks sub-diagram with Lambda Send email -> Email + Er -> SNS -> SQS, and Lambda Send Messenger message -> Chats.",
+  "ground_truth": {
+    "case_id": "12-async-tasks-dlq",
+    "containers": [
+      { "id": "c1", "kind": "component_group", "label": "Asynchronous Tasks", "aliases": [] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "aws-lambda", "label": "Lambda", "subtitle": "Send email", "aliases": ["AWS Lambda", "Lambda Send email"] },
+      { "id": "n2", "slug": "amazon-simple-notification-service", "label": "SNS", "aliases": ["Amazon SNS"] },
+      { "id": "n3", "slug": "amazon-simple-queue-service", "label": "SQS", "aliases": ["Amazon SQS"] },
+      { "id": "n4", "slug": "aws-lambda", "label": "Lambda", "subtitle": "Send Messenger message", "aliases": ["AWS Lambda", "Lambda Send Messenger message"] },
+      { "id": "n5", "slug": "external", "label": "Email", "kind": "external_system", "aliases": ["Email Service"] },
+      { "id": "n6", "slug": "external", "label": "Chats", "kind": "external_system", "aliases": ["Chat", "Messenger"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n5", "source_label_or_slug": "Lambda Send email", "target_label_or_slug": "Email", "bidirectional": false },
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Lambda Send email", "target_label_or_slug": "SNS", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "SNS", "target_label_or_slug": "SQS", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n6", "source_label_or_slug": "Lambda Send Messenger message", "target_label_or_slug": "Chats", "bidirectional": false }
+    ]
+  }
+}

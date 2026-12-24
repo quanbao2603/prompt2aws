@@ -1,0 +1,19 @@
+[package]
+name = "p2a-ports"
+description = "Pure hexagonal port traits and boundary contracts for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+p2a-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

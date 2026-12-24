@@ -1,0 +1,118 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_serverless_cqrs"
+  title: "Serverless CQRS Event Projection"
+  description: "Command-Query separation with API Gateway, Lambda writers, DynamoDB, EventBridge, OpenSearch projections, X-Ray, and S3."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_serverless_cqrs"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_cqrs"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "API Clients"
+          kind: "actor"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          subtitle: "HTTP API"
+          parent: "reg_cqrs"
+        - id: "lambda_cmd"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Command Writer"
+          parent: "reg_cqrs"
+        - id: "xray"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-x-ray", kind: "service", category: "developer-tools", slug: "aws-x-ray", asset: "icons/services/developer-tools/aws-x-ray.svg" }
+          label: "AWS X-Ray"
+          subtitle: "Tracing"
+          parent: "reg_cqrs"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Write Store"
+          parent: "reg_cqrs"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          subtitle: "Event Stream"
+          parent: "reg_cqrs"
+        - id: "s3_events"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Event Archive"
+          parent: "reg_cqrs"
+        - id: "lambda_proj"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Projector"
+          parent: "reg_cqrs"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch"
+          subtitle: "Read Index"
+          parent: "reg_cqrs"
+        - id: "lambda_query"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Query Reader"
+          parent: "reg_cqrs"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+          label: "Request"
+        - id: "e2"
+          from: "apigw"
+          to: "lambda_cmd"
+          label: "Command"
+        - id: "e3"
+          from: "lambda_cmd"
+          to: "dynamodb"
+          label: "Write"
+        - id: "e4"
+          from: "lambda_cmd"
+          to: "xray"
+          label: "Trace"
+        - id: "e5"
+          from: "dynamodb"
+          to: "eventbridge"
+          label: "Change Event"
+        - id: "e6"
+          from: "eventbridge"
+          to: "s3_events"
+          label: "Archive"
+        - id: "e7"
+          from: "eventbridge"
+          to: "lambda_proj"
+          label: "Project"
+        - id: "e8"
+          from: "lambda_proj"
+          to: "opensearch"
+          label: "Index"
+        - id: "e9"
+          from: "apigw"
+          to: "lambda_query"
+          label: "Query"
+        - id: "e10"
+          from: "lambda_query"
+          to: "opensearch"
+          label: "Search"

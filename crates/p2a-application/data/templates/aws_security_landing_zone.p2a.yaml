@@ -1,0 +1,97 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_security_landing_zone"
+  title: "AWS Security Landing Zone"
+  description: "Multi-account governance baseline with AWS Organizations, IAM, CloudTrail, AWS Config, GuardDuty threat detection, KMS audit, S3 log vault, and SNS."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_security_landing_zone"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "sec_region"
+          kind: "region"
+          label: "Security Audit (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "orgs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:aws-organizations", kind: "service", category: "management-tools", slug: "aws-organizations", asset: "icons/services/management-tools/aws-organizations.svg" }
+          label: "AWS Organizations"
+          subtitle: "OU Guardrails & SCPs"
+          parent: "aws_cloud"
+        - id: "iam"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-identity-and-access-management", kind: "service", category: "security-identity", slug: "aws-identity-and-access-management", asset: "icons/services/security-identity/aws-identity-and-access-management.svg" }
+          label: "AWS IAM"
+          subtitle: "Identity Guardrails"
+          parent: "aws_cloud"
+        - id: "cloudtrail"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:aws-cloudtrail", kind: "service", category: "management-tools", slug: "aws-cloudtrail", asset: "icons/services/management-tools/aws-cloudtrail.svg" }
+          label: "AWS CloudTrail"
+          subtitle: "Org API Audit Logs"
+          parent: "sec_region"
+        - id: "guardduty"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-guardduty", kind: "service", category: "security-identity", slug: "amazon-guardduty", asset: "icons/services/security-identity/amazon-guardduty.svg" }
+          label: "Amazon GuardDuty"
+          subtitle: "Threat Detection"
+          parent: "sec_region"
+        - id: "aws_config"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:aws-config", kind: "service", category: "management-tools", slug: "aws-config", asset: "icons/services/management-tools/aws-config.svg" }
+          label: "AWS Config"
+          subtitle: "Compliance Rules"
+          parent: "sec_region"
+        - id: "kms_audit"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-key-management-service", kind: "service", category: "security-identity", slug: "aws-key-management-service", asset: "icons/services/security-identity/aws-key-management-service.svg" }
+          label: "AWS KMS"
+          subtitle: "Audit Vault Key"
+          parent: "sec_region"
+        - id: "s3_audit"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Immutable Log Vault"
+          parent: "sec_region"
+        - id: "sns_sec"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Security Alerts"
+          parent: "sec_region"
+      edges:
+        - id: "e1"
+          from: "orgs"
+          to: "iam"
+          label: "Guardrails"
+        - id: "e2"
+          from: "orgs"
+          to: "cloudtrail"
+          label: "Org Trail"
+        - id: "e3"
+          from: "cloudtrail"
+          to: "s3_audit"
+          label: "Deliver Logs"
+        - id: "e4"
+          from: "aws_config"
+          to: "s3_audit"
+          label: "Snapshots"
+        - id: "e5"
+          from: "kms_audit"
+          to: "s3_audit"
+          label: "Encrypt"
+        - id: "e6"
+          from: "guardduty"
+          to: "sns_sec"
+          label: "Findings"
+        - id: "e7"
+          from: "aws_config"
+          to: "sns_sec"
+          label: "Drift Alert"

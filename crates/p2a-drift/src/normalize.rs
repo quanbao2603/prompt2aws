@@ -1,0 +1,268 @@
+//! Deterministic SourceGraph normalization with stable multi-source identity priority (§3.5).
+
+use std::collections::BTreeMap;
+
+use p2a_schema::{canonicalize_document, fingerprint_topology, ArchitectureDocument};
+use serde_json::Value;
+
+use crate::error::DriftError;
+use crate::model::{
+    ArchitectureSourceKind, NormalizedRelation, NormalizedResource, SourceGraph, SourceProvenance,
+};
+pub(crate) use crate::semantic_fields::semantic_aliases_for;
+use crate::semantic_fields::spec_for_field;
+pub use crate::semantic_fields::TRACKED_SEMANTIC_FIELDS;
+
+fn extract_identity(
+    element_id: &str,
+    arn: Option<&str>,
+    tf_addr: Option<&str>,
+    cfn_logical: Option<&str>,
+    cdk_path: Option<&str>,
+) -> (String, String) {
+    if let Some(a) = arn.filter(|s| !s.is_empty()) {
+        return (format!("arn:{a}"), "aws_arn".to_string());
+    }
+    if let Some(t) = tf_addr.filter(|s| !s.is_empty()) {
+        return (format!("tf:{t}"), "terraform_address".to_string());
+    }
+    if let Some(c) = cfn_logical.filter(|s| !s.is_empty()) {
+        return (format!("cfn:{c}"), "cfn_logical_id".to_string());
+    }
+    if let Some(p) = cdk_path.filter(|s| !s.is_empty()) {
+        return (format!("cdk:{p}"), "cdk_construct_path".to_string());
+    }
+    (format!("id:{element_id}"), "fallback_stable_id".to_string())
+}
+
+pub(crate) struct SourceIdentity<'a> {
+    pub(crate) identity_key: String,
+    pub(crate) identity_basis: String,
+    pub(crate) arn: Option<&'a str>,
+    pub(crate) terraform_address: Option<String>,
+    pub(crate) cfn_logical_id: Option<&'a str>,
+    pub(crate) cdk_construct_path: Option<&'a str>,
+}
+
+pub(crate) fn extract_source_identity<'a>(
+    element_id: &str,
+    aws_ref: Option<&'a p2a_schema::AwsResourceRef>,
+    iac_resource_type: Option<&str>,
+    iac_resource_name: Option<&str>,
+    metadata: &'a BTreeMap<String, Value>,
+) -> SourceIdentity<'a> {
+    let arn = aws_ref
+        .and_then(|r| r.arn.as_deref())
+        .or_else(|| metadata.get("arn").and_then(Value::as_str));
+    let terraform_address = match (iac_resource_type, iac_resource_name) {
+        (Some(t), Some(n)) => Some(format!("{t}.{n}")),
+        _ => None,
+    }
+    .or_else(|| {
+        metadata
+            .get("terraform_address")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    let cfn_logical_id = metadata.get("cfn_logical_id").and_then(Value::as_str);
+    let cdk_construct_path = metadata.get("cdk_construct_path").and_then(Value::as_str);
+    let (identity_key, identity_basis) = extract_identity(
+        element_id,
+        arn,
+        terraform_address.as_deref(),
+        cfn_logical_id,
+        cdk_construct_path,
+    );
+    SourceIdentity {
+        identity_key,
+        identity_basis,
+        arn,
+        terraform_address,
+        cfn_logical_id,
+        cdk_construct_path,
+    }
+}
+
+pub(crate) fn extract_node_identity(n: &p2a_schema::Node) -> (String, String) {
+    let id = extract_source_identity(
+        &n.id,
+        n.aws_ref.as_ref(),
+        n.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+        n.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+        &n.metadata,
+    );
+    (id.identity_key, id.identity_basis)
+}
+
+pub(crate) fn extract_container_identity(c: &p2a_schema::Container) -> (String, String) {
+    let id = extract_source_identity(
+        &c.id,
+        c.aws_ref.as_ref(),
+        c.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+        c.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+        &c.metadata,
+    );
+    (id.identity_key, id.identity_basis)
+}
+
+pub(crate) fn filter_semantic_props(meta: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    for key in TRACKED_SEMANTIC_FIELDS {
+        let val = meta.get(*key).or_else(|| {
+            semantic_aliases_for(key)
+                .iter()
+                .find_map(|alias| meta.get(*alias))
+        });
+        if let Some(v) = val {
+            let normalized = if spec_for_field(key).is_some_and(|spec| spec.uppercase) {
+                v.as_str()
+                    .map(|s| Value::String(s.trim().to_ascii_uppercase()))
+                    .unwrap_or_else(|| v.clone())
+            } else {
+                v.clone()
+            };
+            out.insert((*key).to_string(), normalized);
+        }
+    }
+    out
+}
+
+/// Normalizes a canonical `ArchitectureDocument` (diagram, imported IaC, or AWS discovery preview)
+/// into a deterministic `SourceGraph`.
+pub fn normalize_document_to_source_graph(
+    doc: &ArchitectureDocument,
+    source_kind: ArchitectureSourceKind,
+    source_id: &str,
+    observed_at: &str,
+) -> Result<SourceGraph, DriftError> {
+    let canonical = canonicalize_document(doc);
+    let topo_fp = fingerprint_topology(&canonical).map_err(|e| DriftError::FingerprintFailed {
+        reason: e.to_string(),
+    })?;
+
+    let mut resources = Vec::new();
+    let mut relations = Vec::new();
+    let mut elem_to_identity: BTreeMap<String, String> = BTreeMap::new();
+
+    for page in &canonical.pages {
+        for c in &page.topology.containers {
+            if c.id == "aws_cloud" {
+                continue;
+            }
+            let src_id = extract_source_identity(
+                &c.id,
+                c.aws_ref.as_ref(),
+                c.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+                c.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+                &c.metadata,
+            );
+            elem_to_identity.insert(c.id.clone(), src_id.identity_key.clone());
+
+            let resource_type = c
+                .iac
+                .as_ref()
+                .and_then(|s| s.resource_type.clone())
+                .unwrap_or_else(|| c.kind.as_str().to_string());
+
+            resources.push(NormalizedResource {
+                identity_key: src_id.identity_key,
+                identity_basis: src_id.identity_basis,
+                element_id: c.id.clone(),
+                is_container: true,
+                resource_type,
+                label: c.label.clone(),
+                parent_identity: c.parent.clone(),
+                arn: src_id.arn.map(str::to_string),
+                terraform_address: src_id.terraform_address,
+                cfn_logical_id: src_id.cfn_logical_id.map(str::to_string),
+                cdk_construct_path: src_id.cdk_construct_path.map(str::to_string),
+                properties: filter_semantic_props(&c.metadata),
+            });
+        }
+
+        for n in &page.topology.nodes {
+            let src_id = extract_source_identity(
+                &n.id,
+                n.aws_ref.as_ref(),
+                n.iac.as_ref().and_then(|s| s.resource_type.as_deref()),
+                n.iac.as_ref().and_then(|s| s.resource_name.as_deref()),
+                &n.metadata,
+            );
+            elem_to_identity.insert(n.id.clone(), src_id.identity_key.clone());
+
+            let resource_type = n
+                .iac
+                .as_ref()
+                .and_then(|s| s.resource_type.clone())
+                .or_else(|| n.catalog_ref.as_ref().map(|c| c.slug.clone()))
+                .unwrap_or_else(|| n.kind.as_str().to_string());
+
+            resources.push(NormalizedResource {
+                identity_key: src_id.identity_key,
+                identity_basis: src_id.identity_basis,
+                element_id: n.id.clone(),
+                is_container: false,
+                resource_type,
+                label: n.label.clone(),
+                parent_identity: n.parent.clone(),
+                arn: src_id.arn.map(str::to_string),
+                terraform_address: src_id.terraform_address,
+                cfn_logical_id: src_id.cfn_logical_id.map(str::to_string),
+                cdk_construct_path: src_id.cdk_construct_path.map(str::to_string),
+                properties: filter_semantic_props(&n.metadata),
+            });
+        }
+
+        for e in &page.topology.edges {
+            if let (Some(from_id), Some(to_id)) =
+                (elem_to_identity.get(&e.from), elem_to_identity.get(&e.to))
+            {
+                relations.push(NormalizedRelation {
+                    from_identity: from_id.clone(),
+                    to_identity: to_id.clone(),
+                    relation: e
+                        .relation
+                        .map(|r| format!("{r:?}").to_ascii_lowercase())
+                        .unwrap_or_else(|| "traffic".to_string()),
+                });
+            }
+        }
+    }
+
+    resources.sort_by(|a, b| a.identity_key.cmp(&b.identity_key));
+    relations.sort_by(|a, b| {
+        a.from_identity
+            .cmp(&b.from_identity)
+            .then_with(|| a.to_identity.cmp(&b.to_identity))
+    });
+
+    Ok(SourceGraph {
+        source_kind,
+        source_id: source_id.to_string(),
+        observed_at: observed_at.to_string(),
+        resources,
+        relations,
+        provenance: SourceProvenance {
+            source_kind,
+            source_id: source_id.to_string(),
+            source_fingerprint: topo_fp,
+            observed_at: observed_at.to_string(),
+            catalog_hash: canonical
+                .meta
+                .catalog_ref
+                .as_ref()
+                .map(|c| c.content_hash.clone()),
+            provider: "aws".to_string(),
+            account: canonical.meta.aws_account_alias.clone(),
+            region: canonical.meta.default_region.clone(),
+            confidence: if matches!(
+                source_kind,
+                ArchitectureSourceKind::AwsAccount | ArchitectureSourceKind::TerraformState
+            ) {
+                "high".to_string()
+            } else {
+                "medium".to_string()
+            },
+        },
+    })
+}

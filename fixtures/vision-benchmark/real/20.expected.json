@@ -1,0 +1,62 @@
+{
+  "id": "20-multiaz-ecs-fargate-cicd",
+  "description": "Multi-AZ ECS Fargate with IGW, ALB, 2x NAT Gateways, Fargate Tasks/Services, CloudWatch Logs, DynamoDB, ECR, AWS AppConfig, and numbered CodeCommit/CodeBuild/CodePipeline/CW Event CI/CD pipeline.",
+  "ground_truth": {
+    "case_id": "20-multiaz-ecs-fargate-cicd",
+    "containers": [
+      { "id": "c1", "kind": "region", "label": "Region", "aliases": [] },
+      { "id": "c2", "kind": "vpc", "label": "VPC", "parent": "c1", "aliases": [] },
+      { "id": "c3", "kind": "component_group", "label": "ECS Cluster", "parent": "c2", "aliases": [] },
+      { "id": "c4", "kind": "availability_zone", "label": "Availability Zone 1", "parent": "c3", "aliases": ["AZ 1"] },
+      { "id": "c5", "kind": "public_subnet", "label": "Public subnet 1", "parent": "c4", "aliases": ["Public Subnet 1"] },
+      { "id": "c6", "kind": "private_subnet", "label": "Private subnet 1", "parent": "c4", "aliases": ["Private Subnet 1"] },
+      { "id": "c7", "kind": "availability_zone", "label": "Availability Zone 2", "parent": "c3", "aliases": ["AZ 2"] },
+      { "id": "c8", "kind": "public_subnet", "label": "Public subnet 2", "parent": "c7", "aliases": ["Public Subnet 2"] },
+      { "id": "c9", "kind": "private_subnet", "label": "Private subnet 2", "parent": "c7", "aliases": ["Private Subnet 2"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "external", "label": "Internet", "kind": "external_system", "aliases": ["Users", "External Internet"] },
+      { "id": "n2", "slug": "amazon-vpc-internet-gateway", "label": "Internet Gateway", "aliases": ["IGW", "Amazon VPC Internet Gateway"] },
+      { "id": "n3", "slug": "elastic-load-balancing-application-load-balancer", "label": "ALB", "aliases": ["Application Load Balancer", "ELB"] },
+      { "id": "n4", "slug": "amazon-elastic-container-service", "label": "ECS Cluster", "subtitle": "ECS Cluster", "aliases": ["ECS", "Amazon ECS"] },
+      { "id": "n5", "slug": "amazon-vpc-nat-gateway", "label": "NAT Gateway", "subtitle": "AZ 1", "aliases": ["NAT Gateway 1"] },
+      { "id": "n6", "slug": "aws-fargate", "label": "Fargate Launch", "subtitle": "AZ 1", "aliases": ["Fargate", "AWS Fargate"] },
+      { "id": "n7", "slug": "amazon-elastic-container-service", "label": "App Service", "subtitle": "AZ 1", "aliases": ["ECS Service", "App Service"] },
+      { "id": "n8", "slug": "amazon-elastic-container-service", "label": "Admin Task", "subtitle": "AZ 1", "aliases": ["ECS Task", "Admin Task"] },
+      { "id": "n9", "slug": "amazon-vpc-nat-gateway", "label": "NAT Gateway", "subtitle": "AZ 2", "aliases": ["NAT Gateway 2"] },
+      { "id": "n10", "slug": "aws-fargate", "label": "Fargate Launch", "subtitle": "AZ 2", "aliases": ["Fargate", "AWS Fargate"] },
+      { "id": "n11", "slug": "amazon-elastic-container-service", "label": "Admin Task", "subtitle": "AZ 2", "aliases": ["ECS Task", "Admin Task"] },
+      { "id": "n12", "slug": "amazon-elastic-container-service", "label": "App Service", "subtitle": "AZ 2", "aliases": ["ECS Service", "App Service"] },
+      { "id": "n13", "slug": "amazon-cloudwatch", "label": "CloudWatch Logs", "aliases": ["Amazon CloudWatch", "CloudWatch"] },
+      { "id": "n14", "slug": "amazon-dynamodb", "label": "DynamoDB", "aliases": ["Amazon DynamoDB"] },
+      { "id": "n15", "slug": "amazon-elastic-container-registry", "label": "ECR", "aliases": ["Amazon ECR"] },
+      { "id": "n16", "slug": "aws-appconfig", "label": "AWS App Config", "aliases": ["AWS AppConfig", "AppConfig"] },
+      { "id": "n17", "slug": "external", "label": "Developer Workstation", "kind": "actor", "aliases": ["Developer"] },
+      { "id": "n18", "slug": "amazon-eventbridge", "label": "CW Event", "aliases": ["CloudWatch Events", "EventBridge", "CW Event"] },
+      { "id": "n19", "slug": "aws-codecommit", "label": "Code Commit", "aliases": ["AWS CodeCommit", "CodeCommit"] },
+      { "id": "n20", "slug": "aws-codebuild", "label": "Code Build", "aliases": ["AWS CodeBuild", "CodeBuild"] },
+      { "id": "n21", "slug": "aws-codepipeline", "label": "Code Pipeline", "aliases": ["AWS CodePipeline", "CodePipeline"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Internet", "target_label_or_slug": "Internet Gateway", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "Internet Gateway", "target_label_or_slug": "ALB", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n7", "source_label_or_slug": "ALB", "target_label_or_slug": "App Service AZ 1", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n12", "source_label_or_slug": "ALB", "target_label_or_slug": "App Service AZ 2", "bidirectional": false },
+      { "source_id": "n7", "target_id": "n5", "source_label_or_slug": "App Service AZ 1", "target_label_or_slug": "NAT Gateway AZ 1", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n2", "source_label_or_slug": "NAT Gateway AZ 1", "target_label_or_slug": "Internet Gateway", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n9", "source_label_or_slug": "App Service AZ 2", "target_label_or_slug": "NAT Gateway AZ 2", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n2", "source_label_or_slug": "NAT Gateway AZ 2", "target_label_or_slug": "Internet Gateway", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n13", "source_label_or_slug": "App Service AZ 2", "target_label_or_slug": "CloudWatch Logs", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n14", "source_label_or_slug": "App Service AZ 2", "target_label_or_slug": "DynamoDB", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n15", "source_label_or_slug": "App Service AZ 2", "target_label_or_slug": "ECR", "bidirectional": false },
+      { "source_id": "n12", "target_id": "n16", "source_label_or_slug": "App Service AZ 2", "target_label_or_slug": "AWS App Config", "bidirectional": false },
+      { "source_id": "n17", "target_id": "n19", "source_label_or_slug": "Developer Workstation", "target_label_or_slug": "Code Commit", "bidirectional": false },
+      { "source_id": "n19", "target_id": "n18", "source_label_or_slug": "Code Commit", "target_label_or_slug": "CW Event", "bidirectional": false },
+      { "source_id": "n18", "target_id": "n21", "source_label_or_slug": "CW Event", "target_label_or_slug": "Code Pipeline", "bidirectional": false },
+      { "source_id": "n21", "target_id": "n20", "source_label_or_slug": "Code Pipeline", "target_label_or_slug": "Code Build", "bidirectional": false },
+      { "source_id": "n20", "target_id": "n19", "source_label_or_slug": "Code Build", "target_label_or_slug": "Code Commit", "bidirectional": false },
+      { "source_id": "n20", "target_id": "n15", "source_label_or_slug": "Code Build", "target_label_or_slug": "ECR", "bidirectional": false },
+      { "source_id": "n21", "target_id": "n12", "source_label_or_slug": "Code Pipeline", "target_label_or_slug": "App Service AZ 2", "bidirectional": false }
+    ]
+  }
+}

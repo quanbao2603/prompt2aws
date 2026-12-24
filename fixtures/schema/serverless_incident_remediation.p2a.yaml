@@ -1,0 +1,241 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "serverless_incident_remediation"
+  title: "AWS Serverless Incident Remediation"
+  description: "100% synthetic regional serverless incident remediation architecture in us-east-1 with explicit API flows, security constraints, and human approval gate."
+  default_region: "us-east-1"
+  catalog_ref:
+    catalog_id: "aws-icons"
+    schema_version: 2
+    content_hash: "sha256:embedded-baseline-metadata-only-v1"
+  tags: ["aws", "serverless", "incident-remediation", "synthetic"]
+
+pages:
+  - id: "page_main"
+    name: "Serverless Incident Remediation"
+    direction: "LR"
+    profiles: ["aws"]
+
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+
+        - id: "region_us_east_1"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+
+      nodes:
+        # External actors and systems outside AWS Cloud / Region
+        - id: "developer"
+          kind: "actor"
+          label: "Developer"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "resource:general-icons:users"
+            kind: "resource"
+            category: "general-icons"
+            slug: "users"
+            asset: "icons/resources/general-icons/users.svg"
+
+        - id: "human_reviewer"
+          kind: "actor"
+          label: "Human Reviewer"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "resource:general-icons:users"
+            kind: "resource"
+            category: "general-icons"
+            slug: "users"
+            asset: "icons/resources/general-icons/users.svg"
+
+        - id: "github"
+          kind: "external_system"
+          label: "GitHub"
+          subtitle: "Source & Pull Requests"
+
+        # Regional serverless components inside us-east-1 (no VPC/NAT/DDB/SQS/SFN/APIGW)
+        - id: "demo_lambda"
+          kind: "service"
+          label: "Demo Lambda"
+          subtitle: "REQUIRED_BUCKET check"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+            asset: "icons/services/compute/aws-lambda.svg"
+
+        - id: "log_group_demo"
+          kind: "service"
+          label: "Log Group Demo"
+          subtitle: "/aws/lambda/demo"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:management-tools:amazon-cloudwatch"
+            kind: "service"
+            category: "management-tools"
+            slug: "amazon-cloudwatch"
+            asset: "icons/services/management-tools/amazon-cloudwatch.svg"
+
+        - id: "cloudwatch_alarm"
+          kind: "service"
+          label: "CloudWatch Alarm"
+          subtitle: "ALARM state filter"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:management-tools:amazon-cloudwatch"
+            kind: "service"
+            category: "management-tools"
+            slug: "amazon-cloudwatch"
+            asset: "icons/services/management-tools/amazon-cloudwatch.svg"
+
+        - id: "eventbridge_rule"
+          kind: "service"
+          label: "EventBridge Rule"
+          subtitle: "Alarm state rule"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:application-integration:amazon-eventbridge"
+            kind: "service"
+            category: "application-integration"
+            slug: "amazon-eventbridge"
+            asset: "icons/services/application-integration/amazon-eventbridge.svg"
+
+        - id: "orchestrator_lambda"
+          kind: "service"
+          label: "Orchestrator Lambda"
+          subtitle: "Remediation handler"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:compute:aws-lambda"
+            kind: "service"
+            category: "compute"
+            slug: "aws-lambda"
+            asset: "icons/services/compute/aws-lambda.svg"
+
+        - id: "log_group_orchestrator"
+          kind: "service"
+          label: "Log Group Orchestrator"
+          subtitle: "/aws/lambda/orchestrator"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:management-tools:amazon-cloudwatch"
+            kind: "service"
+            category: "management-tools"
+            slug: "amazon-cloudwatch"
+            asset: "icons/services/management-tools/amazon-cloudwatch.svg"
+
+        - id: "ssm_parameter"
+          kind: "service"
+          label: "SSM Parameter"
+          subtitle: "SecureString"
+          parent: "region_us_east_1"
+          catalog_ref:
+            catalog_id: "aws-icons"
+            entry_id: "service:management-tools:aws-systems-manager"
+            kind: "service"
+            category: "management-tools"
+            slug: "aws-systems-manager"
+            asset: "icons/services/management-tools/aws-systems-manager.svg"
+
+        - id: "bedrock_converse"
+          kind: "service"
+          label: "Bedrock Converse API"
+          subtitle: "Amazon Bedrock"
+          parent: "region_us_east_1"
+          icon_ref:
+            namespace: "aws-bedrock"
+            icon_id: "bedrock-converse"
+
+      edges:
+        - id: "e_dev_demo"
+          from: "developer"
+          to: "demo_lambda"
+          label: "Invoke Demo"
+          description: "Developer invokes Demo Lambda to reproduce startup failure caused by missing REQUIRED_BUCKET env var (typo REQUIRED_BUKET)."
+          relation: "traffic"
+
+        - id: "e_demo_logs"
+          from: "demo_lambda"
+          to: "log_group_demo"
+          label: "Emit Error Logs"
+          description: "Demo Lambda writes structured error telemetry tagged with correlation_id to Log Group Demo (/aws/lambda/demo); untrusted log text is treated as data only."
+          relation: "monitoring"
+
+        - id: "e_logs_alarm"
+          from: "log_group_demo"
+          to: "cloudwatch_alarm"
+          label: "Metric Filter ALARM"
+          description: "CloudWatch metric filter evaluates error events in Log Group Demo and transitions CloudWatch Alarm using an explicit ALARM state filter."
+          relation: "monitoring"
+
+        - id: "e_alarm_eb"
+          from: "cloudwatch_alarm"
+          to: "eventbridge_rule"
+          label: "ALARM State Event"
+          description: "CloudWatch Alarm emits a state-change event matched by EventBridge Rule strictly when state equals ALARM."
+          relation: "event_trigger"
+
+        - id: "e_eb_orch"
+          from: "eventbridge_rule"
+          to: "orchestrator_lambda"
+          label: "Trigger Orchestrator"
+          description: "EventBridge Rule asynchronously triggers Orchestrator Lambda with the alarm payload and correlation_id."
+          relation: "event_trigger"
+
+        - id: "e_orch_logs"
+          from: "orchestrator_lambda"
+          to: "log_group_orchestrator"
+          label: "Write Audit Logs"
+          description: "Orchestrator Lambda writes correlation_id audit logs to Log Group Orchestrator (/aws/lambda/orchestrator), separate from Log Group Demo."
+          relation: "monitoring"
+
+        - id: "e_orch_ssm"
+          from: "orchestrator_lambda"
+          to: "ssm_parameter"
+          label: "GetParameter (Decrypt)"
+          description: "Orchestrator Lambda calls ssm:GetParameter with WithDecryption=true to read SecureString configuration without logging plaintext secrets."
+          relation: "data_read"
+
+        - id: "e_orch_gh_read"
+          from: "orchestrator_lambda"
+          to: "github"
+          label: "Read Repo"
+          description: "Orchestrator Lambda fetches repository context restricted to the 3-file path allowlist (src/handler.py, src/config.py, tests/test_handler.py)."
+          relation: "data_read"
+
+        - id: "e_orch_bedrock"
+          from: "orchestrator_lambda"
+          to: "bedrock_converse"
+          label: "Converse API"
+          description: "Orchestrator Lambda calls Bedrock Converse API under prompt-injection boundary (untrusted log lines isolated as data) and applies strict JSON/patch validation."
+          relation: "traffic"
+
+        - id: "e_orch_gh_pr"
+          from: "orchestrator_lambda"
+          to: "github"
+          label: "Open PR"
+          description: "Orchestrator Lambda opens a pull request on GitHub with the validated 3-file-allowlisted patch and correlation_id; never auto-merges."
+          relation: "data_write"
+
+        - id: "e_rev_gh"
+          from: "human_reviewer"
+          to: "github"
+          label: "Review & Approve PR"
+          description: "Mandatory human approval gate: Human Reviewer inspects the validated patch and correlation_id before approving or rejecting the PR."
+          relation: "auth"

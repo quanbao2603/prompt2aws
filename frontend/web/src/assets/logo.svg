@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="prompt2aws logo concept 3: hexagon badge with cloud topology">
+  <polygon points="256,50 424,148 424,364 256,462 88,364 88,148" fill="#10151C" stroke="#FF9900" stroke-width="18" stroke-linejoin="round"/>
+  <polygon points="256,70.6 407.2,158.8 407.2,353.2 256,441.4 104.8,353.2 104.8,158.8" fill="none" stroke="#FFB347" stroke-width="3" opacity="0.22"/>
+  <g fill="#2A323C">
+    <circle cx="196" cy="290" r="58"/>
+    <circle cx="262" cy="252" r="74"/>
+    <circle cx="328" cy="292" r="52"/>
+    <rect x="172" y="282" width="176" height="60" rx="30"/>
+  </g>
+  <g fill="none" stroke="#9AA6B5" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M210 285 H232 V303 H246"/>
+    <path d="M280 303 H304 V269 H316"/>
+  </g>
+  <rect x="176" y="268" width="34" height="34" rx="10" fill="#FF9900"/>
+  <rect x="246" y="286" width="34" height="34" rx="10" fill="#FF9900"/>
+  <polyline points="324,258 340,269 324,280" fill="none" stroke="#FF9900" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,88 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_redshift_bi_warehouse"
+  title: "Redshift Analytical Data Warehouse"
+  description: "Cloud data warehouse pipeline with S3 staging, AWS Glue, Amazon Redshift, Amazon Quick, KMS, and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_redshift_bi_warehouse"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_dw"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+        - id: "vpc_dw"
+          kind: "vpc"
+          label: "Analytics VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "reg_dw"
+        - id: "priv_dw"
+          kind: "private_subnet"
+          label: "DW Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_dw"
+      nodes:
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Staging Zone"
+          parent: "reg_dw"
+        - id: "glue"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:aws-glue", kind: "service", category: "analytics", slug: "aws-glue", asset: "icons/services/analytics/aws-glue.svg" }
+          label: "AWS Glue"
+          subtitle: "Schema & ETL"
+          parent: "reg_dw"
+        - id: "redshift"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-redshift", kind: "service", category: "analytics", slug: "amazon-redshift", asset: "icons/services/analytics/amazon-redshift.svg" }
+          label: "Amazon Redshift"
+          subtitle: "MPP Warehouse"
+          parent: "priv_dw"
+        - id: "quicksight"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:business-applications:amazon-quick", kind: "service", category: "business-applications", slug: "amazon-quick", asset: "icons/services/business-applications/amazon-quick.svg" }
+          label: "Amazon Quick"
+          subtitle: "Executive BI"
+          parent: "reg_dw"
+        - id: "kms"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-key-management-service", kind: "service", category: "security-identity", slug: "aws-key-management-service", asset: "icons/services/security-identity/aws-key-management-service.svg" }
+          label: "AWS KMS"
+          subtitle: "Encryption"
+          parent: "reg_dw"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_dw"
+      edges:
+        - id: "e1"
+          from: "s3"
+          to: "glue"
+          label: "Catalog"
+        - id: "e2"
+          from: "glue"
+          to: "redshift"
+          label: "COPY"
+        - id: "e3"
+          from: "redshift"
+          to: "quicksight"
+          label: "SPICE"
+        - id: "e4"
+          from: "kms"
+          to: "redshift"
+          label: "Encrypt"
+        - id: "e5"
+          from: "redshift"
+          to: "cloudwatch"
+          label: "Cluster Metrics"

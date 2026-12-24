@@ -1,0 +1,87 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_realtime_streaming"
+  title: "AWS Real-Time Streaming"
+  description: "Kinesis Data Streams ingestion with Firehose archive to S3, Lambda stream enrichment, OpenSearch indexing, and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_realtime_streaming"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_stream"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "producers"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Event Producers"
+          kind: "actor"
+        - id: "kinesis"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-kinesis", kind: "service", category: "analytics", slug: "amazon-kinesis", asset: "icons/services/analytics/amazon-kinesis.svg" }
+          label: "Amazon Kinesis"
+          subtitle: "Data Streams"
+          parent: "region_stream"
+        - id: "firehose"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-kinesis-data-firehose", kind: "service", category: "analytics", slug: "amazon-kinesis-data-firehose", asset: "icons/services/analytics/amazon-kinesis-data-firehose.svg" }
+          label: "Kinesis Data Firehose"
+          subtitle: "Delivery Stream"
+          parent: "region_stream"
+        - id: "lambda_enrich"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Stream Enrichment"
+          parent: "region_stream"
+        - id: "s3_archive"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Stream Archive"
+          parent: "region_stream"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch"
+          subtitle: "Search Index"
+          parent: "region_stream"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          subtitle: "Metrics"
+          parent: "region_stream"
+      edges:
+        - id: "e1"
+          from: "producers"
+          to: "kinesis"
+          label: "PutRecords"
+        - id: "e2"
+          from: "kinesis"
+          to: "lambda_enrich"
+          label: "Trigger"
+        - id: "e3"
+          from: "kinesis"
+          to: "firehose"
+          label: "Deliver"
+        - id: "e4"
+          from: "firehose"
+          to: "s3_archive"
+          label: "Dump"
+        - id: "e5"
+          from: "lambda_enrich"
+          to: "opensearch"
+          label: "Index"
+        - id: "e6"
+          from: "lambda_enrich"
+          to: "cloudwatch"
+          label: "Metrics"

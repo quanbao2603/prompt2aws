@@ -1,0 +1,5 @@
+# Permanent hexagonal-architecture boundaries (AGENTS.md §4):
+# - p2a_ports: pure ISP port-trait crate (zero OS/network/runtime deps)
+# - crates/: flat 17-crate workspace layout (crates/p2a-*)
+shallow-module p2a_ports
+wide-directory crates/

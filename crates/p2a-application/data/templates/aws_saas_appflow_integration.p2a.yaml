@@ -1,0 +1,96 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_saas_appflow_integration"
+  title: "SaaS AppFlow & DataSync Integration"
+  description: "Zero-code SaaS ingestion with Amazon AppFlow, AWS DataSync, S3 landing zone, EventBridge, Lambda, and Redshift."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_saas_appflow_integration"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_int"
+          kind: "vpc"
+          label: "Analytics VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "priv_dw"
+          kind: "private_subnet"
+          label: "Redshift Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_int"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "SaaS Applications"
+          kind: "actor"
+        - id: "appflow"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-appflow", kind: "service", category: "application-integration", slug: "amazon-appflow", asset: "icons/services/application-integration/amazon-appflow.svg" }
+          label: "Amazon AppFlow"
+          subtitle: "SaaS Flows"
+          parent: "aws_cloud"
+        - id: "datasync"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:migration-modernization:aws-datasync", kind: "service", category: "migration-modernization", slug: "aws-datasync", asset: "icons/services/migration-modernization/aws-datasync.svg" }
+          label: "AWS DataSync"
+          subtitle: "File Sync"
+          parent: "aws_cloud"
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Landing Zone"
+          parent: "aws_cloud"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          parent: "aws_cloud"
+        - id: "lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Transform"
+          parent: "aws_cloud"
+        - id: "redshift"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-redshift", kind: "service", category: "analytics", slug: "amazon-redshift", asset: "icons/services/analytics/amazon-redshift.svg" }
+          label: "Amazon Redshift"
+          parent: "priv_dw"
+        - id: "kms"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-key-management-service", kind: "service", category: "security-identity", slug: "aws-key-management-service", asset: "icons/services/security-identity/aws-key-management-service.svg" }
+          label: "AWS KMS"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "appflow"
+          label: "CRM/ERP"
+        - id: "e2"
+          from: "appflow"
+          to: "s3"
+          label: "Transfer"
+        - id: "e3"
+          from: "datasync"
+          to: "s3"
+          label: "Sync"
+        - id: "e4"
+          from: "s3"
+          to: "eventbridge"
+          label: "Object Event"
+        - id: "e5"
+          from: "eventbridge"
+          to: "lambda"
+          label: "Trigger"
+        - id: "e6"
+          from: "lambda"
+          to: "redshift"
+          label: "Load"
+        - id: "e7"
+          from: "kms"
+          to: "s3"
+          label: "Encrypt"

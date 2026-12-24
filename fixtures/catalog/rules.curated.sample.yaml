@@ -1,0 +1,45 @@
+schema_version: 1
+
+services:
+  "service:compute:aws-lambda":
+    scope: regional
+    allowed_parent_kinds:
+      - aws_cloud
+      - region
+      - vpc
+      - private_subnet
+      - public_subnet
+      - component_group
+    capabilities:
+      can_discover: true
+      can_render: true
+      can_deploy: true
+      can_destroy: true
+      can_read_logs: true
+      can_price: true
+      supports_local: true
+      requires_approval: true
+    drawio_shape: "mxgraph.aws4.lambda"
+    terraform_resource: "aws_lambda_function"
+
+  "service:storage:amazon-simple-storage-service":
+    scope: regional
+    allowed_parent_kinds:
+      - aws_cloud
+      - region
+      - component_group
+    capabilities:
+      can_discover: true
+      can_render: true
+      can_deploy: true
+      can_destroy: true
+      can_read_logs: false
+      can_price: true
+      supports_local: true
+      requires_approval: true
+    drawio_shape: "mxgraph.aws4.s3"
+    terraform_resource: "aws_s3_bucket"
+
+aliases:
+  lambda: "service:compute:aws-lambda"
+  s3: "service:storage:amazon-simple-storage-service"

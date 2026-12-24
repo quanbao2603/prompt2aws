@@ -1,0 +1,78 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_serverless_api"
+  title: "AWS Serverless API"
+  description: "Managed REST API with Cognito authentication, API Gateway, AWS Lambda compute, DynamoDB storage, and CloudWatch observability."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_serverless_api"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_main"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "API Clients"
+          kind: "actor"
+        - id: "cognito"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-cognito", kind: "service", category: "security-identity", slug: "amazon-cognito", asset: "icons/services/security-identity/amazon-cognito.svg" }
+          label: "Amazon Cognito"
+          subtitle: "User Pool & JWT"
+          parent: "region_main"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          subtitle: "REST API"
+          parent: "region_main"
+        - id: "lambda_api"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "API Handler"
+          parent: "region_main"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Application Table"
+          parent: "region_main"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          subtitle: "Logs & Metrics"
+          parent: "region_main"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+          label: "REST"
+        - id: "e2"
+          from: "apigw"
+          to: "cognito"
+          label: "Auth"
+        - id: "e3"
+          from: "apigw"
+          to: "lambda_api"
+          label: "Invoke"
+        - id: "e4"
+          from: "lambda_api"
+          to: "dynamodb"
+          label: "CRUD"
+        - id: "e5"
+          from: "lambda_api"
+          to: "cloudwatch"
+          label: "Logs"

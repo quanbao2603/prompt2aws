@@ -1,0 +1,319 @@
+//! Cost Optimization pillar rules (`COST-*`).
+
+use std::collections::BTreeMap;
+
+use p2a_schema::Node;
+
+use crate::model::{
+    Confidence, FindingEvidence, FindingSeverity, FindingStatus, RemediationStep, RuleDefinition,
+    WellArchitectedPillar,
+};
+use crate::rules::helpers::{is_nat, rule_def, FindingDraft, SingleElementFinding};
+use crate::rules::{Pillar, ReviewFinding, RuleEvalContext, WellArchitectedRule};
+
+pub use super::cost_bedrock::BedrockTokenBudgetRule;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NatGatewayCountRule;
+
+impl WellArchitectedRule for NatGatewayCountRule {
+    fn id(&self) -> &'static str {
+        "COST-NAT-GATEWAY-COUNT-001"
+    }
+
+    fn pillar(&self) -> Pillar {
+        WellArchitectedPillar::CostOptimization
+    }
+
+    fn definition(&self) -> RuleDefinition {
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Medium,
+            "Review NAT Gateway count and VPC Gateway Endpoints",
+            "Multiple NAT Gateways incur hourly + per-GB processing charges; add S3/DynamoDB VPC Endpoints to reduce egress cost.",
+            false,
+        )
+    }
+
+    fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
+        let nat_nodes: Vec<&Node> = ctx
+            .all_nodes
+            .iter()
+            .filter(|(_, n)| is_nat(n, ctx.catalog))
+            .map(|(_, n)| *n)
+            .collect();
+        if nat_nodes.len() >= 2 {
+            let affected: Vec<String> = nat_nodes.iter().map(|n| n.id.clone()).collect();
+            out.push(
+                FindingDraft {
+                    rule_id: self.id(),
+                    pillar: self.pillar(),
+                    severity: FindingSeverity::Medium,
+                    status: FindingStatus::Open,
+                    affected_ids: affected,
+                    title: format!(
+                        "{} NAT Gateways detected — verify VPC Gateway Endpoints",
+                        nat_nodes.len()
+                    ),
+                    rationale: "NAT Gateways charge hourly + per-GB processed; S3/DynamoDB Gateway Endpoints eliminate NAT processing fees for AWS traffic.".to_string(),
+                    evidence: vec![FindingEvidence {
+                        element_id: nat_nodes[0].id.clone(),
+                        field: "nat_gateway_count".to_string(),
+                        observed: format!("{} NAT Gateways", nat_nodes.len()),
+                        expected: "Pair with free S3/DynamoDB VPC Gateway Endpoints".to_string(),
+                    }],
+                    remediation: vec![RemediationStep {
+                        step: "Add S3 and DynamoDB VPC Gateway Endpoints to bypass NAT Gateway data processing charges.".to_string(),
+                        target_id: None,
+                        iac_hint: Some("aws_vpc_endpoint (vpc_endpoint_type = \"Gateway\")".to_string()),
+                    }],
+                    confidence: Confidence::Medium,
+                }
+                .build(ctx.topology_fingerprint),
+            );
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IdleResourceRule;
+
+impl WellArchitectedRule for IdleResourceRule {
+    fn id(&self) -> &'static str {
+        "COST-IDLE-RESOURCE-001"
+    }
+
+    fn pillar(&self) -> Pillar {
+        WellArchitectedPillar::CostOptimization
+    }
+
+    fn definition(&self) -> RuleDefinition {
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Low,
+            "Disconnected or isolated AWS resources may incur idle cost",
+            "Resources with zero inbound/outbound architecture edges should be verified for active usage.",
+            false,
+        )
+    }
+
+    fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
+        for page in &ctx.canonical.pages {
+            if page.topology.nodes.len() <= 1 {
+                continue;
+            }
+            let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
+            for e in &page.topology.edges {
+                *degree.entry(e.from.as_str()).or_insert(0) += 1;
+                *degree.entry(e.to.as_str()).or_insert(0) += 1;
+            }
+            let isolated: Vec<String> = page
+                .topology
+                .nodes
+                .iter()
+                .filter(|n| degree.get(n.id.as_str()).copied().unwrap_or(0) == 0)
+                .map(|n| n.id.clone())
+                .collect();
+            if !isolated.is_empty() {
+                let evidence = isolated
+                    .iter()
+                    .map(|id| FindingEvidence {
+                        element_id: id.clone(),
+                        field: "topology.edges".to_string(),
+                        observed: "degree = 0".to_string(),
+                        expected: "connected via semantic edge or removed if unused".to_string(),
+                    })
+                    .collect();
+                out.push(
+                    FindingDraft {
+                        rule_id: self.id(),
+                        pillar: self.pillar(),
+                        severity: FindingSeverity::Low,
+                        status: FindingStatus::Open,
+                        title: format!(
+                            "{} isolated node(s) have zero architecture edges",
+                            isolated.len()
+                        ),
+                        affected_ids: isolated,
+                        rationale:
+                            "Unconnected resources may represent idle or orphaned cloud spend."
+                                .to_string(),
+                        evidence,
+                        remediation: vec![RemediationStep {
+                            step: "Connect active services with edges or decommission unused resources."
+                                .to_string(),
+                            target_id: None,
+                            iac_hint: None,
+                        }],
+                        confidence: Confidence::Medium,
+                    }
+                    .build(ctx.topology_fingerprint),
+                );
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BudgetExceededRule;
+
+impl WellArchitectedRule for BudgetExceededRule {
+    fn id(&self) -> &'static str {
+        "COST-BUDGET-EXCEEDED-001"
+    }
+
+    fn pillar(&self) -> Pillar {
+        WellArchitectedPillar::CostOptimization
+    }
+
+    fn definition(&self) -> RuleDefinition {
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::High,
+            "Estimated monthly AWS cost exceeds configured budget ceiling",
+            "Architecture estimated monthly spend exceeds the team's monthly budget guardrail.",
+            true,
+        )
+    }
+
+    fn is_applicable(&self, ctx: &RuleEvalContext<'_>) -> bool {
+        ctx.options.monthly_budget_usd.is_some()
+    }
+
+    fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
+        let Some(budget) = ctx.options.monthly_budget_usd else {
+            return;
+        };
+        if !budget.is_finite() || budget < 0.0 {
+            out.push(
+                SingleElementFinding {
+                    rule_id: self.id(),
+                    pillar: self.pillar(),
+                    severity: FindingSeverity::Unknown,
+                    status: FindingStatus::Unknown,
+                    confidence: Confidence::High,
+                    element_id: &ctx.canonical.meta.id,
+                    title: "Monthly budget guardrail threshold is invalid".to_string(),
+                    rationale:
+                        "Monthly budget threshold must be a finite non-negative USD/month value.",
+                    field: "options.monthly_budget_usd",
+                    observed: format!("{budget}"),
+                    expected: "finite >= 0.0 USD/month",
+                    remediation_step:
+                        "Set a valid finite non-negative monthly_budget_usd threshold.",
+                    iac_hint: None,
+                }
+                .build(ctx.topology_fingerprint),
+            );
+            return;
+        }
+        let Some(est) = ctx
+            .options
+            .estimated_monthly_usd
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        else {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::Unknown,
+                status: FindingStatus::Unknown, confidence: Confidence::Medium,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Monthly cost estimate unavailable to evaluate budget (${budget:.2}/mo)"),
+                rationale: "Unavailable pricing estimate is never treated as $0/mo or compliant with budget ceiling.",
+                field: "pricing.total_monthly_usd_est", observed: "<unavailable>".to_string(),
+                expected: "complete estimate <= configured monthly_budget_usd",
+                remediation_step: "Provide pricing SKUs or run pricing estimation before relying on budget compliance.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
+            return;
+        };
+        if est > budget {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::High,
+                status: FindingStatus::Open, confidence: Confidence::High,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Estimated monthly cost (${est:.2}) exceeds budget (${budget:.2})"),
+                rationale: "Workload cost estimate breaches the configured monthly budget ceiling.",
+                field: "pricing.total_monthly_usd_est", observed: format!("${est:.2}/mo"),
+                expected: "<= configured monthly_budget_usd",
+                remediation_step: "Right-size compute/database tiers, leverage Graviton/Spot, or adjust budget policy.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
+        } else if !ctx.options.unpriced_node_ids.is_empty() {
+            out.push(SingleElementFinding {
+                rule_id: self.id(), pillar: self.pillar(), severity: FindingSeverity::Unknown,
+                status: FindingStatus::Unknown, confidence: Confidence::Medium,
+                element_id: &ctx.canonical.meta.id,
+                title: format!("Partial cost estimate (${est:.2}) cannot confirm budget (${budget:.2}) compliance"),
+                rationale: "Incomplete pricing coverage is never assumed to cost $0/mo; budget compliance remains unknown.",
+                field: "pricing.unpriced_node_ids",
+                observed: format!("${est:.2}/mo partial ({} unpriced)", ctx.options.unpriced_node_ids.len()),
+                expected: "complete estimate <= configured monthly_budget_usd",
+                remediation_step: "Assign pricing SKUs to all unpriced resources to enable complete budget verification.",
+                iac_hint: None,
+            }.build(ctx.topology_fingerprint));
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnknownPricingRule;
+
+impl WellArchitectedRule for UnknownPricingRule {
+    fn id(&self) -> &'static str {
+        "COST-UNKNOWN-PRICING-001"
+    }
+
+    fn pillar(&self) -> Pillar {
+        WellArchitectedPillar::CostOptimization
+    }
+
+    fn definition(&self) -> RuleDefinition {
+        rule_def(
+            self.id(),
+            self.pillar(),
+            FindingSeverity::Unknown,
+            "Some resources have unknown pricing (never assumed as $0)",
+            "Resources missing pricing catalog coverage must be reported as unknown rather than zero cost.",
+            false,
+        )
+    }
+
+    fn evaluate(&self, ctx: &RuleEvalContext<'_>, out: &mut Vec<ReviewFinding>) {
+        if ctx.options.unpriced_node_ids.is_empty() {
+            return;
+        }
+        let mut affected = ctx.options.unpriced_node_ids.clone();
+        affected.sort();
+        affected.dedup();
+        let evidence = affected
+            .iter()
+            .map(|id| FindingEvidence {
+                element_id: id.clone(),
+                field: "pricing.sku".to_string(),
+                observed: "<unpriced>".to_string(),
+                expected: "explicit pricing SKU or online AWS Price List quote".to_string(),
+            })
+            .collect();
+        out.push(
+            FindingDraft {
+                rule_id: self.id(),
+                pillar: self.pillar(),
+                severity: FindingSeverity::Unknown,
+                status: FindingStatus::Unknown,
+                title: format!("{} resource(s) have unknown pricing coverage", affected.len()),
+                affected_ids: affected,
+                rationale: "Unknown pricing is never assumed to be $0/mo; review pricing assumptions explicitly.".to_string(),
+                evidence,
+                remediation: vec![RemediationStep {
+                    step: "Attach node pricing SKU/usage_profile metadata or run online AWS Price List comparison.".to_string(),
+                    target_id: None,
+                    iac_hint: None,
+                }],
+                confidence: Confidence::Medium,
+            }
+            .build(ctx.topology_fingerprint),
+        );
+    }
+}

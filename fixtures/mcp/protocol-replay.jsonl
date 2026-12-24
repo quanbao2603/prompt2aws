@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"claude-desktop-compat","version":"1.0.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"p2a_create_document","arguments":{"document_id":"replay_doc","sample_id":"shorthand_single_page"}}}
+{"jsonrpc":"2.0","id":4,"method":"resources/list"}
+{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"p2a://documents/replay_doc/topology"}}
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999,"reason":"client_cancelled"}}
+{"jsonrpc":"2.0","id":6,"method":"shutdown"}

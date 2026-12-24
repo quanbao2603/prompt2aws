@@ -1,0 +1,113 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_eks_gitops_security"
+  title: "EKS GitOps & DevSecOps Security"
+  description: "Secure GitOps EKS cluster with CodePipeline, CodeBuild, ECR, Inspector scanning, KMS, Secrets Manager, and GuardDuty."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_eks_gitops_security"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_sec"
+          kind: "vpc"
+          label: "GitOps VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "priv_eks"
+          kind: "private_subnet"
+          label: "EKS Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_sec"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Platform Developers"
+          kind: "actor"
+        - id: "codepipeline"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codepipeline", kind: "service", category: "developer-tools", slug: "aws-codepipeline", asset: "icons/services/developer-tools/aws-codepipeline.svg" }
+          label: "AWS CodePipeline"
+          parent: "aws_cloud"
+        - id: "codebuild"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:developer-tools:aws-codebuild", kind: "service", category: "developer-tools", slug: "aws-codebuild", asset: "icons/services/developer-tools/aws-codebuild.svg" }
+          label: "AWS CodeBuild"
+          subtitle: "Build & Sign"
+          parent: "aws_cloud"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          subtitle: "Signed Images"
+          parent: "aws_cloud"
+        - id: "inspector"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-inspector", kind: "service", category: "security-identity", slug: "amazon-inspector", asset: "icons/services/security-identity/amazon-inspector.svg" }
+          label: "Amazon Inspector"
+          subtitle: "Image CVE Scan"
+          parent: "aws_cloud"
+        - id: "eks"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-kubernetes-service", kind: "service", category: "containers", slug: "amazon-elastic-kubernetes-service", asset: "icons/services/containers/amazon-elastic-kubernetes-service.svg" }
+          label: "Amazon EKS"
+          subtitle: "Hardened Cluster"
+          parent: "priv_eks"
+        - id: "secrets"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-secrets-manager", kind: "service", category: "security-identity", slug: "aws-secrets-manager", asset: "icons/services/security-identity/aws-secrets-manager.svg" }
+          label: "AWS Secrets Manager"
+          parent: "aws_cloud"
+        - id: "kms"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-key-management-service", kind: "service", category: "security-identity", slug: "aws-key-management-service", asset: "icons/services/security-identity/aws-key-management-service.svg" }
+          label: "AWS KMS"
+          parent: "aws_cloud"
+        - id: "guardduty"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-guardduty", kind: "service", category: "security-identity", slug: "amazon-guardduty", asset: "icons/services/security-identity/amazon-guardduty.svg" }
+          label: "Amazon GuardDuty"
+          subtitle: "Runtime Threat"
+          parent: "aws_cloud"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "codepipeline"
+          label: "Commit"
+        - id: "e2"
+          from: "codepipeline"
+          to: "codebuild"
+          label: "Build"
+        - id: "e3"
+          from: "codebuild"
+          to: "ecr"
+          label: "Push"
+        - id: "e4"
+          from: "ecr"
+          to: "inspector"
+          label: "Scan"
+        - id: "e5"
+          from: "codepipeline"
+          to: "eks"
+          label: "GitOps Sync"
+        - id: "e6"
+          from: "eks"
+          to: "secrets"
+          label: "Fetch"
+        - id: "e7"
+          from: "kms"
+          to: "secrets"
+          label: "Encrypt"
+        - id: "e8"
+          from: "guardduty"
+          to: "cloudwatch"
+          label: "Findings"
+        - id: "e9"
+          from: "eks"
+          to: "cloudwatch"
+          label: "Logs"

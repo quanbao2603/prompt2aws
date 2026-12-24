@@ -1,0 +1,96 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_scheduled_cron_jobs"
+  title: "EventBridge Scheduled Cron Jobs"
+  description: "Serverless batch scheduler with EventBridge rules, Step Functions, Lambda ETL steps, S3, DynamoDB, SNS, and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_scheduled_cron_jobs"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_cron"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          subtitle: "Cron Scheduler"
+          parent: "reg_cron"
+        - id: "step_functions"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:aws-step-functions", kind: "service", category: "application-integration", slug: "aws-step-functions", asset: "icons/services/application-integration/aws-step-functions.svg" }
+          label: "AWS Step Functions"
+          subtitle: "Batch Workflow"
+          parent: "reg_cron"
+        - id: "lambda_extract"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Extract Stage"
+          parent: "reg_cron"
+        - id: "s3_export"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Export Bucket"
+          parent: "reg_cron"
+        - id: "lambda_load"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Load Stage"
+          parent: "reg_cron"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Task State"
+          parent: "reg_cron"
+        - id: "sns_alerts"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Ops Alerts"
+          parent: "reg_cron"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_cron"
+      edges:
+        - id: "e1"
+          from: "eventbridge"
+          to: "step_functions"
+          label: "Cron"
+        - id: "e2"
+          from: "step_functions"
+          to: "lambda_extract"
+          label: "Extract"
+        - id: "e3"
+          from: "lambda_extract"
+          to: "s3_export"
+          label: "Write"
+        - id: "e4"
+          from: "step_functions"
+          to: "lambda_load"
+          label: "Load"
+        - id: "e5"
+          from: "lambda_load"
+          to: "dynamodb"
+          label: "Update"
+        - id: "e6"
+          from: "step_functions"
+          to: "sns_alerts"
+          label: "Report"
+        - id: "e7"
+          from: "lambda_load"
+          to: "cloudwatch"
+          label: "Logs"

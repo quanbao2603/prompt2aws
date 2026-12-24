@@ -1,0 +1,34 @@
+PackageIdentifier: prompt2aws.prompt2aws
+PackageVersion: 0.1.0
+PackageName: prompt2aws
+Publisher: prompt2aws
+License: MIT
+ShortDescription: Local-first, AWS-first semantic architecture CLI, Web Canvas server, and MCP server
+PackageUrl: https://github.com/quanbao2603/prompt2aws
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: prompt2aws-x86_64-pc-windows-msvc\prompt2aws.exe
+        PortableCommandAlias: prompt2aws
+      - RelativeFilePath: prompt2aws-x86_64-pc-windows-msvc\prompt2aws-server.exe
+        PortableCommandAlias: prompt2aws-server
+      - RelativeFilePath: prompt2aws-x86_64-pc-windows-msvc\prompt2aws-mcp.exe
+        PortableCommandAlias: prompt2aws-mcp
+    InstallerUrl: https://github.com/quanbao2603/prompt2aws/releases/download/v0.1.0/prompt2aws-x86_64-pc-windows-msvc.zip
+    InstallerSha256: REPLACE_WITH_X86_64_PC_WINDOWS_MSVC_SHA256
+  - Architecture: arm64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: prompt2aws-aarch64-pc-windows-msvc\prompt2aws.exe
+        PortableCommandAlias: prompt2aws
+      - RelativeFilePath: prompt2aws-aarch64-pc-windows-msvc\prompt2aws-server.exe
+        PortableCommandAlias: prompt2aws-server
+      - RelativeFilePath: prompt2aws-aarch64-pc-windows-msvc\prompt2aws-mcp.exe
+        PortableCommandAlias: prompt2aws-mcp
+    InstallerUrl: https://github.com/quanbao2603/prompt2aws/releases/download/v0.1.0/prompt2aws-aarch64-pc-windows-msvc.zip
+    InstallerSha256: REPLACE_WITH_AARCH64_PC_WINDOWS_MSVC_SHA256
+ManifestType: singleton
+ManifestVersion: 1.6.0

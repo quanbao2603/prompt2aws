@@ -1,0 +1,99 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_step_functions_saga"
+  title: "Serverless Saga Orchestrator"
+  description: "API Gateway + Step Functions distributed transaction saga with Lambda steps, DynamoDB state, SQS DLQ, and SNS notifications."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_step_functions_saga"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_saga"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Checkout Clients"
+          kind: "actor"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "region_saga"
+        - id: "step_fn"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:aws-step-functions", kind: "service", category: "application-integration", slug: "aws-step-functions", asset: "icons/services/application-integration/aws-step-functions.svg" }
+          label: "AWS Step Functions"
+          subtitle: "Saga State Machine"
+          parent: "region_saga"
+        - id: "lambda_reserve"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Reserve Inventory"
+          parent: "region_saga"
+        - id: "lambda_charge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Charge Payment"
+          parent: "region_saga"
+        - id: "ddb_state"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Saga State Table"
+          parent: "region_saga"
+        - id: "sqs_dlq"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Compensation DLQ"
+          parent: "region_saga"
+        - id: "sns_notify"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Status Events"
+          parent: "region_saga"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+          label: "POST /order"
+        - id: "e2"
+          from: "apigw"
+          to: "step_fn"
+          label: "Start"
+        - id: "e3"
+          from: "step_fn"
+          to: "lambda_reserve"
+          label: "Step 1"
+        - id: "e4"
+          from: "step_fn"
+          to: "lambda_charge"
+          label: "Step 2"
+        - id: "e5"
+          from: "lambda_reserve"
+          to: "ddb_state"
+          label: "Lock"
+        - id: "e6"
+          from: "lambda_charge"
+          to: "ddb_state"
+          label: "Commit"
+        - id: "e7"
+          from: "step_fn"
+          to: "sqs_dlq"
+          label: "Retry/Fail"
+        - id: "e8"
+          from: "step_fn"
+          to: "sns_notify"
+          label: "Notify"

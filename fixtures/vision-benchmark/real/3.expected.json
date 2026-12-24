@@ -1,0 +1,30 @@
+{
+  "id": "03-iot-twinmaker-car",
+  "description": "AWS IoT TwinMaker Electric Car Telemetry pipeline with IoT SiteWise, IoT Core, Lambda, Timestream, IoT TwinMaker, S3, and Managed Grafana.",
+  "ground_truth": {
+    "case_id": "03-iot-twinmaker-car",
+    "containers": [],
+    "nodes": [
+      { "id": "n1", "slug": "external", "label": "Simulated Electric Car Data", "kind": "external_system", "aliases": ["Simulated Car", "Car", "Electric Car"] },
+      { "id": "n2", "slug": "aws-iot-sitewise", "label": "AWS IoT SiteWise", "aliases": ["IoT SiteWise"] },
+      { "id": "n3", "slug": "aws-iot-core", "label": "AWS IoT Core", "aliases": ["IoT Core"] },
+      { "id": "n4", "slug": "aws-lambda", "label": "AWS Lambda", "subtitle": "Write Maintenance data to Timestream", "aliases": ["Write Maintenance data to Timestream", "Lambda"] },
+      { "id": "n5", "slug": "amazon-timestream", "label": "Amazon Timestream", "aliases": ["Timestream"] },
+      { "id": "n6", "slug": "aws-lambda", "label": "AWS Lambda", "subtitle": "Custom Connector to Timestream", "aliases": ["Custom Connector to Timestream", "Lambda"] },
+      { "id": "n7", "slug": "aws-iot-twinmaker", "label": "AWS IoT TwinMaker", "aliases": ["IoT TwinMaker"] },
+      { "id": "n8", "slug": "amazon-simple-storage-service", "label": "Amazon S3", "aliases": ["S3"] },
+      { "id": "n9", "slug": "amazon-managed-grafana", "label": "Amazon Managed Service for Grafana", "aliases": ["Amazon Managed Grafana", "Managed Grafana", "Grafana"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Simulated Electric Car Data", "target_label_or_slug": "AWS IoT SiteWise", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "AWS IoT SiteWise", "target_label_or_slug": "AWS IoT Core", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n4", "source_label_or_slug": "AWS IoT Core", "target_label_or_slug": "Write Maintenance data to Timestream", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n5", "source_label_or_slug": "Write Maintenance data to Timestream", "target_label_or_slug": "Amazon Timestream", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n6", "source_label_or_slug": "Amazon Timestream", "target_label_or_slug": "Custom Connector to Timestream", "bidirectional": false },
+      { "source_id": "n6", "target_id": "n7", "source_label_or_slug": "Custom Connector to Timestream", "target_label_or_slug": "AWS IoT TwinMaker", "bidirectional": true },
+      { "source_id": "n2", "target_id": "n7", "source_label_or_slug": "AWS IoT SiteWise", "target_label_or_slug": "AWS IoT TwinMaker", "bidirectional": false },
+      { "source_id": "n7", "target_id": "n8", "source_label_or_slug": "AWS IoT TwinMaker", "target_label_or_slug": "Amazon S3", "bidirectional": true },
+      { "source_id": "n7", "target_id": "n9", "source_label_or_slug": "AWS IoT TwinMaker", "target_label_or_slug": "Amazon Managed Service for Grafana", "bidirectional": true }
+    ]
+  }
+}

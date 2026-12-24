@@ -1,0 +1,79 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_iot_telemetry"
+  title: "AWS IoT Telemetry Platform"
+  description: "IoT Core device ingestion with Lambda processing, Timestream time-series DB, S3 archive, Managed Grafana, and SNS alerting."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_iot_telemetry"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_iot"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "iot_core"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:internet-of-things:aws-iot-core", kind: "service", category: "internet-of-things", slug: "aws-iot-core", asset: "icons/services/internet-of-things/aws-iot-core.svg" }
+          label: "AWS IoT Core"
+          subtitle: "MQTT Device Gateway"
+          parent: "region_iot"
+        - id: "lambda_ingest"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Telemetry Rules"
+          parent: "region_iot"
+        - id: "timestream"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-timestream", kind: "service", category: "databases", slug: "amazon-timestream", asset: "icons/services/databases/amazon-timestream.svg" }
+          label: "Amazon Timestream"
+          subtitle: "Time-Series Store"
+          parent: "region_iot"
+        - id: "s3_telemetry"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Telemetry Archive"
+          parent: "region_iot"
+        - id: "grafana"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-managed-grafana", kind: "service", category: "management-tools", slug: "amazon-managed-grafana", asset: "icons/services/management-tools/amazon-managed-grafana.svg" }
+          label: "Amazon Managed Grafana"
+          subtitle: "Operations Dashboard"
+          parent: "region_iot"
+        - id: "sns_alerts"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Alert Topic"
+          parent: "region_iot"
+      edges:
+        - id: "e1"
+          from: "iot_core"
+          to: "lambda_ingest"
+          label: "MQTT Rule"
+        - id: "e2"
+          from: "lambda_ingest"
+          to: "timestream"
+          label: "Write Series"
+        - id: "e3"
+          from: "lambda_ingest"
+          to: "s3_telemetry"
+          label: "Store Raw"
+        - id: "e4"
+          from: "timestream"
+          to: "grafana"
+          label: "Query"
+        - id: "e5"
+          from: "lambda_ingest"
+          to: "sns_alerts"
+          label: "Alert"

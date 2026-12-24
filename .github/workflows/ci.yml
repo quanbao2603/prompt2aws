@@ -1,0 +1,149 @@
+name: prompt2aws CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-workspace:
+    name: Rust Workspace & Architecture Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Architecture Gates 3.0 — Hexagonal, security & boundary gates (11/11)
+        shell: pwsh
+        run: ./scripts/check-architecture-gates.ps1
+      - name: PowerShell contract & release-manifest checks
+        shell: pwsh
+        run: |
+          ./scripts/tests/check-architecture-gates.tests.ps1
+          ./scripts/tests/generate-release-manifest.tests.ps1
+          ./scripts/tests/verify-aws-sandbox-readonly.contract.ps1
+          ./scripts/generate-release-manifest.ps1 -CheckOnly
+      - name: Pure-core no-default-features isolation check
+        run: |
+          cargo check -p p2a-export --no-default-features
+          cargo check -p p2a-catalog --no-default-features
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Workspace tests (all features + ECA CLI/MCP/Server)
+        run: cargo test --workspace --all-features
+      - name: Feature matrix check (aws-live CLI + mcp-http Server)
+        run: |
+          cargo check -p prompt2aws-cli --features aws-live
+          cargo check -p prompt2aws-server --features aws-live,mcp-http
+
+  security-gates:
+    name: Security & License Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: License, ban & source policy check (cargo-deny)
+        run: cargo deny check
+      - name: Vulnerability audit (cargo-audit)
+        run: |
+          rm -rf ~/.cargo/advisory-db
+          cargo audit
+
+  frontend-web:
+    name: Frontend Web Canvas, embed-web & Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/web/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend/web
+        run: npm ci
+      - name: TypeScript typecheck
+        working-directory: frontend/web
+        run: npm run typecheck
+      - name: Frontend static lint
+        working-directory: frontend/web
+        run: npm run lint
+      - name: Unit & component tests
+        working-directory: frontend/web
+        run: npm test
+      - name: Production bundle build & gzip budget gate
+        working-directory: frontend/web
+        run: npm run build
+      - name: Verify single-binary embed-web + aws-live + mcp-http features compile with built dist/
+        run: cargo check -p prompt2aws-server --features embed-web,aws-live,mcp-http
+      - name: Build prompt2aws-server (with aws-live,mcp-http) and prompt2aws-mcp for browser E2E
+        run: |
+          cargo build -p prompt2aws-server --features aws-live,mcp-http
+          cargo build -p prompt2aws-mcp
+      - name: Install Playwright Chromium & run browser E2E (Canvas + Findings + Drift + WLP)
+        working-directory: frontend/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
+  windows-cross-check:
+    name: Windows MSVC Cross-Check (CLI + MCP + Adapters)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Windows MSVC test suite & PowerShell contract tests
+        shell: pwsh
+        run: |
+          cargo test -p prompt2aws-cli -p prompt2aws-mcp -p p2a-adapters --all-features
+          Get-ChildItem -Path scripts/tests -Filter *.ps1 | Sort-Object Name | ForEach-Object {
+            & $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+  deslop-please:
+    name: Anti-Slop Architecture Guard (deslop-please 0.3.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, verify checksum, and install pinned deslop-please v0.3.0
+        run: |
+          curl -fsSL -o deslop-please.tar.gz \
+            https://github.com/deterministic-machines/deslop-please/releases/download/v0.3.0/deslop-please-x86_64-unknown-linux-musl-v0.3.0.tar.gz
+          echo "e14473cc75c707dbfb277cecebc336ba88de27412dfc534da69b24513ac98676  deslop-please.tar.gz" | sha256sum -c -
+          tar -xzf deslop-please.tar.gz
+          chmod +x deslop-please
+          ./deslop-please --version
+      - name: Run deslop-please on Rust (all-features) with 2-entry hexagonal allowlist
+        run: ./deslop-please --allow .deslop-please.allow --all-features
+      - name: Run deslop-please on Rust (windows-gnu target, all-features)
+        run: ./deslop-please --allow .deslop-please.allow --target x86_64-pc-windows-gnu --all-features
+      - name: Run deslop-please on Rust (default features)
+        run: ./deslop-please --allow .deslop-please.allow
+      - name: Run deslop-please on TypeScript frontend (zero allowlist)
+        working-directory: frontend/web
+        run: ../../deslop-please --lang ts

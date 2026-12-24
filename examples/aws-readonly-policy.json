@@ -1,0 +1,63 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Prompt2AwsReadOnlyDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeInstances",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeInternetGateways",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeTargetHealth",
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "s3:ListAllMyBuckets",
+        "lambda:ListFunctions",
+        "lambda:ListEventSourceMappings",
+        "ecs:ListClusters",
+        "ecs:ListServices",
+        "ecs:DescribeServices",
+        "dynamodb:ListTables",
+        "sqs:ListQueues",
+        "sns:ListTopics",
+        "cloudfront:ListDistributions",
+        "apigateway:GET",
+        "cognito-idp:ListUserPools",
+        "events:ListEventBuses",
+        "states:ListStateMachines",
+        "appsync:ListGraphqlApis",
+        "eks:ListClusters",
+        "elasticache:DescribeCacheClusters",
+        "route53:ListHostedZones",
+        "wafv2:ListWebACLs",
+        "kms:ListKeys",
+        "secretsmanager:ListSecrets",
+        "elasticfilesystem:DescribeFileSystems",
+        "ecr:DescribeRepositories",
+        "es:ListDomainNames"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Prompt2AwsReadOnlyLogsAndPricing",
+      "Effect": "Allow",
+      "Action": [
+        "logs:FilterLogEvents",
+        "pricing:GetProducts"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "Prompt2AwsOptionalPreflightIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

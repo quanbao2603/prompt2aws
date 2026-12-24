@@ -1,0 +1,24 @@
+{
+  "id": "15-minimal-serverless-api",
+  "description": "Minimal Serverless API preflight ping case: Users -> S3, API Gateway -> Lambda -> DynamoDB, and IAM -> Lambda.",
+  "ground_truth": {
+    "case_id": "15-minimal-serverless-api",
+    "containers": [
+      { "id": "c1", "kind": "aws_cloud", "label": "AWS Cloud", "aliases": ["AWS"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "users", "label": "Users", "kind": "actor", "aliases": ["User"] },
+      { "id": "n2", "slug": "amazon-simple-storage-service", "label": "Amazon Simple Storage Service", "aliases": ["Amazon S3", "S3"] },
+      { "id": "n3", "slug": "aws-identity-and-access-management", "label": "AWS Identity and Access Management", "aliases": ["IAM", "AWS IAM"] },
+      { "id": "n4", "slug": "amazon-api-gateway", "label": "Amazon API Gateway", "aliases": ["API Gateway"] },
+      { "id": "n5", "slug": "aws-lambda", "label": "AWS Lambda", "aliases": ["Lambda"] },
+      { "id": "n6", "slug": "amazon-dynamodb", "label": "Amazon DynamoDB", "aliases": ["DynamoDB"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Users", "target_label_or_slug": "Amazon Simple Storage Service", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n5", "source_label_or_slug": "Amazon API Gateway", "target_label_or_slug": "AWS Lambda", "bidirectional": false },
+      { "source_id": "n3", "target_id": "n5", "source_label_or_slug": "AWS Identity and Access Management", "target_label_or_slug": "AWS Lambda", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n6", "source_label_or_slug": "AWS Lambda", "target_label_or_slug": "Amazon DynamoDB", "bidirectional": false }
+    ]
+  }
+}

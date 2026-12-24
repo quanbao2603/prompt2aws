@@ -1,0 +1,94 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_ses_email_notifications"
+  title: "SES Email Notification Service"
+  description: "Asynchronous transactional email delivery service with API Gateway, SQS, Lambda, Amazon SES, SNS, and DynamoDB."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_ses_email_notifications"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_mail"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Application Callers"
+          kind: "actor"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "reg_mail"
+        - id: "sqs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Mail Queue"
+          parent: "reg_mail"
+        - id: "lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Template Renderer"
+          parent: "reg_mail"
+        - id: "ses"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:business-applications:amazon-simple-email-service", kind: "service", category: "business-applications", slug: "amazon-simple-email-service", asset: "icons/services/business-applications/amazon-simple-email-service.svg" }
+          label: "Amazon SES"
+          subtitle: "Email Delivery"
+          parent: "reg_mail"
+        - id: "sns"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Bounce Alerts"
+          parent: "reg_mail"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Delivery Log"
+          parent: "reg_mail"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_mail"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+          label: "POST /send"
+        - id: "e2"
+          from: "apigw"
+          to: "sqs"
+          label: "Enqueue"
+        - id: "e3"
+          from: "sqs"
+          to: "lambda"
+          label: "Poll"
+        - id: "e4"
+          from: "lambda"
+          to: "ses"
+          label: "SendEmail"
+        - id: "e5"
+          from: "lambda"
+          to: "sns"
+          label: "Notify"
+        - id: "e6"
+          from: "lambda"
+          to: "dynamodb"
+          label: "Audit"
+        - id: "e7"
+          from: "lambda"
+          to: "cloudwatch"
+          label: "Logs"

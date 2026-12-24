@@ -1,0 +1,105 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_msk_kafka_analytics"
+  title: "Amazon MSK Kafka Stream Analytics"
+  description: "Event streaming analytics using Amazon MSK, Firehose archive to S3, Lambda enrichment, OpenSearch, and Redshift."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_msk_kafka_analytics"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_kafka"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+        - id: "vpc_kafka"
+          kind: "vpc"
+          label: "Streaming VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "reg_kafka"
+        - id: "priv_dw"
+          kind: "private_subnet"
+          label: "DW Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_kafka"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Event Producers"
+          kind: "actor"
+        - id: "msk"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-msk", kind: "service", category: "analytics", slug: "amazon-msk", asset: "icons/services/analytics/amazon-msk.svg" }
+          label: "Amazon MSK"
+          subtitle: "Kafka Cluster"
+          parent: "reg_kafka"
+        - id: "lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Stream Enricher"
+          parent: "reg_kafka"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch"
+          subtitle: "Live Search"
+          parent: "reg_kafka"
+        - id: "firehose"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-kinesis-data-firehose", kind: "service", category: "analytics", slug: "amazon-kinesis-data-firehose", asset: "icons/services/analytics/amazon-kinesis-data-firehose.svg" }
+          label: "Kinesis Firehose"
+          subtitle: "Cold Archive"
+          parent: "reg_kafka"
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Raw Lake"
+          parent: "reg_kafka"
+        - id: "redshift"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-redshift", kind: "service", category: "analytics", slug: "amazon-redshift", asset: "icons/services/analytics/amazon-redshift.svg" }
+          label: "Amazon Redshift"
+          subtitle: "Analytics DW"
+          parent: "priv_dw"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_kafka"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "msk"
+          label: "Produce"
+        - id: "e2"
+          from: "msk"
+          to: "lambda"
+          label: "Consume"
+        - id: "e3"
+          from: "lambda"
+          to: "opensearch"
+          label: "Index"
+        - id: "e4"
+          from: "msk"
+          to: "firehose"
+          label: "Deliver"
+        - id: "e5"
+          from: "firehose"
+          to: "s3"
+          label: "Store"
+        - id: "e6"
+          from: "s3"
+          to: "redshift"
+          label: "COPY"
+        - id: "e7"
+          from: "msk"
+          to: "cloudwatch"
+          label: "Metrics"

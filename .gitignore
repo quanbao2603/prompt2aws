@@ -1,0 +1,80 @@
+# ==============================================================================
+# prompt2aws — Repository Ignore Rules
+# ==============================================================================
+
+# Internal planning documents, research notes & agent rulebooks (local-only)
+/documents/
+/.agents/
+/.claude/
+/.cursor/
+/.codex/
+/.windsurf/
+/CLAUDE.md
+/AGENTS.md
+
+# Local third-party reference checkouts & scratch workspaces
+/references/
+/References/
+/scratch/
+/tmp/
+
+# Local static-analysis binaries, archives & intermediate IR (.deslop-please.allow stays tracked for CI)
+/deslop-please
+/deslop-please.exe
+deslop-please*.tar.gz
+deslop-please*.zip
+*.ir.jsonl
+
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local secrets, environment & runtime caches (never commit)
+.env
+.env.*
+*.env
+*.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.sqlite
+*.sqlite.*
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.pem
+*.key
+.prompt2aws/
+**/.prompt2aws/
+
+# Local raw Vision benchmark images (third-party diagrams; never push raw images)
+fixtures/vision-benchmark/images/
+
+# Frontend dependencies, caches & build outputs
+node_modules/
+frontend/*/dist/
+frontend/*/pkg/
+frontend/*/.vite/
+frontend/web/playwright-report/
+frontend/web/test-results/
+frontend/web/blob-report/
+frontend/web/coverage/
+
+# Local verification, release staging & log artifacts (never commit logs/secrets)
+/artifacts/
+/release-artifacts/
+*.log
+npm-debug.log*
+
+# OS & IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

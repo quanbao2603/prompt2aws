@@ -1,0 +1,93 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_secops_hub_compliance"
+  title: "SecOps Security Hub & Chatbot Compliance"
+  description: "Centralized cloud security operations aggregating GuardDuty, Inspector, Macie, and AWS Config into Security Hub, EventBridge, and Chatbot."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_secops_hub_compliance"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_sec"
+          kind: "region"
+          label: "Security Audit (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "guardduty"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-guardduty", kind: "service", category: "security-identity", slug: "amazon-guardduty", asset: "icons/services/security-identity/amazon-guardduty.svg" }
+          label: "Amazon GuardDuty"
+          parent: "reg_sec"
+        - id: "inspector"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-inspector", kind: "service", category: "security-identity", slug: "amazon-inspector", asset: "icons/services/security-identity/amazon-inspector.svg" }
+          label: "Amazon Inspector"
+          parent: "reg_sec"
+        - id: "macie"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-macie", kind: "service", category: "security-identity", slug: "amazon-macie", asset: "icons/services/security-identity/amazon-macie.svg" }
+          label: "Amazon Macie"
+          parent: "reg_sec"
+        - id: "aws_config"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:aws-config", kind: "service", category: "management-tools", slug: "aws-config", asset: "icons/services/management-tools/aws-config.svg" }
+          label: "AWS Config"
+          parent: "reg_sec"
+        - id: "security_hub"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-security-hub", kind: "service", category: "security-identity", slug: "aws-security-hub", asset: "icons/services/security-identity/aws-security-hub.svg" }
+          label: "AWS Security Hub"
+          subtitle: "Findings Aggregator"
+          parent: "reg_sec"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          subtitle: "Severity Rules"
+          parent: "reg_sec"
+        - id: "chatbot"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:business-applications:aws-chatbot", kind: "service", category: "business-applications", slug: "aws-chatbot", asset: "icons/services/business-applications/aws-chatbot.svg" }
+          label: "AWS Chatbot"
+          subtitle: "Slack & Teams"
+          parent: "reg_sec"
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Findings Archive"
+          parent: "reg_sec"
+      edges:
+        - id: "e1"
+          from: "guardduty"
+          to: "security_hub"
+          label: "Findings"
+        - id: "e2"
+          from: "inspector"
+          to: "security_hub"
+          label: "Vulns"
+        - id: "e3"
+          from: "macie"
+          to: "security_hub"
+          label: "PII"
+        - id: "e4"
+          from: "aws_config"
+          to: "security_hub"
+          label: "Rules"
+        - id: "e5"
+          from: "security_hub"
+          to: "eventbridge"
+          label: "Route"
+        - id: "e6"
+          from: "eventbridge"
+          to: "chatbot"
+          label: "Alert"
+        - id: "e7"
+          from: "security_hub"
+          to: "s3"
+          label: "Export"

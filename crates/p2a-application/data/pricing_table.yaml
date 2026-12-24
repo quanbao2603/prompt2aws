@@ -1,0 +1,1069 @@
+schema_version: 2
+publication_date: "2026-12-01"
+offer_code: "aws-public-bulk-pricing"
+source_url: "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json"
+default_region_multiplier: 1.05
+
+region_multipliers:
+  us-east-1: 1.0
+  us-east-2: 1.0
+  us-west-2: 1.0
+  us-west-1: 1.05
+  eu-west-1: 1.08
+  eu-central-1: 1.08
+  eu-west-2: 1.08
+  ap-southeast-1: 1.12
+  ap-northeast-1: 1.12
+  ap-southeast-2: 1.12
+  ap-south-1: 1.03
+
+code_only_aliases:
+  amazon-virtual-private-cloud: AmazonVPC
+  vpc: AmazonVPC
+  amazonvpc: AmazonVPC
+
+services:
+  - id: s3
+    aws_service_code: AmazonS3
+    default_sku: s3-standard
+    patterns: ["simple-storage-service"]
+    exact_aliases: ["s3", "amazon-simple-storage-service", "amazons3"]
+    min_usd: 1.5
+    est_usd: 12.0
+    max_usd: 60.0
+    assumption: "500 GB S3 Standard + requests"
+  - id: lambda
+    aws_service_code: AWSLambda
+    default_sku: lambda
+    patterns: ["lambda"]
+    exact_aliases: ["aws-lambda", "lambda", "awslambda"]
+    min_usd: 0.0
+    est_usd: 8.5
+    max_usd: 45.0
+    assumption: "5M requests @ 512 MB / 200 ms"
+  - id: fargate
+    aws_service_code: AmazonECS
+    default_sku: fargate-1vcpu-2gb
+    patterns: ["fargate"]
+    exact_aliases: ["aws-fargate", "fargate"]
+    min_usd: 18.0
+    est_usd: 42.0
+    max_usd: 140.0
+    assumption: "1 vCPU / 2 GB RAM continuous"
+  - id: ecs
+    aws_service_code: AmazonECS
+    default_sku: ecs-control-plane
+    patterns: ["elastic-container-service"]
+    exact_aliases: ["ecs", "amazon-elastic-container-service", "amazonecs"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "ECS control plane free (compute billed separately)"
+  - id: eks
+    aws_service_code: AmazonEKS
+    default_sku: eks-control-plane
+    patterns: ["elastic-kubernetes-service"]
+    exact_aliases: ["eks", "amazon-elastic-kubernetes-service", "amazoneks"]
+    min_usd: 72.0
+    est_usd: 73.0
+    max_usd: 75.0
+    assumption: "EKS control plane $0.10/hr"
+  - id: ec2
+    aws_service_code: AmazonEC2
+    default_sku: t3.medium
+    patterns: ["ec2"]
+    exact_aliases: ["amazon-ec2", "ec2", "amazon-ec2-auto-scaling", "amazonec2"]
+    min_usd: 15.0
+    est_usd: 35.0
+    max_usd: 140.0
+    assumption: "t3.medium On-Demand 730h"
+  - id: rds
+    aws_service_code: AmazonRDS
+    default_sku: db.t4g.medium
+    patterns: ["rds", "aurora"]
+    exact_aliases: ["amazon-rds", "rds", "amazon-aurora", "aurora", "amazonrds"]
+    min_usd: 28.0
+    est_usd: 95.0
+    max_usd: 320.0
+    assumption: "db.t4g.medium Single/Multi-AZ + 50 GB"
+  - id: neptune
+    aws_service_code: AmazonNeptune
+    default_sku: db.t4g.medium-neptune
+    patterns: ["neptune"]
+    exact_aliases: ["amazon-neptune", "neptune", "amazonneptune"]
+    min_usd: 65.0
+    est_usd: 180.0
+    max_usd: 520.0
+    assumption: "db.t4g.medium Neptune cluster + storage"
+  - id: opensearch
+    aws_service_code: AmazonES
+    default_sku: t3.medium.search
+    patterns: ["opensearch"]
+    exact_aliases: ["amazon-opensearch-service", "opensearch", "amazones"]
+    min_usd: 45.0
+    est_usd: 130.0
+    max_usd: 420.0
+    assumption: "t3.medium.search + EBS"
+  - id: dynamodb
+    aws_service_code: AmazonDynamoDB
+    default_sku: dynamodb-ondemand
+    patterns: ["dynamodb"]
+    exact_aliases: ["amazon-dynamodb", "dynamodb", "amazondynamodb"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 90.0
+    assumption: "On-demand RCU/WCU + 25 GB"
+  - id: cloudfront
+    aws_service_code: AmazonCloudFront
+    default_sku: cloudfront-250gb
+    patterns: ["cloudfront"]
+    exact_aliases: ["amazon-cloudfront", "cloudfront", "amazoncloudfront"]
+    min_usd: 2.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "250 GB egress + HTTPS requests"
+  - id: waf
+    aws_service_code: awswaf
+    default_sku: waf-web-acl
+    patterns: ["waf"]
+    exact_aliases: ["aws-waf", "waf", "awswaf"]
+    min_usd: 5.0
+    est_usd: 12.0
+    max_usd: 35.0
+    assumption: "1 Web ACL + managed rule groups"
+  - id: appsync
+    aws_service_code: AWSAppSync
+    default_sku: appsync-graphql-4m
+    patterns: ["appsync"]
+    exact_aliases: ["aws-appsync", "appsync", "awsappsync"]
+    min_usd: 4.0
+    est_usd: 16.0
+    max_usd: 60.0
+    assumption: "4M GraphQL operations"
+  - id: cognito
+    aws_service_code: AmazonCognito
+    default_sku: cognito-mau-baseline
+    patterns: ["cognito"]
+    exact_aliases: ["amazon-cognito", "cognito", "amazoncognito"]
+    min_usd: 0.0
+    est_usd: 5.0
+    max_usd: 50.0
+    assumption: "Free tier up to 50k MAU"
+  - id: amplify
+    aws_service_code: AWSAmplify
+    default_sku: amplify-hosting
+    patterns: ["amplify"]
+    exact_aliases: ["aws-amplify", "amplify", "awsamplify"]
+    min_usd: 0.0
+    est_usd: 10.0
+    max_usd: 35.0
+    assumption: "Build minutes + hosting transfer"
+  - id: athena
+    aws_service_code: AmazonAthena
+    default_sku: athena-3tb-scan
+    patterns: ["athena"]
+    exact_aliases: ["amazon-athena", "athena", "amazonathena"]
+    min_usd: 2.0
+    est_usd: 15.0
+    max_usd: 75.0
+    assumption: "3 TB scanned per month"
+  - id: api-gateway
+    aws_service_code: AmazonApiGateway
+    default_sku: apigw-4m-calls
+    patterns: ["api-gateway"]
+    exact_aliases: ["amazon-api-gateway", "api-gateway", "apigateway", "amazonapigateway"]
+    min_usd: 3.5
+    est_usd: 14.0
+    max_usd: 70.0
+    assumption: "4M HTTP/REST API calls"
+  - id: sqs
+    aws_service_code: AWSQueueService
+    default_sku: sqs-10m-requests
+    patterns: ["simple-queue-service"]
+    exact_aliases: ["sqs", "amazon-simple-queue-service", "amazonsqs"]
+    min_usd: 0.0
+    est_usd: 4.0
+    max_usd: 25.0
+    assumption: "10M SQS requests"
+  - id: sns
+    aws_service_code: AmazonSNS
+    default_sku: sns-5m-publishes
+    patterns: ["simple-notification-service"]
+    exact_aliases: ["sns", "amazon-simple-notification-service", "amazonsns"]
+    min_usd: 0.0
+    est_usd: 3.0
+    max_usd: 18.0
+    assumption: "5M SNS publishes"
+  - id: elasticache
+    aws_service_code: AmazonElastiCache
+    default_sku: cache.t4g.medium
+    patterns: ["elasticache"]
+    exact_aliases: ["amazon-elasticache", "elasticache", "amazonelasticache"]
+    min_usd: 15.0
+    est_usd: 48.0
+    max_usd: 160.0
+    assumption: "cache.t4g.medium 730h"
+  - id: nat-gateway
+    aws_service_code: AmazonVPC
+    default_sku: nat-gateway
+    patterns: ["nat-gateway"]
+    exact_aliases: ["nat-gateway", "amazon-vpc-nat-gateway"]
+    min_usd: 32.0
+    est_usd: 45.0
+    max_usd: 120.0
+    assumption: "1 NAT Gateway + data processing"
+  - id: elb
+    aws_service_code: AWSELB
+    default_sku: alb
+    patterns: ["load-balancing", "alb", "nlb"]
+    exact_aliases: ["elastic-load-balancing", "elb", "alb", "nlb", "load-balancing", "awselb"]
+    min_usd: 18.0
+    est_usd: 28.0
+    max_usd: 75.0
+    assumption: "1 ALB/NLB + LCU baseline"
+  - id: ecr
+    aws_service_code: AmazonECR
+    default_sku: ecr-50gb
+    patterns: ["elastic-container-registry"]
+    exact_aliases: ["ecr", "amazon-elastic-container-registry", "amazonecr"]
+    min_usd: 1.0
+    est_usd: 5.0
+    max_usd: 20.0
+    assumption: "50 GB container image storage"
+  - id: codebuild
+    aws_service_code: CodeBuild
+    default_sku: codebuild-1500m
+    patterns: ["codebuild"]
+    exact_aliases: ["aws-codebuild", "codebuild"]
+    min_usd: 0.0
+    est_usd: 8.0
+    max_usd: 35.0
+    assumption: "1,500 build minutes"
+  - id: config
+    aws_service_code: AWSConfig
+    default_sku: aws-config-rules
+    patterns: ["config"]
+    exact_aliases: ["aws-config", "config", "awsconfig"]
+    min_usd: 3.0
+    est_usd: 15.0
+    max_usd: 55.0
+    assumption: "Configuration items & rules"
+  - id: cloudwatch
+    aws_service_code: AmazonCloudWatch
+    default_sku: cloudwatch-logs-metrics
+    patterns: ["cloudwatch"]
+    exact_aliases: ["amazon-cloudwatch", "cloudwatch", "amazoncloudwatch"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 80.0
+    assumption: "Logs ingestion + custom metrics"
+  - id: kms
+    aws_service_code: awskms
+    default_sku: kms-cmk
+    patterns: ["kms"]
+    exact_aliases: ["aws-key-management-service", "kms", "awskms"]
+    min_usd: 1.0
+    est_usd: 3.0
+    max_usd: 10.0
+    assumption: "Customer managed KMS key"
+  - id: bedrock
+    aws_service_code: AmazonBedrock
+    default_sku: bedrock-on-demand
+    patterns: ["bedrock"]
+    exact_aliases: ["amazon-bedrock", "bedrock", "amazonbedrock"]
+    min_usd: 5.0
+    est_usd: 45.0
+    max_usd: 250.0
+    assumption: "Bedrock On-Demand model inference baseline"
+  - id: eventbridge
+    aws_service_code: AWSEvents
+    default_sku: eventbridge-default
+    patterns: ["eventbridge", "awsevents"]
+    exact_aliases: ["amazon-eventbridge", "eventbridge", "awsevents"]
+    min_usd: 0.0
+    est_usd: 2.5
+    max_usd: 20.0
+    assumption: "2.5M EventBridge custom events + rules"
+  - id: step-functions
+    aws_service_code: AWSStepFunctions
+    default_sku: step-functions-standard
+    patterns: ["step-functions", "stepfunctions"]
+    exact_aliases: ["aws-step-functions", "step-functions", "stepfunctions", "awsstepfunctions"]
+    min_usd: 0.0
+    est_usd: 12.5
+    max_usd: 60.0
+    assumption: "500k Step Functions state transitions"
+  - id: secrets-manager
+    aws_service_code: AWSSecretsManager
+    default_sku: secrets-manager-secret
+    patterns: ["secrets-manager", "secretsmanager"]
+    exact_aliases: ["aws-secrets-manager", "secrets-manager", "secretsmanager", "awssecretsmanager"]
+    min_usd: 0.4
+    est_usd: 2.0
+    max_usd: 10.0
+    assumption: "5 Secrets Manager secrets + API calls"
+  - id: route-53
+    aws_service_code: AmazonRoute53
+    default_sku: route53-hosted-zone
+    patterns: ["route-53", "route53"]
+    exact_aliases: ["amazon-route-53", "route-53", "route53", "amazonroute53"]
+    min_usd: 0.5
+    est_usd: 2.5
+    max_usd: 15.0
+    assumption: "Route 53 hosted zone + 5M DNS queries"
+  - id: firehose
+    aws_service_code: AmazonKinesisFirehose
+    default_sku: firehose-delivery-stream
+    patterns: ["firehose"]
+    exact_aliases: ["amazon-kinesis-data-firehose", "firehose", "amazonkinesisfirehose"]
+    min_usd: 11.0
+    est_usd: 32.0
+    max_usd: 120.0
+    assumption: "Kinesis On-Demand / 2 shards + PUT payload"
+  - id: kinesis
+    aws_service_code: AmazonKinesis
+    default_sku: kinesis-shard
+    patterns: ["kinesis"]
+    exact_aliases: ["amazon-kinesis", "kinesis", "amazonkinesis"]
+    min_usd: 11.0
+    est_usd: 32.0
+    max_usd: 120.0
+    assumption: "Kinesis On-Demand / 2 shards + PUT payload"
+  - id: glue
+    aws_service_code: AWSGlue
+    default_sku: glue-dpu
+    patterns: ["glue"]
+    exact_aliases: ["aws-glue", "glue", "awsglue"]
+    min_usd: 5.0
+    est_usd: 44.0
+    max_usd: 180.0
+    assumption: "100 DPU-hours Glue ETL + Data Catalog"
+  - id: redshift
+    aws_service_code: AmazonRedshift
+    default_sku: redshift-ra3.xlplus
+    patterns: ["redshift"]
+    exact_aliases: ["amazon-redshift", "redshift", "amazonredshift"]
+    min_usd: 180.0
+    est_usd: 360.0
+    max_usd: 1086.0
+    assumption: "Redshift ra3.xlplus / serverless baseline"
+  - id: efs
+    aws_service_code: AmazonEFS
+    default_sku: efs-standard
+    patterns: ["efs", "elastic-file-system"]
+    exact_aliases: ["amazon-efs", "efs", "amazonefs"]
+    min_usd: 3.0
+    est_usd: 30.0
+    max_usd: 150.0
+    assumption: "100 GB EFS Standard elastic storage"
+  - id: sagemaker
+    aws_service_code: AmazonSageMaker
+    default_sku: ml.m5.large
+    patterns: ["sagemaker"]
+    exact_aliases: ["amazon-sagemaker", "sagemaker", "amazonsagemaker"]
+    min_usd: 40.0
+    est_usd: 115.0
+    max_usd: 480.0
+    assumption: "SageMaker ml.m5.large endpoint 730h"
+  - id: documentdb
+    aws_service_code: AmazonDocDB
+    default_sku: db.t4g.medium-docdb
+    patterns: ["documentdb"]
+    exact_aliases: ["amazon-documentdb", "documentdb", "amazondocdb"]
+    min_usd: 55.0
+    est_usd: 195.0
+    max_usd: 560.0
+    assumption: "DocumentDB cluster instance + 100 GB storage"
+  - id: backup
+    aws_service_code: AWSBackup
+    default_sku: aws-backup-warm-500gb
+    patterns: ["aws-backup", "backup-vault"]
+    exact_aliases: ["aws-backup", "backup", "awsbackup", "backup-vault"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 110.0
+    assumption: "500 GB warm backup vault storage + cross-region copy"
+  - id: dms
+    aws_service_code: AWSDatabaseMigrationService
+    default_sku: dms.t3.medium
+    patterns: ["database-migration-service", "data-migration-service"]
+    exact_aliases: ["aws-database-migration-service", "dms", "awsdatabasemigrationservice", "database-migration-service", "data-migration-service"]
+    min_usd: 35.0
+    est_usd: 82.0
+    max_usd: 290.0
+    assumption: "DMS dms.t3.medium replication instance 730h"
+  - id: transfer-family
+    aws_service_code: AWSTransfer
+    default_sku: transfer-family-sftp
+    patterns: ["transfer-family"]
+    exact_aliases: ["aws-transfer-family", "transfer-family", "awstransfer", "sftp"]
+    min_usd: 100.0
+    est_usd: 220.0
+    max_usd: 350.0
+    assumption: "AWS Transfer Family SFTP endpoint 730h + data transfer"
+  - id: ses
+    aws_service_code: AmazonSES
+    default_sku: ses-100k-emails
+    patterns: ["simple-email-service"]
+    exact_aliases: ["amazon-simple-email-service", "ses", "amazonses", "simple-email-service"]
+    min_usd: 0.0
+    est_usd: 10.0
+    max_usd: 50.0
+    assumption: "100k outbound emails + dedicated IP baseline"
+  - id: iot-core
+    aws_service_code: AWSIoT
+    default_sku: iot-core-5m-messages
+    patterns: ["iot-core"]
+    exact_aliases: ["aws-iot-core", "iot-core", "awsiot", "aws-iot"]
+    min_usd: 2.0
+    est_usd: 14.0
+    max_usd: 75.0
+    assumption: "5M IoT Core messages + rules engine + shadow"
+  - id: guardduty
+    aws_service_code: AmazonGuardDuty
+    default_sku: guardduty-events-baseline
+    patterns: ["guardduty"]
+    exact_aliases: ["amazon-guardduty", "guardduty", "amazonguardduty"]
+    min_usd: 5.0
+    est_usd: 28.0
+    max_usd: 140.0
+    assumption: "GuardDuty CloudTrail + VPC Flow + DNS log analysis"
+  - id: timestream
+    aws_service_code: AmazonTimestream
+    default_sku: timestream-time-series
+    patterns: ["timestream"]
+    exact_aliases: ["amazon-timestream", "timestream", "amazontimestream"]
+    min_usd: 12.0
+    est_usd: 55.0
+    max_usd: 220.0
+    assumption: "Timestream memory + magnetic store + queries"
+  - id: datasync
+    aws_service_code: AWSDataSync
+    default_sku: datasync-1tb
+    patterns: ["datasync"]
+    exact_aliases: ["aws-datasync", "datasync", "awsdatasync"]
+    min_usd: 5.0
+    est_usd: 15.0
+    max_usd: 80.0
+    assumption: "1 TB transferred via AWS DataSync ($0.0125/GB)"
+  - id: cloudtrail
+    aws_service_code: AWSCloudTrail
+    default_sku: cloudtrail-data-events
+    patterns: ["cloudtrail"]
+    exact_aliases: ["aws-cloudtrail", "cloudtrail", "awscloudtrail"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 95.0
+    assumption: "CloudTrail Insights + S3/Lambda data events"
+  - id: aws-security-hub
+    aws_service_code: AWSSecurityHub
+    default_sku: aws-security-hub-baseline
+    patterns: ["security-hub"]
+    exact_aliases: ["aws-security-hub", "security-hub"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "Security Hub FSBP checks + finding ingestion baseline"
+  - id: aws-well-architected-tool
+    aws_service_code: AWSWellArchitected
+    default_sku: aws-well-architected-free
+    patterns: ["well-architected"]
+    exact_aliases: ["aws-well-architected-tool", "well-architected-tool", "well-architected"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "AWS Well-Architected Tool has no direct charge"
+  - id: amazon-cloudwatch-alarm
+    aws_service_code: AmazonCloudWatch
+    default_sku: cloudwatch-alarm-free
+    patterns: ["cloudwatch-alarm"]
+    exact_aliases: ["amazon-cloudwatch-alarm", "cloudwatch-alarm"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Standard CloudWatch alarms (10 free/month base)"
+  - id: amazon-bedrock-guardrails
+    aws_service_code: AmazonBedrock
+    default_sku: bedrock-guardrails-baseline
+    patterns: ["bedrock-guardrails"]
+    exact_aliases: ["amazon-bedrock-guardrails", "bedrock-guardrails"]
+    min_usd: 2.0
+    est_usd: 20.0
+    max_usd: 100.0
+    assumption: "Bedrock Guardrails text units + automated reasoning baseline"
+  - id: aws-ssm-parameter-store-advanced
+    aws_service_code: AWSSecretsManager
+    default_sku: ssm-advanced-param
+    patterns: ["parameter-store-advanced"]
+    exact_aliases: ["aws-ssm-parameter-store-advanced", "ssm-parameter-store-advanced"]
+    min_usd: 2.0
+    est_usd: 6.0
+    max_usd: 20.0
+    assumption: "Advanced SSM parameters $0.05/param-month"
+  - id: aws-identity-and-access-management
+    aws_service_code: AWSIAM
+    default_sku: iam-free
+    patterns: ["identity-and-access-management"]
+    exact_aliases: ["aws-identity-and-access-management", "iam", "awsiam"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "IAM users, roles, policies and MFA are free"
+  - id: aws-systems-manager
+    aws_service_code: AWSEC2
+    default_sku: ssm-parameter-store-standard
+    patterns: ["systems-manager"]
+    exact_aliases: ["aws-systems-manager", "ssm", "ssm-parameter-store"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "SSM Parameter Store Standard parameters are free"
+  - id: amazon-virtual-private-cloud
+    aws_service_code: AmazonVPC
+    default_sku: vpc-free
+    patterns: ["virtual-private-cloud"]
+    exact_aliases: ["amazon-virtual-private-cloud", "vpc"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "VPC, subnets, route tables and base networking are free"
+  - id: internet-gateway
+    aws_service_code: AmazonVPC
+    default_sku: internet-gateway-free
+    patterns: ["internet-gateway"]
+    exact_aliases: ["internet-gateway", "igw"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Internet Gateway attachment is free"
+  - id: vpc-gateway-endpoint
+    aws_service_code: AmazonVPC
+    default_sku: vpc-gateway-endpoint-free
+    patterns: ["vpc-gateway-endpoint"]
+    exact_aliases: ["vpc-gateway-endpoint", "gateway-endpoint"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "VPC Gateway Endpoints (S3/DynamoDB) are free"
+  - id: security-group
+    aws_service_code: AmazonVPC
+    default_sku: security-group-free
+    patterns: ["security-group"]
+    exact_aliases: ["security-group", "sg"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Security Groups are free"
+  - id: aws-certificate-manager
+    aws_service_code: AWSCertificateManager
+    default_sku: acm-public-free
+    patterns: ["certificate-manager"]
+    exact_aliases: ["aws-certificate-manager", "acm"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "ACM public SSL/TLS certificates are free"
+  - id: aws-cloudformation
+    aws_service_code: AWSCloudFormation
+    default_sku: cloudformation-free
+    patterns: ["cloudformation"]
+    exact_aliases: ["aws-cloudformation", "cloudformation", "cfn"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "CloudFormation stacks are free (AWS resources billed separately)"
+  - id: aws-organizations
+    aws_service_code: AWSOrganizations
+    default_sku: organizations-free
+    patterns: ["organizations"]
+    exact_aliases: ["aws-organizations", "organizations"]
+    billing_model: "free"
+    billing_unit: "Free"
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "AWS Organizations is free"
+
+skus:
+  - aliases: ["t3.micro"]
+    min_usd: 6.5
+    est_usd: 7.6
+    max_usd: 9.5
+    assumption: "EC2 t3.micro On-Demand 730h"
+  - aliases: ["t3.small"]
+    min_usd: 13.0
+    est_usd: 15.2
+    max_usd: 19.0
+    assumption: "EC2 t3.small On-Demand 730h"
+  - aliases: ["t3.medium"]
+    min_usd: 25.0
+    est_usd: 30.4
+    max_usd: 38.0
+    assumption: "EC2 t3.medium On-Demand 730h"
+  - aliases: ["t3.large"]
+    min_usd: 50.0
+    est_usd: 60.8
+    max_usd: 76.0
+    assumption: "EC2 t3.large On-Demand 730h"
+  - aliases: ["t4g.nano"]
+    min_usd: 2.2
+    est_usd: 3.1
+    max_usd: 4.2
+    assumption: "EC2 t4g.nano Graviton2 On-Demand 730h"
+  - aliases: ["t4g.micro"]
+    min_usd: 4.8
+    est_usd: 6.1
+    max_usd: 7.6
+    assumption: "EC2 t4g.micro Graviton2 On-Demand 730h"
+  - aliases: ["t4g.small"]
+    min_usd: 9.6
+    est_usd: 12.3
+    max_usd: 15.2
+    assumption: "EC2 t4g.small Graviton2 On-Demand 730h"
+  - aliases: ["t4g.medium"]
+    min_usd: 19.0
+    est_usd: 24.5
+    max_usd: 30.4
+    assumption: "EC2 t4g.medium Graviton2 On-Demand 730h"
+  - aliases: ["t4g.large"]
+    min_usd: 39.0
+    est_usd: 49.1
+    max_usd: 60.8
+    assumption: "EC2 t4g.large Graviton2 On-Demand 730h"
+  - aliases: ["m6i.large"]
+    min_usd: 60.0
+    est_usd: 70.1
+    max_usd: 88.0
+    assumption: "EC2 m6i.large On-Demand 730h"
+  - aliases: ["m6i.xlarge"]
+    min_usd: 120.0
+    est_usd: 140.2
+    max_usd: 175.0
+    assumption: "EC2 m6i.xlarge On-Demand 730h"
+  - aliases: ["m7g.medium"]
+    min_usd: 24.0
+    est_usd: 29.8
+    max_usd: 37.0
+    assumption: "EC2 m7g.medium Graviton3 On-Demand 730h"
+  - aliases: ["m7g.large"]
+    min_usd: 48.0
+    est_usd: 59.6
+    max_usd: 74.0
+    assumption: "EC2 m7g.large Graviton3 On-Demand 730h"
+  - aliases: ["m7g.xlarge"]
+    min_usd: 96.0
+    est_usd: 119.1
+    max_usd: 148.0
+    assumption: "EC2 m7g.xlarge Graviton3 On-Demand 730h"
+  - aliases: ["c6i.large"]
+    min_usd: 52.0
+    est_usd: 62.1
+    max_usd: 78.0
+    assumption: "EC2 c6i.large On-Demand 730h"
+  - aliases: ["c7g.large"]
+    min_usd: 42.0
+    est_usd: 52.9
+    max_usd: 66.0
+    assumption: "EC2 c7g.large Graviton3 On-Demand 730h"
+  - aliases: ["c7g.xlarge"]
+    min_usd: 84.0
+    est_usd: 105.9
+    max_usd: 132.0
+    assumption: "EC2 c7g.xlarge Graviton3 On-Demand 730h"
+  - aliases: ["r7g.large"]
+    min_usd: 62.0
+    est_usd: 78.3
+    max_usd: 98.0
+    assumption: "EC2 r7g.large Graviton3 On-Demand 730h"
+  - aliases: ["g4dn.xlarge"]
+    min_usd: 320.0
+    est_usd: 383.98
+    max_usd: 480.0
+    assumption: "EC2 g4dn.xlarge T4 GPU On-Demand 730h"
+  - aliases: ["g5.xlarge"]
+    min_usd: 600.0
+    est_usd: 734.4
+    max_usd: 920.0
+    assumption: "EC2 g5.xlarge A10G GPU On-Demand 730h"
+  - aliases: ["g5.2xlarge"]
+    min_usd: 730.0
+    est_usd: 884.76
+    max_usd: 1100.0
+    assumption: "EC2 g5.2xlarge A10G GPU On-Demand 730h"
+  - aliases: ["p4d.24xlarge"]
+    min_usd: 19000.0
+    est_usd: 23923.8
+    max_usd: 29000.0
+    assumption: "EC2 p4d.24xlarge 8x A100 GPU On-Demand 730h"
+  - aliases: ["db.t4g.micro"]
+    min_usd: 10.0
+    est_usd: 12.4
+    max_usd: 18.0
+    assumption: "RDS db.t4g.micro Single-AZ 730h"
+  - aliases: ["db.t4g.small"]
+    min_usd: 20.0
+    est_usd: 24.8
+    max_usd: 35.0
+    assumption: "RDS db.t4g.small Single-AZ 730h"
+  - aliases: ["db.t4g.medium"]
+    min_usd: 42.0
+    est_usd: 49.6
+    max_usd: 98.0
+    assumption: "RDS db.t4g.medium 730h + storage"
+  - aliases: ["db.t4g.large"]
+    min_usd: 84.0
+    est_usd: 99.3
+    max_usd: 198.0
+    assumption: "RDS db.t4g.large 730h + storage"
+  - aliases: ["db.m7g.large"]
+    min_usd: 105.0
+    est_usd: 131.4
+    max_usd: 260.0
+    assumption: "RDS db.m7g.large Graviton3 730h + storage"
+  - aliases: ["db.r6g.large"]
+    min_usd: 140.0
+    est_usd: 175.2
+    max_usd: 340.0
+    assumption: "RDS db.r6g.large 730h + storage"
+  - aliases: ["db.r6g.xlarge"]
+    min_usd: 280.0
+    est_usd: 350.4
+    max_usd: 680.0
+    assumption: "RDS db.r6g.xlarge 730h + storage"
+  - aliases: ["db.r7g.large"]
+    min_usd: 145.0
+    est_usd: 178.1
+    max_usd: 355.0
+    assumption: "RDS db.r7g.large Graviton3 730h + storage"
+  - aliases: ["cache.t4g.micro"]
+    min_usd: 10.0
+    est_usd: 11.7
+    max_usd: 16.0
+    assumption: "ElastiCache cache.t4g.micro 730h"
+  - aliases: ["cache.t4g.medium"]
+    min_usd: 36.0
+    est_usd: 46.7
+    max_usd: 65.0
+    assumption: "ElastiCache cache.t4g.medium 730h"
+  - aliases: ["cache.r6g.large"]
+    min_usd: 115.0
+    est_usd: 138.0
+    max_usd: 190.0
+    assumption: "ElastiCache cache.r6g.large 730h"
+  - aliases: ["nat-gateway", "nat"]
+    min_usd: 32.85
+    est_usd: 45.0
+    max_usd: 120.0
+    assumption: "NAT Gateway + data processing"
+  - aliases: ["alb", "nlb", "load-balancer"]
+    min_usd: 16.4
+    est_usd: 28.0
+    max_usd: 75.0
+    assumption: "ALB/NLB + LCU baseline"
+  - aliases: ["lambda", "lambda-512mb"]
+    min_usd: 0.0
+    est_usd: 8.5
+    max_usd: 45.0
+    assumption: "5M requests @ 512 MB / 200 ms"
+  - aliases: ["lambda-128mb"]
+    min_usd: 0.0
+    est_usd: 2.5
+    max_usd: 15.0
+    assumption: "5M requests @ 128 MB / 200 ms"
+  - aliases: ["lambda-1024mb"]
+    min_usd: 0.0
+    est_usd: 17.0
+    max_usd: 90.0
+    assumption: "5M requests @ 1024 MB / 200 ms"
+  - aliases: ["s3-standard", "s3"]
+    min_usd: 1.5
+    est_usd: 12.0
+    max_usd: 60.0
+    assumption: "500 GB S3 Standard + requests"
+  - aliases: ["s3-ia"]
+    min_usd: 0.8
+    est_usd: 6.8
+    max_usd: 35.0
+    assumption: "500 GB S3 Standard-IA + retrievals"
+  - aliases: ["s3-glacier"]
+    min_usd: 0.3
+    est_usd: 2.2
+    max_usd: 12.0
+    assumption: "500 GB S3 Glacier Instant/Flexible"
+  - aliases: ["dynamodb-ondemand"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 90.0
+    assumption: "DynamoDB On-Demand RCU/WCU"
+  - aliases: ["dynamodb-provisioned"]
+    min_usd: 5.0
+    est_usd: 14.0
+    max_usd: 60.0
+    assumption: "DynamoDB Provisioned capacity"
+  - aliases: ["t3.medium.search"]
+    min_usd: 45.0
+    est_usd: 54.0
+    max_usd: 120.0
+    assumption: "OpenSearch t3.medium.search + EBS"
+  - aliases: ["m6g.large.search"]
+    min_usd: 85.0
+    est_usd: 102.0
+    max_usd: 220.0
+    assumption: "OpenSearch m6g.large.search + EBS"
+  - aliases: ["bedrock-on-demand"]
+    min_usd: 5.0
+    est_usd: 45.0
+    max_usd: 250.0
+    assumption: "Bedrock On-Demand model inference"
+  - aliases: ["bedrock-provisioned"]
+    min_usd: 1200.0
+    est_usd: 3600.0
+    max_usd: 8500.0
+    assumption: "Bedrock Provisioned Throughput 1 MU"
+  - aliases: ["eventbridge-default"]
+    min_usd: 0.0
+    est_usd: 2.5
+    max_usd: 20.0
+    assumption: "EventBridge custom events + rules"
+  - aliases: ["step-functions-standard"]
+    min_usd: 0.0
+    est_usd: 12.5
+    max_usd: 60.0
+    assumption: "Step Functions Standard transitions"
+  - aliases: ["step-functions-express"]
+    min_usd: 0.0
+    est_usd: 4.5
+    max_usd: 25.0
+    assumption: "Step Functions Express workflows"
+  - aliases: ["secrets-manager-secret"]
+    min_usd: 0.4
+    est_usd: 2.0
+    max_usd: 10.0
+    assumption: "Secrets Manager secrets + API calls"
+  - aliases: ["route53-hosted-zone"]
+    min_usd: 0.5
+    est_usd: 2.5
+    max_usd: 15.0
+    assumption: "Route 53 hosted zone + DNS queries"
+  - aliases: ["kinesis-shard"]
+    min_usd: 11.0
+    est_usd: 16.0
+    max_usd: 45.0
+    assumption: "Kinesis Data Streams 1 provisioned shard"
+  - aliases: ["firehose-delivery-stream"]
+    min_usd: 11.0
+    est_usd: 32.0
+    max_usd: 120.0
+    assumption: "Kinesis Data Firehose delivery stream baseline"
+  - aliases: ["glue-dpu"]
+    min_usd: 5.0
+    est_usd: 44.0
+    max_usd: 180.0
+    assumption: "AWS Glue ETL DPU-hours"
+  - aliases: ["redshift-ra3.xlplus"]
+    min_usd: 600.0
+    est_usd: 792.78
+    max_usd: 1200.0
+    assumption: "Redshift ra3.xlplus node 730h"
+  - aliases: ["efs-standard"]
+    min_usd: 3.0
+    est_usd: 30.0
+    max_usd: 150.0
+    assumption: "EFS Standard 100 GB elastic storage"
+  - aliases: ["efs-ia"]
+    min_usd: 1.2
+    est_usd: 8.0
+    max_usd: 40.0
+    assumption: "EFS Infrequent Access 100 GB"
+  - aliases: ["ml.m5.large"]
+    min_usd: 68.0
+    est_usd: 83.95
+    max_usd: 110.0
+    assumption: "SageMaker ml.m5.large endpoint 730h"
+  - aliases: ["ml.g5.xlarge"]
+    min_usd: 720.0
+    est_usd: 883.3
+    max_usd: 1100.0
+    assumption: "SageMaker ml.g5.xlarge GPU endpoint 730h"
+  - aliases: ["fargate-1vcpu-2gb"]
+    min_usd: 18.0
+    est_usd: 42.0
+    max_usd: 140.0
+    assumption: "Fargate 1 vCPU / 2 GB RAM continuous"
+  - aliases: ["ecs-control-plane"]
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "ECS control plane free (compute billed separately)"
+  - aliases: ["eks-control-plane"]
+    min_usd: 72.0
+    est_usd: 73.0
+    max_usd: 75.0
+    assumption: "EKS control plane $0.10/hr"
+  - aliases: ["db.t4g.medium-neptune"]
+    min_usd: 65.0
+    est_usd: 180.0
+    max_usd: 520.0
+    assumption: "db.t4g.medium Neptune cluster + storage"
+  - aliases: ["cloudfront-250gb"]
+    min_usd: 2.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "250 GB egress + HTTPS requests"
+  - aliases: ["waf-web-acl"]
+    min_usd: 5.0
+    est_usd: 12.0
+    max_usd: 35.0
+    assumption: "1 Web ACL + managed rule groups"
+  - aliases: ["appsync-graphql-4m"]
+    min_usd: 4.0
+    est_usd: 16.0
+    max_usd: 60.0
+    assumption: "4M GraphQL operations"
+  - aliases: ["cognito-mau-baseline"]
+    min_usd: 0.0
+    est_usd: 5.0
+    max_usd: 50.0
+    assumption: "Free tier up to 50k MAU"
+  - aliases: ["amplify-hosting"]
+    min_usd: 0.0
+    est_usd: 10.0
+    max_usd: 35.0
+    assumption: "Build minutes + hosting transfer"
+  - aliases: ["athena-3tb-scan"]
+    min_usd: 2.0
+    est_usd: 15.0
+    max_usd: 75.0
+    assumption: "3 TB scanned per month"
+  - aliases: ["apigw-4m-calls"]
+    min_usd: 3.5
+    est_usd: 14.0
+    max_usd: 70.0
+    assumption: "4M HTTP/REST API calls"
+  - aliases: ["sqs-10m-requests"]
+    min_usd: 0.0
+    est_usd: 4.0
+    max_usd: 25.0
+    assumption: "10M SQS requests"
+  - aliases: ["sns-5m-publishes"]
+    min_usd: 0.0
+    est_usd: 3.0
+    max_usd: 18.0
+    assumption: "5M SNS publishes"
+  - aliases: ["ecr-50gb"]
+    min_usd: 1.0
+    est_usd: 5.0
+    max_usd: 20.0
+    assumption: "50 GB container image storage"
+  - aliases: ["codebuild-1500m"]
+    min_usd: 0.0
+    est_usd: 8.0
+    max_usd: 35.0
+    assumption: "1,500 build minutes"
+  - aliases: ["aws-config-rules"]
+    min_usd: 3.0
+    est_usd: 15.0
+    max_usd: 55.0
+    assumption: "Configuration items & rules"
+  - aliases: ["cloudwatch-logs-metrics"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 80.0
+    assumption: "Logs ingestion + custom metrics"
+  - aliases: ["kms-cmk"]
+    min_usd: 1.0
+    est_usd: 3.0
+    max_usd: 10.0
+    assumption: "Customer managed KMS key"
+  - aliases: ["db.t4g.medium-docdb"]
+    min_usd: 55.0
+    est_usd: 195.0
+    max_usd: 560.0
+    assumption: "DocumentDB cluster instance + 100 GB storage"
+  - aliases: ["aws-backup-warm-500gb"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 110.0
+    assumption: "500 GB warm backup vault storage + cross-region copy"
+  - aliases: ["dms.t3.medium"]
+    min_usd: 35.0
+    est_usd: 82.0
+    max_usd: 290.0
+    assumption: "DMS dms.t3.medium replication instance 730h"
+  - aliases: ["transfer-family-sftp"]
+    min_usd: 100.0
+    est_usd: 220.0
+    max_usd: 350.0
+    assumption: "AWS Transfer Family SFTP endpoint 730h + data transfer"
+  - aliases: ["ses-100k-emails"]
+    min_usd: 0.0
+    est_usd: 10.0
+    max_usd: 50.0
+    assumption: "100k outbound emails + dedicated IP baseline"
+  - aliases: ["iot-core-5m-messages"]
+    min_usd: 2.0
+    est_usd: 14.0
+    max_usd: 75.0
+    assumption: "5M IoT Core messages + rules engine + shadow"
+  - aliases: ["guardduty-events-baseline"]
+    min_usd: 5.0
+    est_usd: 28.0
+    max_usd: 140.0
+    assumption: "GuardDuty CloudTrail + VPC Flow + DNS log analysis"
+  - aliases: ["timestream-time-series"]
+    min_usd: 12.0
+    est_usd: 55.0
+    max_usd: 220.0
+    assumption: "Timestream memory + magnetic store + queries"
+  - aliases: ["datasync-1tb"]
+    min_usd: 5.0
+    est_usd: 15.0
+    max_usd: 80.0
+    assumption: "1 TB transferred via AWS DataSync ($0.0125/GB)"
+  - aliases: ["cloudtrail-data-events"]
+    min_usd: 2.0
+    est_usd: 18.0
+    max_usd: 95.0
+    assumption: "CloudTrail Insights + S3/Lambda data events"
+  - aliases: ["iam-free", "ssm-parameter-store-standard", "vpc-free", "internet-gateway-free", "vpc-gateway-endpoint-free", "security-group-free", "acm-public-free", "cloudformation-free", "organizations-free", "aws-well-architected-free", "cloudwatch-alarm-free"]
+    min_usd: 0.0
+    est_usd: 0.0
+    max_usd: 0.0
+    assumption: "Free AWS service (no direct charge)"
+  - aliases: ["aws-security-hub-baseline"]
+    min_usd: 5.0
+    est_usd: 25.0
+    max_usd: 120.0
+    assumption: "Security Hub FSBP checks + finding ingestion baseline"
+  - aliases: ["bedrock-guardrails-baseline"]
+    min_usd: 2.0
+    est_usd: 20.0
+    max_usd: 100.0
+    assumption: "Bedrock Guardrails text units + automated reasoning baseline"
+  - aliases: ["ssm-advanced-param"]
+    min_usd: 2.0
+    est_usd: 6.0
+    max_usd: 20.0
+    assumption: "Advanced SSM parameters $0.05/param-month"

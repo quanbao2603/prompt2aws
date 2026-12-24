@@ -1,0 +1,97 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_digital_twin_iot"
+  title: "IoT Digital Twin & Generative Insights"
+  description: "Industrial digital twin platform with IoT Core, SiteWise, TwinMaker, Timestream, Bedrock insights, Grafana, S3, and SNS."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_digital_twin_iot"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_twin"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "iot_core"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:internet-of-things:aws-iot-core", kind: "service", category: "internet-of-things", slug: "aws-iot-core", asset: "icons/services/internet-of-things/aws-iot-core.svg" }
+          label: "AWS IoT Core"
+          subtitle: "Device Telemetry"
+          parent: "reg_twin"
+        - id: "iot_sitewise"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:internet-of-things:aws-iot-sitewise", kind: "service", category: "internet-of-things", slug: "aws-iot-sitewise", asset: "icons/services/internet-of-things/aws-iot-sitewise.svg" }
+          label: "AWS IoT SiteWise"
+          subtitle: "Industrial Models"
+          parent: "reg_twin"
+        - id: "timestream"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-timestream", kind: "service", category: "databases", slug: "amazon-timestream", asset: "icons/services/databases/amazon-timestream.svg" }
+          label: "Amazon Timestream"
+          subtitle: "Time Series"
+          parent: "reg_twin"
+        - id: "s3"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Historian Archive"
+          parent: "reg_twin"
+        - id: "iot_twinmaker"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:internet-of-things:aws-iot-twinmaker", kind: "service", category: "internet-of-things", slug: "aws-iot-twinmaker", asset: "icons/services/internet-of-things/aws-iot-twinmaker.svg" }
+          label: "AWS IoT TwinMaker"
+          subtitle: "3D Digital Twin"
+          parent: "reg_twin"
+        - id: "bedrock"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:artificial-intelligence:amazon-bedrock", kind: "service", category: "artificial-intelligence", slug: "amazon-bedrock", asset: "icons/services/artificial-intelligence/amazon-bedrock.svg" }
+          label: "Amazon Bedrock"
+          subtitle: "AI Anomaly Summary"
+          parent: "reg_twin"
+        - id: "grafana"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-managed-grafana", kind: "service", category: "management-tools", slug: "amazon-managed-grafana", asset: "icons/services/management-tools/amazon-managed-grafana.svg" }
+          label: "Amazon Managed Grafana"
+          subtitle: "Plant Dashboard"
+          parent: "reg_twin"
+        - id: "sns"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Maintenance Alerts"
+          parent: "reg_twin"
+      edges:
+        - id: "e1"
+          from: "iot_core"
+          to: "iot_sitewise"
+          label: "Ingest"
+        - id: "e2"
+          from: "iot_sitewise"
+          to: "timestream"
+          label: "Store"
+        - id: "e3"
+          from: "iot_sitewise"
+          to: "s3"
+          label: "Archive"
+        - id: "e4"
+          from: "iot_sitewise"
+          to: "iot_twinmaker"
+          label: "Sync"
+        - id: "e5"
+          from: "iot_twinmaker"
+          to: "bedrock"
+          label: "Summarize"
+        - id: "e6"
+          from: "iot_twinmaker"
+          to: "grafana"
+          label: "Visualize"
+        - id: "e7"
+          from: "iot_sitewise"
+          to: "sns"
+          label: "Alert"

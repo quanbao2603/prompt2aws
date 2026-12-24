@@ -1,0 +1,89 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_ec2_web_rds"
+  title: "AWS EC2 Web & RDS"
+  description: "Classic VPC web Application: Route 53, public ALB, Auto Scaling EC2 web tier, and private Multi-AZ RDS database."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_ec2_web_rds"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_main"
+          kind: "vpc"
+          label: "Web VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "pub_subnet"
+          kind: "public_subnet"
+          label: "Public Subnet"
+          subtitle: "10.0.1.0/24"
+          parent: "vpc_main"
+        - id: "priv_app"
+          kind: "private_subnet"
+          label: "App Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_main"
+        - id: "priv_db"
+          kind: "private_subnet"
+          label: "DB Private Subnet"
+          subtitle: "10.0.20.0/24"
+          parent: "vpc_main"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Web Users"
+          kind: "actor"
+        - id: "route53"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-route-53", kind: "service", category: "networking-content-delivery", slug: "amazon-route-53", asset: "icons/services/networking-content-delivery/amazon-route-53.svg" }
+          label: "Amazon Route 53"
+          parent: "aws_cloud"
+        - id: "alb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:elastic-load-balancing", kind: "service", category: "networking-content-delivery", slug: "elastic-load-balancing", asset: "icons/services/networking-content-delivery/elastic-load-balancing.svg" }
+          label: "Application Load Balancer"
+          parent: "pub_subnet"
+        - id: "ec2_web"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:amazon-ec2", kind: "service", category: "compute", slug: "amazon-ec2", asset: "icons/services/compute/amazon-ec2.svg" }
+          label: "Amazon EC2"
+          subtitle: "Web Server Fleet"
+          parent: "priv_app"
+        - id: "asg"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:amazon-ec2-auto-scaling", kind: "service", category: "compute", slug: "amazon-ec2-auto-scaling", asset: "icons/services/compute/amazon-ec2-auto-scaling.svg" }
+          label: "EC2 Auto Scaling"
+          subtitle: "Min 2 / Max 6"
+          parent: "priv_app"
+        - id: "rds_db"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-rds", kind: "service", category: "databases", slug: "amazon-rds", asset: "icons/services/databases/amazon-rds.svg" }
+          label: "Amazon RDS"
+          subtitle: "PostgreSQL Multi-AZ"
+          parent: "priv_db"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "route53"
+          label: "DNS"
+        - id: "e2"
+          from: "route53"
+          to: "alb"
+          label: "HTTPS"
+        - id: "e3"
+          from: "alb"
+          to: "ec2_web"
+          label: "HTTP"
+        - id: "e4"
+          from: "asg"
+          to: "ec2_web"
+          label: "Scale"
+        - id: "e5"
+          from: "ec2_web"
+          to: "rds_db"
+          label: "SQL 5432"

@@ -1,0 +1,59 @@
+schema_version: 1
+spec_revision: "1.1"
+
+meta:
+  id: "golden_logical_order_platform"
+  title: "Provider-Neutral Logical Order Platform"
+  tags: ["logical", "provider-neutral"]
+
+pages:
+  - id: "page_logical"
+    name: "Logical Context"
+    direction: "LR"
+    profiles: ["logical"]
+
+    topology:
+      containers:
+        - id: "core_platform"
+          kind: "component_group"
+          label: "Core Commerce Platform"
+        - id: "partner_zone"
+          kind: "external_zone"
+          label: "External Partners"
+
+      nodes:
+        - id: "customer"
+          kind: "actor"
+          label: "Customer"
+        - id: "order_api"
+          kind: "system"
+          label: "Order API"
+          parent: "core_platform"
+          icon_ref:
+            namespace: "x-logical"
+            icon_id: "api-service"
+        - id: "event_queue"
+          kind: "queue"
+          label: "Order Events"
+          parent: "core_platform"
+        - id: "ledger_db"
+          kind: "database"
+          label: "Order Ledger"
+          parent: "core_platform"
+        - id: "payment_gateway"
+          kind: "external_system"
+          label: "Payment Gateway"
+          parent: "partner_zone"
+
+      edges:
+        - { id: "e_cust_api", from: "customer", to: "order_api", label: "HTTPS", relation: "traffic" }
+        - { id: "e_api_db", from: "order_api", to: "ledger_db", direction: "bidirectional", relation: "data_write" }
+        - { id: "e_api_queue", from: "order_api", to: "event_queue", relation: "event_trigger" }
+        - { id: "e_api_pay", from: "order_api", to: "payment_gateway", relation: "traffic" }
+
+      annotations:
+        - id: "note_sla"
+          kind: "note"
+          text: "Target checkout p99 < 250ms"
+          attach_to: "order_api"
+          parent: "core_platform"

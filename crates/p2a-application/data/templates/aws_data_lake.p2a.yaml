@@ -1,0 +1,88 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_data_lake"
+  title: "AWS Data Lake"
+  description: "S3 data lake with Lake Formation governance, AWS Glue ETL, Athena serverless SQL query, QuickSight BI, and KMS encryption."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_data_lake"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "region_data"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "s3_raw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Raw Data Bucket"
+          parent: "region_data"
+        - id: "glue_etl"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:aws-glue", kind: "service", category: "analytics", slug: "aws-glue", asset: "icons/services/analytics/aws-glue.svg" }
+          label: "AWS Glue"
+          subtitle: "ETL Jobs & Catalog"
+          parent: "region_data"
+        - id: "s3_curated"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Curated Lake Zone"
+          parent: "region_data"
+        - id: "lake_formation"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:aws-lake-formation", kind: "service", category: "analytics", slug: "aws-lake-formation", asset: "icons/services/analytics/aws-lake-formation.svg" }
+          label: "AWS Lake Formation"
+          subtitle: "Fine-Grained Access"
+          parent: "region_data"
+        - id: "athena"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-athena", kind: "service", category: "analytics", slug: "amazon-athena", asset: "icons/services/analytics/amazon-athena.svg" }
+          label: "Amazon Athena"
+          subtitle: "Serverless SQL"
+          parent: "region_data"
+        - id: "quicksight"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:business-applications:amazon-quick", kind: "service", category: "business-applications", slug: "amazon-quick", asset: "icons/services/business-applications/amazon-quick.svg" }
+          label: "Amazon QuickSight"
+          subtitle: "BI Dashboards"
+          parent: "region_data"
+        - id: "kms"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:aws-key-management-service", kind: "service", category: "security-identity", slug: "aws-key-management-service", asset: "icons/services/security-identity/aws-key-management-service.svg" }
+          label: "AWS KMS"
+          subtitle: "Lake Encryption"
+          parent: "region_data"
+      edges:
+        - id: "e1"
+          from: "s3_raw"
+          to: "glue_etl"
+          label: "Extract"
+        - id: "e2"
+          from: "glue_etl"
+          to: "s3_curated"
+          label: "Load"
+        - id: "e3"
+          from: "lake_formation"
+          to: "s3_curated"
+          label: "Govern"
+        - id: "e4"
+          from: "s3_curated"
+          to: "athena"
+          label: "Query"
+        - id: "e5"
+          from: "athena"
+          to: "quicksight"
+          label: "Visualize"
+        - id: "e6"
+          from: "kms"
+          to: "s3_curated"
+          label: "Encrypt"

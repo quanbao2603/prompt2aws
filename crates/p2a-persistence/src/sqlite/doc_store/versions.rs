@@ -1,0 +1,266 @@
+//! `VersionSnapshotPort` implementation and immutable snapshot/restore helpers (`ADR-023`).
+
+use p2a_ports::{
+    DocumentHistoryCursor, DocumentVersionSnapshot, DocumentVersionSummary, PortError,
+    VersionSnapshotPort,
+};
+use p2a_schema::{parse_json, parse_json_with_report, ArchitectureDocument};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::error::{persistence_error_codes, PersistenceError};
+
+use super::super::{prepare_document, PreparedDocument, SqliteDbHandle};
+use super::doc_rows::{
+    insert_version_row, read_history_cursor_row, upsert_history_cursor_row, verify_revision_cas,
+    version_id_hash, MissingRevisionPolicy, VersionInsertMeta,
+};
+
+/// Narrow SQLite repository implementing [`VersionSnapshotPort`].
+#[derive(Debug, Clone)]
+pub struct SqliteVersionRepo {
+    db: SqliteDbHandle,
+}
+
+impl SqliteVersionRepo {
+    pub fn new(db: SqliteDbHandle) -> Self {
+        Self { db }
+    }
+}
+
+impl VersionSnapshotPort for SqliteVersionRepo {
+    fn create_version(
+        &self,
+        doc: &ArchitectureDocument,
+        parent_version_id: Option<&str>,
+        actor: &str,
+        summary: &str,
+        created_at_epoch_secs: u64,
+    ) -> Result<DocumentVersionSummary, PortError> {
+        let prepared = prepare_document(doc).map_err(PortError::from)?;
+        let version_id = version_id_hash(
+            &prepared.canonical.meta.id,
+            prepared.canonical.document_revision,
+            &prepared.full_fp,
+            created_at_epoch_secs,
+        );
+        self.db.with_immediate_tx(|conn| {
+            let meta = VersionInsertMeta {
+                version_id: &version_id,
+                parent_version_id,
+                actor,
+                summary,
+                created_at_epoch_secs,
+            };
+            insert_version_row(conn, &prepared, &meta)?;
+            upsert_history_cursor_row(
+                conn,
+                &DocumentHistoryCursor {
+                    document_id: prepared.canonical.meta.id.clone(),
+                    current_version_id: Some(version_id.clone()),
+                    redo_stack: Vec::new(),
+                },
+                created_at_epoch_secs,
+            )?;
+
+            Ok(DocumentVersionSummary {
+                version_id,
+                document_id: prepared.canonical.meta.id,
+                document_revision: prepared.canonical.document_revision,
+                parent_version_id: parent_version_id.map(str::to_string),
+                actor: actor.to_string(),
+                summary: summary.to_string(),
+                topology_fingerprint: prepared.topo_fp,
+                full_fingerprint: prepared.full_fp,
+                created_at_epoch_secs,
+            })
+        })
+    }
+
+    fn list_versions(&self, document_id: &str) -> Result<Vec<DocumentVersionSummary>, PortError> {
+        self.db.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at
+                 FROM document_versions WHERE document_id = ?1
+                 ORDER BY document_revision DESC, created_at DESC, version_id DESC",
+            )?;
+            let rows = stmt.query_map(params![document_id], map_version_summary_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok::<_, PersistenceError>(out)
+        })
+    }
+
+    fn get_version_snapshot(
+        &self,
+        document_id: &str,
+        version_id: &str,
+    ) -> Result<Option<DocumentVersionSnapshot>, PortError> {
+        let row: Option<(DocumentVersionSummary, String)> = self.db.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT version_id, document_id, document_revision, parent_version_id, actor, summary, topology_fp, full_fp, created_at, snapshot_json
+                 FROM document_versions WHERE document_id = ?1 AND version_id = ?2",
+                params![document_id, version_id],
+                |row| Ok((map_version_summary_row(row)?, row.get::<_, String>(9)?)),
+            )
+            .optional()
+            .map_err(PersistenceError::from)
+        })?;
+
+        match row {
+            Some((meta, json)) => {
+                let (document, _report) = parse_json_with_report(&json).map_err(|err| {
+                    PortError::not_supported(format!("VERSION_SNAPSHOT_UNSUPPORTED: {err}"))
+                })?;
+                Ok(Some(DocumentVersionSnapshot { meta, document }))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+impl SqliteVersionRepo {
+    /// Legacy concrete restore helper retained for persistence snapshot tests (outside `VersionSnapshotPort`).
+    #[doc(hidden)]
+    pub fn restore_version(
+        &self,
+        expected_revision: u64,
+        document_id: &str,
+        version_id: &str,
+        actor: &str,
+        now_epoch_secs: u64,
+    ) -> Result<(ArchitectureDocument, DocumentVersionSummary), PortError> {
+        // Atomic single-transaction restore (Refactor R4): reads snapshot, verifies CAS
+        // on `expected_revision`, updates `documents`, and appends the new head version
+        // in one `BEGIN IMMEDIATE ... COMMIT` transaction so crashes leave zero half-state.
+        self.db.with_immediate_tx(|conn| {
+            let json = load_version_snapshot_json(conn, document_id, version_id)?;
+            verify_revision_cas(
+                conn,
+                document_id,
+                Some(expected_revision),
+                MissingRevisionPolicy::NotFound,
+                "restoring",
+            )?;
+            let prior_parent = read_history_cursor_row(conn, document_id)?
+                .and_then(|c| c.current_version_id)
+                .or_else(|| Some(version_id.to_string()));
+            let mut restored = parse_json(&json).map_err(|err| {
+                PersistenceError::coded(
+                    persistence_error_codes::SERIALIZATION_FAILED,
+                    err.to_string(),
+                )
+            })?;
+            restored.document_revision = expected_revision.saturating_add(1);
+            let prepared = prepare_document(&restored)?;
+
+            update_restored_document_row(conn, &prepared, expected_revision, now_epoch_secs)?;
+
+            let new_version_id = version_id_hash(
+                &prepared.canonical.meta.id,
+                prepared.canonical.document_revision,
+                &prepared.full_fp,
+                now_epoch_secs,
+            );
+            let summary_text = format!("Restored snapshot '{version_id}'");
+            let meta = VersionInsertMeta {
+                version_id: &new_version_id,
+                parent_version_id: prior_parent.as_deref(),
+                actor,
+                summary: &summary_text,
+                created_at_epoch_secs: now_epoch_secs,
+            };
+            insert_version_row(conn, &prepared, &meta)?;
+            upsert_history_cursor_row(
+                conn,
+                &DocumentHistoryCursor {
+                    document_id: prepared.canonical.meta.id.clone(),
+                    current_version_id: Some(new_version_id.clone()),
+                    redo_stack: Vec::new(),
+                },
+                now_epoch_secs,
+            )?;
+
+            let ver_summary = DocumentVersionSummary {
+                version_id: new_version_id,
+                document_id: prepared.canonical.meta.id.clone(),
+                document_revision: prepared.canonical.document_revision,
+                parent_version_id: prior_parent,
+                actor: actor.to_string(),
+                summary: summary_text,
+                topology_fingerprint: prepared.topo_fp,
+                full_fingerprint: prepared.full_fp,
+                created_at_epoch_secs: now_epoch_secs,
+            };
+            Ok((prepared.canonical, ver_summary))
+        })
+    }
+}
+
+fn load_version_snapshot_json(
+    conn: &Connection,
+    document_id: &str,
+    version_id: &str,
+) -> Result<String, PersistenceError> {
+    let snap_json: Option<String> = conn
+        .query_row(
+            "SELECT snapshot_json FROM document_versions WHERE document_id = ?1 AND version_id = ?2",
+            params![document_id, version_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    snap_json.ok_or_else(|| {
+        PersistenceError::coded(
+            persistence_error_codes::NOT_FOUND,
+            format!("version '{version_id}' not found for document '{document_id}'"),
+        )
+    })
+}
+
+fn update_restored_document_row(
+    conn: &Connection,
+    prepared: &PreparedDocument,
+    expected_revision: u64,
+    now_epoch_secs: u64,
+) -> Result<(), PersistenceError> {
+    conn.execute(
+        "UPDATE documents SET
+           title = ?2,
+           schema_version = ?3,
+           spec_revision = ?4,
+           document_revision = ?5,
+           topology_fp = ?6,
+           full_fp = ?7,
+           canonical_json = ?8,
+           updated_at = ?9
+         WHERE id = ?1 AND document_revision = ?10",
+        params![
+            &prepared.canonical.meta.id,
+            &prepared.canonical.meta.title,
+            i64::from(prepared.canonical.schema_version),
+            &prepared.canonical.spec_revision,
+            prepared.canonical.document_revision as i64,
+            &prepared.topo_fp,
+            &prepared.full_fp,
+            &prepared.json,
+            now_epoch_secs as i64,
+            expected_revision as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn map_version_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentVersionSummary> {
+    Ok(DocumentVersionSummary {
+        version_id: row.get(0)?,
+        document_id: row.get(1)?,
+        document_revision: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+        parent_version_id: row.get(3)?,
+        actor: row.get(4)?,
+        summary: row.get(5)?,
+        topology_fingerprint: row.get(6)?,
+        full_fingerprint: row.get(7)?,
+        created_at_epoch_secs: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+    })
+}

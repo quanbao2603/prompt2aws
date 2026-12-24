@@ -1,0 +1,29 @@
+{
+  "id": "11-cloudfront-microfrontends",
+  "description": "CloudFront Microfrontends fanning out to 3 S3 buckets and a Fleet of Microservices (EC2), with optional dashed paths to ACM, WAF, and Lambda@Edge.",
+  "ground_truth": {
+    "case_id": "11-cloudfront-microfrontends",
+    "containers": [],
+    "nodes": [
+      { "id": "n1", "slug": "external", "label": "Web App", "kind": "external_system", "aliases": ["Browser", "Client", "Web Application"] },
+      { "id": "n2", "slug": "amazon-cloudfront", "label": "CDN and Gateway", "subtitle": "Amazon CloudFront", "aliases": ["Amazon CloudFront", "CloudFront"] },
+      { "id": "n3", "slug": "aws-certificate-manager", "label": "SSL Certificates", "subtitle": "(Optional) AWS Certificate Manager", "aliases": ["ACM", "AWS Certificate Manager"] },
+      { "id": "n4", "slug": "aws-waf", "label": "Web Firewall", "subtitle": "(Optional) AWS WAF", "aliases": ["AWS WAF", "WAF"] },
+      { "id": "n5", "slug": "aws-lambda", "label": "Dynamic HTML", "subtitle": "(Optional) Lambda @Edge", "aliases": ["Lambda@Edge", "Lambda @Edge", "aws-lambda-at-edge", "AWS Lambda"] },
+      { "id": "n6", "slug": "amazon-simple-storage-service", "label": "Microfrontend #1", "subtitle": "Amazon S3 Bucket", "aliases": ["Amazon S3", "S3", "Microfrontend #1"] },
+      { "id": "n7", "slug": "amazon-simple-storage-service", "label": "Microfrontend #2", "subtitle": "Amazon S3 Bucket", "aliases": ["Amazon S3", "S3", "Microfrontend #2"] },
+      { "id": "n8", "slug": "amazon-simple-storage-service", "label": "Microfrontend #3", "subtitle": "Amazon S3 Bucket", "aliases": ["Amazon S3", "S3", "Microfrontend #3"] },
+      { "id": "n9", "slug": "amazon-ec2", "label": "Fleet of Microservices", "aliases": ["EC2", "Amazon EC2", "Microservices"] }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2", "source_label_or_slug": "Web App", "target_label_or_slug": "Amazon CloudFront", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n3", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "AWS Certificate Manager", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n4", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "AWS WAF", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n5", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Lambda @Edge", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n6", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Microfrontend #1", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n7", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Microfrontend #2", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n8", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Microfrontend #3", "bidirectional": false },
+      { "source_id": "n2", "target_id": "n9", "source_label_or_slug": "Amazon CloudFront", "target_label_or_slug": "Fleet of Microservices", "bidirectional": false }
+    ]
+  }
+}

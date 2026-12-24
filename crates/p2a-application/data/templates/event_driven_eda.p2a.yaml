@@ -1,0 +1,85 @@
+schema_version: 1
+spec_revision: "1.2"
+meta:
+  id: "sample_event_driven_eda"
+  title: "Event-Driven Microservices (EventBridge + SQS + Lambda)"
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:event_driven_eda"]
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "ingest_group"
+          kind: "component_group"
+          label: "Ingestion & Routing"
+          parent: "aws_cloud"
+        - id: "workers_group"
+          kind: "component_group"
+          label: "Async Workers & Storage"
+          parent: "aws_cloud"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Clients"
+          kind: "actor"
+        - id: "apigw"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-api-gateway", kind: "service", category: "networking-content-delivery", slug: "amazon-api-gateway", asset: "icons/services/networking-content-delivery/amazon-api-gateway.svg" }
+          label: "Amazon API Gateway"
+          parent: "ingest_group"
+        - id: "eventbridge"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-eventbridge", kind: "service", category: "application-integration", slug: "amazon-eventbridge", asset: "icons/services/application-integration/amazon-eventbridge.svg" }
+          label: "Amazon EventBridge"
+          parent: "ingest_group"
+        - id: "sqs_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Orders Queue"
+          parent: "workers_group"
+        - id: "sns_notify"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-notification-service", kind: "service", category: "application-integration", slug: "amazon-simple-notification-service", asset: "icons/services/application-integration/amazon-simple-notification-service.svg" }
+          label: "Amazon SNS"
+          subtitle: "Alerts Topic"
+          parent: "workers_group"
+        - id: "lambda_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Order Processor"
+          parent: "workers_group"
+        - id: "ddb_orders"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Orders Table"
+          parent: "workers_group"
+        - id: "s3_audit"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:storage:amazon-simple-storage-service", kind: "service", category: "storage", slug: "amazon-simple-storage-service", asset: "icons/services/storage/amazon-simple-storage-service.svg" }
+          label: "Amazon S3"
+          subtitle: "Event Archive"
+          parent: "workers_group"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "apigw"
+        - id: "e2"
+          from: "apigw"
+          to: "eventbridge"
+        - id: "e3"
+          from: "eventbridge"
+          to: "sqs_orders"
+        - id: "e4"
+          from: "eventbridge"
+          to: "sns_notify"
+        - id: "e5"
+          from: "eventbridge"
+          to: "s3_audit"
+        - id: "e6"
+          from: "sqs_orders"
+          to: "lambda_orders"
+        - id: "e7"
+          from: "lambda_orders"
+          to: "ddb_orders"

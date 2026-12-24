@@ -1,0 +1,42 @@
+{
+  "id": "02-organizations-cross-account-backup",
+  "description": "AWS Organizations cross-account backup showing DynamoDB and RDS backup scenarios across Management account and Central Backup account with KMS keys and Backup Vaults.",
+  "ground_truth": {
+    "case_id": "02-organizations-cross-account-backup",
+    "containers": [
+      { "id": "c1", "kind": "aws_account", "label": "A. Management account", "subtitle": "DynamoDB scenario", "aliases": ["Management account"] },
+      { "id": "c2", "kind": "region", "label": "US East (ohio)", "subtitle": "DynamoDB scenario", "parent": "c1", "aliases": ["us-east-2"] },
+      { "id": "c3", "kind": "aws_account", "label": "B. Central Backup account", "subtitle": "DynamoDB scenario", "aliases": ["Central Backup account"] },
+      { "id": "c4", "kind": "region", "label": "US East (ohio)", "subtitle": "DynamoDB scenario", "parent": "c3", "aliases": ["us-east-2"] },
+      { "id": "c5", "kind": "aws_account", "label": "A. Management account", "subtitle": "RDS scenario", "aliases": ["Management account"] },
+      { "id": "c6", "kind": "region", "label": "US East (ohio)", "subtitle": "RDS scenario", "parent": "c5", "aliases": ["us-east-2"] },
+      { "id": "c7", "kind": "aws_account", "label": "B. Central Backup account", "subtitle": "RDS scenario", "aliases": ["Central Backup account"] },
+      { "id": "c8", "kind": "region", "label": "US East (ohio)", "subtitle": "RDS scenario", "parent": "c7", "aliases": ["us-east-2"] }
+    ],
+    "nodes": [
+      { "id": "n1", "slug": "aws-organizations", "label": "Organizations", "aliases": ["AWS Organizations"] },
+      { "id": "n2", "slug": "amazon-dynamodb", "label": "Amazon DynamoDB", "aliases": ["DynamoDB"] },
+      { "id": "n3", "slug": "aws-key-management-service", "label": "Amazon Managed KMS key", "subtitle": "[aws/dynamodb]", "aliases": ["KMS", "AWS KMS", "aws/dynamodb"] },
+      { "id": "n4", "slug": "aws-backup", "label": "AWS Backup Vault", "subtitle": "Source DynamoDB Vault", "aliases": ["Backup Vault", "AWS Backup"] },
+      { "id": "n5", "slug": "aws-key-management-service", "label": "KMS", "subtitle": "sourceCmkKey-BackupVault", "aliases": ["AWS KMS", "sourceCmkKey-BackupVault"] },
+      { "id": "n6", "slug": "aws-backup", "label": "AWS Backup Vault", "subtitle": "Destination DynamoDB Vault", "aliases": ["Backup Vault", "AWS Backup"] },
+      { "id": "n7", "slug": "aws-key-management-service", "label": "KMS", "subtitle": "destinationCmkKey-BackupVault", "aliases": ["AWS KMS", "destinationCmkKey-BackupVault"] },
+      { "id": "n8", "slug": "amazon-rds", "label": "Amazon RDS", "aliases": ["RDS"] },
+      { "id": "n9", "slug": "aws-key-management-service", "label": "Amazon Managed KMS key", "subtitle": "[aws/rds]", "aliases": ["KMS", "AWS KMS", "aws/rds"] },
+      { "id": "n10", "slug": "aws-backup", "label": "AWS Backup Vault", "subtitle": "Source RDS Vault", "aliases": ["Backup Vault", "AWS Backup"] },
+      { "id": "n11", "slug": "aws-key-management-service", "label": "KMS", "subtitle": "sourceCmkKey-BackupVault", "aliases": ["AWS KMS", "sourceCmkKey-BackupVault"] },
+      { "id": "n12", "slug": "aws-backup", "label": "AWS Backup Vault", "subtitle": "Destination RDS Vault", "aliases": ["Backup Vault", "AWS Backup"] },
+      { "id": "n13", "slug": "aws-key-management-service", "label": "KMS", "subtitle": "destinationCmkKey-BackupVault", "aliases": ["AWS KMS", "destinationCmkKey-BackupVault"] }
+    ],
+    "edges": [
+      { "source_id": "n3", "target_id": "n2", "source_label_or_slug": "Amazon Managed KMS key [aws/dynamodb]", "target_label_or_slug": "Amazon DynamoDB", "bidirectional": false },
+      { "source_id": "n5", "target_id": "n4", "source_label_or_slug": "sourceCmkKey-BackupVault", "target_label_or_slug": "Source DynamoDB Vault", "bidirectional": false },
+      { "source_id": "n4", "target_id": "n6", "source_label_or_slug": "Source DynamoDB Vault", "target_label_or_slug": "Destination DynamoDB Vault", "bidirectional": false },
+      { "source_id": "n7", "target_id": "n6", "source_label_or_slug": "destinationCmkKey-BackupVault", "target_label_or_slug": "Destination DynamoDB Vault", "bidirectional": false },
+      { "source_id": "n9", "target_id": "n8", "source_label_or_slug": "Amazon Managed KMS key [aws/rds]", "target_label_or_slug": "Amazon RDS", "bidirectional": false },
+      { "source_id": "n11", "target_id": "n10", "source_label_or_slug": "sourceCmkKey-BackupVault", "target_label_or_slug": "Source RDS Vault", "bidirectional": false },
+      { "source_id": "n10", "target_id": "n12", "source_label_or_slug": "Source RDS Vault", "target_label_or_slug": "Destination RDS Vault", "bidirectional": false },
+      { "source_id": "n13", "target_id": "n12", "source_label_or_slug": "destinationCmkKey-BackupVault", "target_label_or_slug": "Destination RDS Vault", "bidirectional": false }
+    ]
+  }
+}

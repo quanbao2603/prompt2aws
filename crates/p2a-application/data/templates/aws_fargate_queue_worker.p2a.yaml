@@ -1,0 +1,88 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_fargate_queue_worker"
+  title: "Fargate SQS Queue Worker"
+  description: "Asynchronous container worker pool on ECS Fargate consuming SQS jobs, persisting to DynamoDB, with ECR and CloudWatch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_fargate_queue_worker"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "vpc_qw"
+          kind: "vpc"
+          label: "Worker VPC"
+          subtitle: "10.0.0.0/16"
+          parent: "aws_cloud"
+        - id: "priv_ecs"
+          kind: "private_subnet"
+          label: "ECS Private Subnet"
+          subtitle: "10.0.10.0/24"
+          parent: "vpc_qw"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Producers"
+          kind: "actor"
+        - id: "sqs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:amazon-simple-queue-service", kind: "service", category: "application-integration", slug: "amazon-simple-queue-service", asset: "icons/services/application-integration/amazon-simple-queue-service.svg" }
+          label: "Amazon SQS"
+          subtitle: "Job Queue"
+          parent: "aws_cloud"
+        - id: "ecs"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-service", kind: "service", category: "containers", slug: "amazon-elastic-container-service", asset: "icons/services/containers/amazon-elastic-container-service.svg" }
+          label: "Amazon ECS"
+          subtitle: "Worker Service"
+          parent: "priv_ecs"
+        - id: "fargate"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:aws-fargate", kind: "service", category: "containers", slug: "aws-fargate", asset: "icons/services/containers/aws-fargate.svg" }
+          label: "AWS Fargate"
+          subtitle: "Worker Tasks"
+          parent: "priv_ecs"
+        - id: "ecr"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:containers:amazon-elastic-container-registry", kind: "service", category: "containers", slug: "amazon-elastic-container-registry", asset: "icons/services/containers/amazon-elastic-container-registry.svg" }
+          label: "Amazon ECR"
+          parent: "aws_cloud"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Results"
+          parent: "aws_cloud"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "aws_cloud"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "sqs"
+          label: "Send"
+        - id: "e2"
+          from: "sqs"
+          to: "ecs"
+          label: "Poll"
+        - id: "e3"
+          from: "ecs"
+          to: "fargate"
+          label: "Run"
+        - id: "e4"
+          from: "ecr"
+          to: "fargate"
+          label: "Pull"
+        - id: "e5"
+          from: "fargate"
+          to: "dynamodb"
+          label: "Write"
+        - id: "e6"
+          from: "fargate"
+          to: "cloudwatch"
+          label: "Logs"

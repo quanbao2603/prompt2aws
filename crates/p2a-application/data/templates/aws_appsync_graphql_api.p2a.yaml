@@ -1,0 +1,94 @@
+schema_version: 1
+spec_revision: "1.2"
+
+meta:
+  id: "sample_aws_appsync_graphql_api"
+  title: "AppSync Realtime GraphQL API"
+  description: "Realtime GraphQL API with CloudFront, AppSync, Cognito, Lambda resolvers, DynamoDB, and OpenSearch."
+  default_region: "us-east-1"
+  tags: ["aws", "p2a-example", "sample:aws_appsync_graphql_api"]
+
+pages:
+  - id: "page_main"
+    name: "Architecture"
+    direction: "LR"
+    profiles: ["aws"]
+    topology:
+      containers:
+        - id: "aws_cloud"
+          kind: "aws_cloud"
+          label: "AWS Cloud"
+        - id: "reg_main"
+          kind: "region"
+          label: "US East (us-east-1)"
+          parent: "aws_cloud"
+          aws_ref:
+            region: "us-east-1"
+            source: "manual"
+      nodes:
+        - id: "users"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "resource:general-icons:users", kind: "resource", category: "general-icons", slug: "users", asset: "icons/resources/general-icons/users.svg" }
+          label: "Web & Mobile Clients"
+          kind: "actor"
+        - id: "cloudfront"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:networking-content-delivery:amazon-cloudfront", kind: "service", category: "networking-content-delivery", slug: "amazon-cloudfront", asset: "icons/services/networking-content-delivery/amazon-cloudfront.svg" }
+          label: "Amazon CloudFront"
+          parent: "aws_cloud"
+        - id: "appsync"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:application-integration:aws-appsync", kind: "service", category: "application-integration", slug: "aws-appsync", asset: "icons/services/application-integration/aws-appsync.svg" }
+          label: "AWS AppSync"
+          subtitle: "Realtime GraphQL"
+          parent: "reg_main"
+        - id: "cognito"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:security-identity:amazon-cognito", kind: "service", category: "security-identity", slug: "amazon-cognito", asset: "icons/services/security-identity/amazon-cognito.svg" }
+          label: "Amazon Cognito"
+          subtitle: "Identity"
+          parent: "reg_main"
+        - id: "lambda"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:compute:aws-lambda", kind: "service", category: "compute", slug: "aws-lambda", asset: "icons/services/compute/aws-lambda.svg" }
+          label: "AWS Lambda"
+          subtitle: "Resolvers"
+          parent: "reg_main"
+        - id: "dynamodb"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:databases:amazon-dynamodb", kind: "service", category: "databases", slug: "amazon-dynamodb", asset: "icons/services/databases/amazon-dynamodb.svg" }
+          label: "Amazon DynamoDB"
+          subtitle: "Primary Store"
+          parent: "reg_main"
+        - id: "opensearch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:analytics:amazon-opensearch-service", kind: "service", category: "analytics", slug: "amazon-opensearch-service", asset: "icons/services/analytics/amazon-opensearch-service.svg" }
+          label: "Amazon OpenSearch"
+          subtitle: "Search"
+          parent: "reg_main"
+        - id: "cloudwatch"
+          catalog_ref: { catalog_id: "aws-icons", entry_id: "service:management-tools:amazon-cloudwatch", kind: "service", category: "management-tools", slug: "amazon-cloudwatch", asset: "icons/services/management-tools/amazon-cloudwatch.svg" }
+          label: "Amazon CloudWatch"
+          parent: "reg_main"
+      edges:
+        - id: "e1"
+          from: "users"
+          to: "cloudfront"
+          label: "HTTPS"
+        - id: "e2"
+          from: "cloudfront"
+          to: "appsync"
+          label: "GraphQL"
+        - id: "e3"
+          from: "appsync"
+          to: "cognito"
+          label: "Authorize"
+        - id: "e4"
+          from: "appsync"
+          to: "lambda"
+          label: "Resolver"
+        - id: "e5"
+          from: "lambda"
+          to: "dynamodb"
+          label: "RW"
+        - id: "e6"
+          from: "lambda"
+          to: "opensearch"
+          label: "Index"
+        - id: "e7"
+          from: "appsync"
+          to: "cloudwatch"
+          label: "Metrics"

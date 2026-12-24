@@ -1,0 +1,27 @@
+[package]
+name = "p2a-security"
+description = "Outer OS/network security adapters: BYOK secret stores, workspace key persistence, and SSRF outbound network policies for prompt2aws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+os-keyring = ["dep:keyring"]
+
+[dependencies]
+getrandom.workspace = true
+hex.workspace = true
+keyring = { workspace = true, optional = true }
+p2a-ports.workspace = true
+p2a-security-core.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,31 @@
+schema_version: 1
+spec_revision: "1.1"
+
+meta:
+  id: "fixture_drawio_compressed"
+  title: "Draw.io Compressed Unsupported Page"
+
+pages:
+  - id: "page_main"
+    name: "Compressed Draw.io Page"
+    direction: "LR"
+
+    topology: {}
+
+    projections:
+      drawio:
+        format: "drawio-mxfile"
+        source_version: "24.7.17"
+        projection_schema_version: 1
+        source_fingerprint: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        compression: "deflate_base64"
+        fidelity: "opaque-preserved"
+        warnings:
+          - code: "OPAQUE_PAGE_UNPARSED"
+            severity: "warning"
+            message: "Compressed draw.io page preserved verbatim without data loss."
+        opaque_pages:
+          - page_id: "page_main"
+            raw_payload: "eJzLSM3JyVcozy/KSVHwSM3JyVcIzy/KSVEAAA=="
+            encoding: "deflate+base64"
+            reason: "compressed payload not expanded in schema-only stage"
